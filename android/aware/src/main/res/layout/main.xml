@@ -63,7 +63,7 @@
                 <Button android:id="@+id/transport_picker" style="@style/Control" android:saveEnabled="false"
                     android:drawableEnd="@drawable/ic_next" android:gravity="start|center_vertical"/>
                 <TextView android:id="@+id/transport_intro" style="@style/Body" android:layout_marginTop="8dp"/>
-                <TextView style="@style/Section" android:text="@string/code_mode"/>
+                <TextView android:id="@+id/mode_caption" style="@style/Section" android:text="@string/code_mode"/>
                 <RadioGroup android:id="@+id/modes" android:orientation="horizontal"
                     android:layout_width="match_parent" android:layout_height="wrap_content">
                     <RadioButton android:id="@+id/once" style="@style/Segment" android:text="@string/once"

@@ -1,0 +1,19 @@
+<resources>
+    <string name="ios_ble">iPhone · 블루투스 LE</string>
+    <string name="ios_aware">iPhone · Wi-Fi Aware</string>
+    <string name="ios_ble_intro">iPhone에서 블루투스 LE 공유를 시작하고 WGNI 화면을 열어 두세요. 표시된 일회용 코드를 입력하세요.</string>
+    <string name="ios_aware_intro">iPhone의 일회용 코드를 입력하세요. 처음에는 iPhone에서 페어링 화면을 연 뒤 연결하고, 페어링 후 iPhone에서 공유를 시작하세요.</string>
+    <string name="ios_ble_scan">블루투스 LE로 iPhone을 찾는 중…</string>
+    <string name="ios_ble_channel">iPhone L2CAP 채널 여는 중</string>
+    <string name="ios_receiver">iPhone 연결에는 수신 모드와 일회용 코드가 필요합니다.</string>
+    <string name="ios_unsupported">iPhone과 Wi-Fi Aware로 연결하려면 Android 14 이상과 NAN 페어링 지원이 필요합니다. 블루투스 LE를 시도하세요.</string>
+    <string name="ios_ble_unsupported">이 기기는 블루투스 LE를 지원하지 않습니다.</string>
+    <string name="ios_auth">iPhone 인증 실패. 일회용 코드와 연결 방식을 확인하세요.</string>
+    <string name="ios_pairing">Wi-Fi Aware 페어링 실패. iPhone의 페어링 화면을 다시 열거나 블루투스 LE를 사용하세요.</string>
+    <string name="ios_discover">iPhone 검색 중. iPhone에서 페어링 화면을 열거나 공유를 시작하세요.</string>
+    <string name="ios_bootstrap">iPhone에 페어링 PIN 요청 중…</string>
+    <string name="ios_pin">iPhone 페어링 PIN</string>
+    <string name="ios_pin_help">iPhone 페어링 화면에 표시된 숫자 6자리를 입력하세요.</string>
+    <string name="ios_pair">iPhone과 페어링 중…</string>
+    <string name="ios_verify">페어링 확인 중. 지금 iPhone에서 공유를 시작하세요.</string>
+</resources>

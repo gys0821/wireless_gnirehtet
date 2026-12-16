@@ -56,7 +56,7 @@ import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [AwareTest.Routes::class, AwareTest.Messages::class])
+@Config(sdk = [35], shadows = [AwareTest.Routes::class, DiscoveryShadow::class])
 class AwareTest {
     @Implements(VpnService::class)
     class Routes : ShadowVpnService() {
@@ -1076,18 +1076,9 @@ class AwareTest {
         }
     }
 
-    @Implements(DiscoverySession::class)
-    class Messages {
-        var sent: ByteArray? = null
-        @Implementation fun sendMessage(peer: PeerHandle, messageId: Int, message: ByteArray) {
-            assertTrue(messageId == 1 || messageId == 2)
-            sent = message
-        }
-    }
-
     private fun AwareLink.lastSent(): ByteArray? {
         val discovery = ReflectionHelpers.getField<DiscoverySession>(this, "discovery")
-        return Shadow.extract<Messages>(discovery).sent
+        return Shadow.extract<DiscoveryShadow>(discovery).sent
     }
 
     @Test fun subscriberSelectsControlsOnlyWhenPublisherAdvertisesThem() {

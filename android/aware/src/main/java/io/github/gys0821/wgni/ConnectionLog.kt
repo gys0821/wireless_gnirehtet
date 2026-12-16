@@ -83,6 +83,7 @@ internal class ConnectionLog(context: Context) {
             R.string.bt_unsupported, R.string.coded_unsupported,
             R.string.auto_unavailable, R.string.switching, R.string.switch_failed,
             R.string.direct_recovery, R.string.direct_switching,
+            R.string.ios_receiver, R.string.ios_ble_unsupported, R.string.ios_unsupported,
             R.string.invalid_key, R.string.storage_error, R.string.mobile, R.string.mobile_wait,
             R.string.relay_wait, R.string.timeout, R.string.fixed_timeout, R.string.failed,
             R.string.timer_invalid, R.string.timer_pin_error, R.string.timer_alarm_error,

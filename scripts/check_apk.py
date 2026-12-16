@@ -22,9 +22,17 @@ with zipfile.ZipFile(Path(sys.argv[1])) as apk:
     for symbol in (
         b"WifiAwareManager",
         b"setPskPassphrase",
+        b"IosAwareLink;",
+        b"_wgni._tcp",
+        b"initiateBootstrappingRequest",
+        b"initiatePairingRequest",
+        b"IosBleLink;",
+        b"readCharacteristic",
+        b"IOS_BLE",
+        b"IOS_AWARE",
         b"VpnService",
         b"startDiscovery",
-        # Existing bonds can provide a service UUID hint. WGNI never pairs devices.
+        # Existing bonds can provide a service UUID hint. WGNI never requests Bluetooth bonding.
         b"getBondedDevices",
         b"android.bluetooth.adapter.action.DISCOVERY_STARTED",
         b"startAdvertising",
@@ -59,6 +67,6 @@ with zipfile.ZipFile(Path(sys.argv[1])) as apk:
         if symbol not in code:
             sys.exit(f"Missing transport component · {symbol!r}")
 print(
-    "Aware, Bluetooth discovery, RFCOMM, adaptive LE CoC, WGB2 and Aware control symbols present. "
+    "Android and iPhone Aware, BLE CoC, RFCOMM, WGB2 and Aware control symbols present. "
     "No known hotspot, Wi-Fi Direct, tethering or explicit bonding entry points."
 )

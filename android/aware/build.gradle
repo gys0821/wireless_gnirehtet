@@ -27,3 +27,13 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
 }
+
+// Opt-in host test. Include the actual Swift executable in the task inputs
+// so that a previous JVM-only run cannot make an interop run up to date.
+tasks.withType(Test).configureEach {
+    def host = providers.environmentVariable("WGNI_IOS_HOST")
+    if (host.isPresent()) {
+        inputs.file(host.get())
+        environment "WGNI_IOS_HOST", host.get()
+    }
+}

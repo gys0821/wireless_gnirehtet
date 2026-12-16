@@ -1,0 +1,83 @@
+--- a/mod.rs
++++ b/mod.rs
+@@ -15,0 +16 @@
++// WGNI adaptation: a single private client replaces the TCP listener.
+@@ -17 +18,3 @@
+-pub use self::relay::Relay;
++pub(crate) use client::Client;
++pub(crate) use selector::Selector;
++pub(crate) use udp_connection::IDLE_TIMEOUT_SECONDS;
+@@ -27,2 +29,0 @@
+-#[macro_use]
+-mod interrupt;
+@@ -35,2 +35,0 @@
+-#[allow(clippy::module_inception)] // relay.rs is in relay/
+-mod relay;
+@@ -43 +41,0 @@
+-mod tunnel_server;
+--- a/client.rs
++++ b/client.rs
+@@ -15,0 +16 @@
++// WGNI adaptation: drive an AF_UNIX socket pair with the same mio selector.
+@@ -18 +19,2 @@
+-use mio::net::TcpStream;
++use mio::unix::EventedFd;
++use std::os::unix::{io::AsRawFd, net::UnixStream};
+@@ -39 +41 @@
+-    stream: TcpStream,
++    stream: UnixStream,
+@@ -55 +57 @@
+-    stream: &'a TcpStream,
++    stream: &'a UnixStream,
+@@ -63 +65 @@
+-        stream: &'a TcpStream,
++        stream: &'a UnixStream,
+@@ -105 +107 @@
+-                .reregister(self.stream, self.token, ready, PollOpt::level())
++                .reregister(&EventedFd(&self.stream.as_raw_fd()), self.token, ready, PollOpt::level())
+@@ -115 +117 @@
+-        stream: TcpStream,
++        stream: UnixStream,
+@@ -144 +146 @@
+-                selector.register(&self_ref.stream, handler, interests, PollOpt::level())?;
++                selector.register(&EventedFd(&self_ref.stream.as_raw_fd()), handler, interests, PollOpt::level())?;
+@@ -150,4 +151,0 @@
+-    pub fn id(&self) -> u32 {
+-        self.id
+-    }
+-
+@@ -169 +167 @@
+-        selector.deregister(&self.stream, self.token).unwrap();
++        let _ = selector.deregister(&EventedFd(&self.stream.as_raw_fd()), self.token);
+--- a/tcp_connection.rs
++++ b/tcp_connection.rs
+@@ -15,0 +16 @@
++// WGNI adaptation: honor the receiver MTU and support Apple NAT64 sockets.
+@@ -41,2 +42,2 @@
+-// same value as GnirehtetService.MTU in the client
+-const MTU: u16 = 0x4000;
++// Same MTU as the WGNI Android VPN.
++const MTU: u16 = 1500;
+@@ -199 +200,4 @@
+-        TcpStream::connect(&id.rewritten_destination().into())
++        let address = crate::destination(id.rewritten_destination(), libc::SOCK_STREAM);
++        let stream = TcpStream::connect(&address)?;
++        crate::no_sigpipe(&stream)?;
++        Ok(stream)
+--- a/udp_connection.rs
++++ b/udp_connection.rs
+@@ -15,0 +16 @@
++// WGNI adaptation: bind in the selected address family on NAT64 networks.
+@@ -22 +23 @@
+-use std::net::{Ipv4Addr, SocketAddr};
++use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+@@ -92 +93,5 @@
+-        let autobind_addr = SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0);
++        let destination = crate::destination(id.rewritten_destination(), libc::SOCK_DGRAM);
++        let autobind_addr = match destination {
++            SocketAddr::V4(_) => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
++            SocketAddr::V6(_) => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
++        };
+@@ -94 +99 @@
+-        udp_socket.connect(id.rewritten_destination().into())?;
++        udp_socket.connect(destination)?;

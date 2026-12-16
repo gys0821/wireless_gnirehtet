@@ -1,6 +1,9 @@
 package io.github.gys0821.wgni
 
 internal enum class Fault(val message: Int) {
+    IOS_PAIRING(R.string.ios_pairing),
+    IOS_UNSUPPORTED(R.string.ios_unsupported),
+    IOS_AUTH(R.string.ios_auth),
     BT_PERMISSION(R.string.bt_permission),
     BT_PAIR(R.string.bt_pair_first), // Historical logs from the paired-device preview.
     BT_LISTEN(R.string.bt_listen_error),

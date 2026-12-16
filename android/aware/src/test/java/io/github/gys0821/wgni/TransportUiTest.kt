@@ -100,7 +100,7 @@ class TransportUiTest {
         assertEquals(app.getString(Transport.AWARE.label), selector.text)
         selector.performClick()
         val choices = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
-        assertEquals(3, choices.items.size)
+        assertEquals(5, choices.items.size)
         choices.clickOnItem(Transport.CLASSIC.ordinal)
         activity.findViewById<Button>(R.id.provider).performClick()
         assertEquals(app.getString(Transport.AUTO.label), selector.text)
@@ -109,6 +109,29 @@ class TransportUiTest {
         assertEquals(app.getString(Transport.CLASSIC.label), selector.text)
         activity.findViewById<Button>(R.id.provider).performClick()
         assertEquals(app.getString(Transport.CODED.label), selector.text)
+    }
+
+    @Test fun iphoneModesAreReceiverOnlyAndNeverRequireCodedOrCompanion() {
+        selector.performClick()
+        val hostDialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals(4, shadowOf(hostDialog).items.size)
+        hostDialog.dismiss()
+        activity.findViewById<Button>(R.id.receiver).performClick()
+        shadowOf(adapter).setIsLeCodedPhySupported(false)
+        shadowOf(adapter).setIsLeExtendedAdvertisingSupported(false)
+        enableAware()
+        selector.performClick()
+        val methods = shadowOf(ShadowAlertDialog.getLatestAlertDialog())
+        methods.clickOnItem(3)
+        assertEquals(app.getString(Transport.IOS_BLE.label), selector.text)
+        assertNull(app.transportError(Transport.IOS_BLE, false))
+        assertEquals(setOf(BLUETOOTH_CONNECT, BLUETOOTH_SCAN), app.setupPermissions(Transport.IOS_BLE, false))
+        assertFalse(app.autoMethods(false).any { it.isIos })
+        assertEquals(android.view.View.GONE, activity.findViewById<android.view.View>(R.id.modes).visibility)
+        selector.performClick()
+        shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(4)
+        assertEquals(app.getString(Transport.IOS_AWARE.label), selector.text)
+        assertEquals(setOf(NEARBY_WIFI_DEVICES), app.setupPermissions(Transport.IOS_AWARE, false))
     }
 
     @Test fun autoAsksForAvailableRadiosAndAcceptsOnlyAwareGrant() {

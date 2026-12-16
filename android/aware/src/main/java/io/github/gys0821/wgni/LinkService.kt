@@ -22,6 +22,7 @@ import android.os.SystemClock
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.security.SecureRandom
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -78,7 +79,7 @@ class LinkService : VpnService() {
         else -> R.string.unavailable
     }
     private var link: Closeable? = null
-    private val enhanced get() = if (auto) autoEnhanced else direct != null || bluetooth || (link as? AwareLink)?.enhanced == true
+    private val enhanced get() = if (auto) autoEnhanced else direct != null || bluetooth || transport.isIos || (link as? AwareLink)?.enhanced == true
     private var transfer: Transfer? = null
     private var controlLink: BluetoothCompanion? = null
     private var controlState = CompanionState.OFF
@@ -234,7 +235,7 @@ class LinkService : VpnService() {
     // Negotiate permitted hardware, including radios temporarily disabled
     // when the session starts. Only currently usable methods open listeners.
     private fun eligibleMethods() = Transport.entries.filterTo(linkedSetOf()) { method ->
-        method != Transport.AUTO && !(skipClassic && method == Transport.CLASSIC) &&
+        !method.isIos && method != Transport.AUTO && !(skipClassic && method == Transport.CLASSIC) &&
             hasTransportPermissions(method, true) && transportError(method, true) !in
             setOf(R.string.unsupported, R.string.bt_unsupported, R.string.coded_unsupported)
     }
@@ -320,6 +321,10 @@ class LinkService : VpnService() {
             stage = Stage.PREPARE
             replyTimeouts = 0
             logSession = history.begin(host, fixed, transport)
+            if (transport.isIos && (fixed || host)) {
+                finish(R.string.ios_receiver)
+                return START_NOT_STICKY
+            }
             Link.inspect = { snapshot() }
             secret = if (fixed) {
                 try {
@@ -468,7 +473,7 @@ class LinkService : VpnService() {
 
     private fun requestStop(message: Int) {
         if (!running || stopping) return
-        if ((host || direct != null) && active && enhanced) {
+        if ((host || direct != null || transport.isIos) && active && enhanced) {
             // Allow the peer to receive STOP before closing the relay and the link.
             stopping = true
             Link.changeTimer = null
@@ -560,6 +565,10 @@ class LinkService : VpnService() {
             }
             if (bluetooth) {
                 startBluetooth(attempt, code, progress)
+                return
+            }
+            if (transport == Transport.IOS_AWARE) {
+                startIosAware(attempt, code, progress)
                 return
             }
             val next = AwareLink(this, main, host, code, fixed,
@@ -1303,6 +1312,42 @@ class LinkService : VpnService() {
         switching = null
     }
 
+    private fun startIosAware(attempt: Long, code: String, progress: () -> Unit) {
+        val next = IosAwareLink(this, main,
+            requestPin = { submit ->
+                if (current(attempt)) {
+                    Link.pairingPin = { pin -> if (current(attempt)) submit(pin) }
+                    Link.listener?.invoke()
+                }
+            },
+            progress = { phase ->
+                if (current(attempt)) {
+                    if (phase == "path") progress()
+                    val message = when (phase) {
+                        "bootstrap" -> R.string.ios_bootstrap
+                        "pin" -> R.string.ios_pin
+                        "pair" -> R.string.ios_pair
+                        "verify" -> R.string.ios_verify
+                        "path" -> R.string.connecting
+                        else -> R.string.ios_discover
+                    }
+                    Link.show(message, false)
+                }
+            },
+            ready = { network, peer, port ->
+                if (current(attempt)) {
+                    stage = Stage.TRANSFER
+                    val task = newTransfer(attempt, network, enhanced = true)
+                    transfer = task
+                    task.connectIosAware(InetSocketAddress(peer, port), code, network::bindSocket)
+                }
+            },
+            fail = { fault, error -> if (current(attempt)) disconnected(fault, error) }
+        )
+        link = next
+        next.start()
+    }
+
     private fun startBluetooth(attempt: Long, code: String, progress: () -> Unit) {
         val serviceId = BluetoothProtocol.serviceId(transport, code, fixed)
         fun failed(fault: Fault, error: Exception?) {
@@ -1332,7 +1377,13 @@ class LinkService : VpnService() {
             }
         }
 
-        if (transport == Transport.CLASSIC) {
+        if (transport == Transport.IOS_BLE) {
+            val ble = IosBleLink(this, main, serviceId, progress, ::ready, ::failed)
+            link = ble
+            Link.show(R.string.ios_ble_scan, false)
+            leScans.started(SystemClock.elapsedRealtime())
+            ble.start()
+        } else if (transport == Transport.CLASSIC) {
             val classic = ClassicLink(this, main, host, serviceId, progress, ::ready, ::failed)
             link = classic
             classic.assist(code, fixed, if (host) null else leScans)
@@ -1369,7 +1420,7 @@ class LinkService : VpnService() {
             window = window,
             accepted = { acceptedWindow = it },
             onStandby = { acceptedStandby = it },
-            allowCompanion = bluetooth && companionAvailable(host),
+            allowCompanion = bluetooth && !transport.isIos && companionAvailable(host),
             onCompanion = { main.post { if (current(attempt)) startControlLink() } },
             onOffers = { methods -> main.post { if (current(attempt)) receivedOffers = methods } },
             onSwitch = { target -> main.post {
@@ -1695,6 +1746,7 @@ class LinkService : VpnService() {
 
     private fun closeAttempt(keepDirect: Boolean = false, keepRoute: Boolean = false) {
         generation++
+        Link.pairingPin = null
         // A handover may already have applied the next VPN route.
         stopControlLink(clearUnderlying = false)
         main.removeCallbacks(poll)

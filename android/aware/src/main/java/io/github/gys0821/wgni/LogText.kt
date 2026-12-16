@@ -18,13 +18,16 @@ internal class LogText(private val context: Context) {
     private fun discovery(transport: Transport, host: Boolean) = when (transport) {
         Transport.AUTO -> R.string.stage_auto_discovery
         Transport.AWARE -> R.string.stage_discovery
+        Transport.IOS_BLE -> R.string.ios_ble_scan
+        Transport.IOS_AWARE -> R.string.ios_discover
         Transport.CLASSIC -> if (host) R.string.stage_rfcomm_listen else R.string.stage_classic_scan
         Transport.CODED -> if (host) R.string.stage_coded_advertise else R.string.stage_coded_scan
     }
 
     private fun path(transport: Transport, host: Boolean) = when (transport) {
         Transport.AUTO -> R.string.log_connecting
-        Transport.AWARE -> R.string.stage_path
+        Transport.AWARE, Transport.IOS_AWARE -> R.string.stage_path
+        Transport.IOS_BLE -> R.string.ios_ble_channel
         Transport.CLASSIC -> if (host) R.string.stage_rfcomm_connect else R.string.stage_rfcomm_match
         Transport.CODED -> R.string.stage_coded_channel
     }
@@ -127,8 +130,8 @@ internal class LogText(private val context: Context) {
             entry.event == LogEvent.ROUTE_CHANGED -> R.string.hint_route
             entry.event == LogEvent.WRITE_STALL ||
                 (data?.traffic?.writeMs ?: 0L) >= writeStallLimit(data?.transport == Transport.CODED) -> when (entry.transport) {
-                Transport.AWARE -> R.string.hint_write
-                Transport.CLASSIC, Transport.CODED -> R.string.hint_bt_write
+                Transport.AWARE, Transport.IOS_AWARE -> R.string.hint_write
+                Transport.CLASSIC, Transport.CODED, Transport.IOS_BLE -> R.string.hint_bt_write
                 Transport.AUTO -> return null
             }
             entry.event == LogEvent.PEER_SLOW || entry.fault == Fault.HEARTBEAT -> R.string.hint_missed
@@ -136,6 +139,7 @@ internal class LogText(private val context: Context) {
                 entry.reason == R.string.timeout || entry.reason == R.string.fixed_timeout) -> when {
                 data?.stage == Stage.TRANSFER -> R.string.hint_bt_transfer
                 entry.transport == Transport.CLASSIC -> R.string.hint_rfcomm
+                entry.transport == Transport.IOS_BLE -> R.string.ios_ble_intro
                 else -> R.string.hint_coded
             }
             data?.error?.errno == ErrorInfo.Errno.ECONNREFUSED -> R.string.hint_refused
@@ -284,7 +288,7 @@ internal class LogText(private val context: Context) {
         // History and exported details already show the transport in metadata.
         if (live) add(text(s.transport.label))
         if (host) s.standbyFast?.let { add(text(if (it) R.string.log_standby_fast else R.string.log_standby_low)) }
-        val aware = s.transport == Transport.AWARE
+        val aware = s.transport.isAware
         val stage = when (s.stage) {
             Stage.PREPARE -> R.string.stage_prepare
             Stage.DISCOVERY -> discovery(s.transport, host)

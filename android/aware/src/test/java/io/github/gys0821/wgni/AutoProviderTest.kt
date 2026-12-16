@@ -26,7 +26,7 @@ import org.robolectric.util.ReflectionHelpers.getField
 import org.robolectric.util.ReflectionHelpers.setField
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [AwareTest.Messages::class])
+@Config(sdk = [35], shadows = [DiscoveryShadow::class])
 class AutoProviderTest {
     private val app = RuntimeEnvironment.getApplication()
     private val adapter = requireNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)

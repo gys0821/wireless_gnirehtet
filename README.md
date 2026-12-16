@@ -1,5 +1,9 @@
 # WGNI Aware 0.5.0
 
+**iPhone → Android · 실기기 시험** — [설치 및 연결 방법](ios/README.ko.md). This branch adds an iPhone provider with embedded gnirehtet and two Android receiver options for ordinary BLE and Wi-Fi Aware. Use the Xcode project in `ios/` and this branch’s APK. Keep the iPhone app in the foreground. Physical interoperability still needs device testing.
+
+## Android → Android
+
 Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. By default B chooses the connection method. Use a one-time code for a single session or save a fixed code for repeat connections and an optional sharing timer.
 
 **Bluetooth test branch** · Install the same build from `test/bluetooth-0.5.0` on both devices. The app keeps the 0.5.0 version name and version code 11. Update both devices together for adaptive LE Coded requests, assisted switching and Classic connections initiated by A. An earlier test APK can show the same version number and still be incompatible with Auto on the new provider. [Bluetooth test guide · 블루투스 실기기 테스트](docs/bluetooth-test.md)

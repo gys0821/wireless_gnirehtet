@@ -20,3 +20,7 @@ dist/
 *.apks
 *.idsig
 *.log
+ios/.build/
+ios/.swiftpm/
+xcuserdata/
+*.xcuserstate

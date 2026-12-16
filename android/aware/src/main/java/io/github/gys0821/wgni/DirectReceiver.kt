@@ -68,7 +68,7 @@ internal class DirectReceiver(
                         coded.start()
                     }
                 }
-                Transport.AUTO -> stop(R.string.unsupported)
+                Transport.AUTO, Transport.IOS_BLE, Transport.IOS_AWARE -> stop(R.string.unsupported)
             }
         } catch (e: SecurityException) {
             stop(method.permissionError, if (method.isBluetooth) Fault.BT_PERMISSION else null, e)

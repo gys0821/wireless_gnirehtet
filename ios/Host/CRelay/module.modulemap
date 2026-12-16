@@ -1,0 +1,4 @@
+module CRelay {
+    header "../../Relay/WgniRelay.h"
+    export *
+}

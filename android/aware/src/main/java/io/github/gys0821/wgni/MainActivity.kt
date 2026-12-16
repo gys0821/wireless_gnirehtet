@@ -57,6 +57,7 @@ internal object Link {
     var timerPending = false
     var inspect: (() -> Snapshot)? = null
     var reportProbe: ((ProbeResult, Long) -> Unit)? = null
+    var pairingPin: ((String?) -> Unit)? = null
     var listener: (() -> Unit)? = null
 
     fun updateFrequencies(values: List<Int>) {
@@ -97,6 +98,7 @@ internal object Link {
             timerPending = false
         }
         if (host == null) {
+            pairingPin = null
             offered = emptySet()
             switchOptions = emptySet()
             switchTransport = null
@@ -179,7 +181,7 @@ class MainActivity : WgniActivity() {
     private val roles by lazy { findViewById<RadioGroup>(R.id.roles) }
     private val host get() = roles.checkedRadioButtonId == R.id.provider
     private val modes by lazy { findViewById<RadioGroup>(R.id.modes) }
-    private val fixed get() = modes.checkedRadioButtonId == R.id.fixed
+    private val fixed get() = !transport.isIos && modes.checkedRadioButtonId == R.id.fixed
     private val options by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val dns by lazy { DnsDialog(this, options) }
     private lateinit var codes: FixedCodes
@@ -192,10 +194,53 @@ class MainActivity : WgniActivity() {
     private val transport: Transport get() {
         if (Link.provider != null) return Link.transport
         val name = options.getString(preferenceKey, null)
-        return Transport.entries.firstOrNull { it.name == name && (host || it != Transport.AUTO) }
+        return Transport.entries.firstOrNull { it.name == name && it.selectable(host) }
             ?: if (host) Transport.AUTO else Transport.AWARE
     }
     private var chooser: AlertDialog? = null
+    private var pinDialog: AlertDialog? = null
+
+    // Keep the OS pairing PIN out of preferences, saved state and WGNI logs.
+    // Rotation leaves only the current pending request in the service.
+    private fun showPinPrompt() {
+        val submit = Link.pairingPin
+        if (!resumed || submit == null) {
+            pinDialog?.dismiss()
+            pinDialog = null
+            return
+        }
+        if (pinDialog != null) return
+        val field = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        fun respond(pin: String?) {
+            if (Link.pairingPin !== submit) return
+            Link.pairingPin = null
+            submit(pin)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.ios_pin).setMessage(R.string.ios_pin_help).setView(field)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> respond(null) }
+            .setOnCancelListener { respond(null) }
+            .setPositiveButton(android.R.string.ok, null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener {
+            field.text.clear()
+            if (pinDialog === dialog) pinDialog = null
+        }
+        pinDialog = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val pin = field.text.toString()
+            if (pin.length == 6 && pin.all { it in '0'..'9' }) {
+                respond(pin)
+                dialog.dismiss()
+            } else field.error = getString(R.string.ios_pin_help)
+        }
+    }
     private fun text(id: Int) = findViewById<TextView>(id)
     private val timing by lazy { text(R.id.link_timing) }
     private val tick = Runnable { renderTiming() }
@@ -300,7 +345,7 @@ class MainActivity : WgniActivity() {
 
     private fun begin() {
         transportError(transport, host)?.let { rejected(it); return }
-        if (transport == Transport.AWARE && !awareLocationEnabled()) {
+        if (transport.isAware && !awareLocationEnabled()) {
             rejected(R.string.permission)
             return
         }
@@ -370,7 +415,7 @@ class MainActivity : WgniActivity() {
         val current = transport
         val choices = Transport.entries.filter { method ->
             if (switch != null) method != Transport.AUTO && (method == current || method in Link.switchOptions)
-            else host || method != Transport.AUTO
+            else method.selectable(host)
         }
         val labels = choices.map { getString(it.label) }
         val title = if (switch == null) R.string.transport_method else R.string.switch_transport
@@ -518,6 +563,7 @@ class MainActivity : WgniActivity() {
     override fun onPause() {
         if (Link.listener == ::render) Link.listener = null
         resumed = false
+        showPinPrompt()
         timing.removeCallbacks(tick)
         chooser?.dismiss()
         chooser = null
@@ -570,6 +616,7 @@ class MainActivity : WgniActivity() {
         timer.render(host && fixed, running)
         renderCodes(running, saved)
         renderStatus(running, unavailable)
+        showPinPrompt()
         if (running || host) dns.dismiss()
         val summary = if (host) null else dns.summary()
         findViewById<View>(R.id.dns_controls).visibility = if (host) View.GONE else View.VISIBLE
@@ -603,6 +650,10 @@ class MainActivity : WgniActivity() {
                 options.edit().putString(preferenceKey, transport.name).apply()
             }
         }
+        // iPhone providers issue one-time codes. Keep the saved Android
+        // code-mode choice intact while showing only the applicable option.
+        modes.visibility = if (transport.isIos) View.GONE else View.VISIBLE
+        text(R.id.mode_caption).setText(if (transport.isIos) R.string.once else R.string.code_mode)
         picker.isEnabled = !running
         picker.setText(transport.label)
         text(R.id.transport_intro).setText(transport.intro)

@@ -1,0 +1,298 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* WGNIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* WGNIApp.swift */; };
+		A10000000000000000000002 /* RelaySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* RelaySession.swift */; };
+		A10000000000000000000003 /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* Wire.swift */; };
+		A10000000000000000000004 /* Channels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* Channels.swift */; };
+		A10000000000000000000005 /* BLEProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* BLEProvider.swift */; };
+		A10000000000000000000006 /* AwareProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* AwareProvider.swift */; };
+		A10000000000000000000007 /* NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* NOTICE.txt */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000001 /* WGNIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WGNIApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* RelaySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySession.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
+		A20000000000000000000004 /* Channels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Channels.swift; sourceTree = "<group>"; };
+		A20000000000000000000005 /* BLEProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEProvider.swift; sourceTree = "<group>"; };
+		A20000000000000000000006 /* AwareProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AwareProvider.swift; sourceTree = "<group>"; };
+		A20000000000000000000007 /* NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE.txt; sourceTree = "<group>"; };
+		A20000000000000000000008 /* WgniRelay.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WgniRelay.h; sourceTree = "<group>"; };
+		A20000000000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A2000000000000000000000A /* WGNI.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WGNI.entitlements; sourceTree = "<group>"; };
+		A2000000000000000000000B /* WGNI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WGNI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2000000000000000000000C /* Info-BLE.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-BLE.plist"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A40000000000000000000002 /* WGNI */,
+				A40000000000000000000003 /* Relay */,
+				A20000000000000000000009 /* Info.plist */,
+				A2000000000000000000000C /* Info-BLE.plist */,
+				A2000000000000000000000A /* WGNI.entitlements */,
+				A40000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000000000000000000002 /* WGNI */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* WGNIApp.swift */,
+				A20000000000000000000002 /* RelaySession.swift */,
+				A20000000000000000000003 /* Wire.swift */,
+				A20000000000000000000004 /* Channels.swift */,
+				A20000000000000000000005 /* BLEProvider.swift */,
+				A20000000000000000000006 /* AwareProvider.swift */,
+			);
+			path = WGNI;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000003 /* Relay */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000008 /* WgniRelay.h */,
+				A20000000000000000000007 /* NOTICE.txt */,
+			);
+			path = Relay;
+			sourceTree = "<group>";
+		};
+		A40000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (A2000000000000000000000B /* WGNI.app */,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* WGNI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000002 /* Build configuration list for PBXNativeTarget "WGNI" */;
+			buildPhases = (
+				A30000000000000000000002 /* Sources */,
+				A30000000000000000000001 /* Frameworks */,
+				A30000000000000000000003 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = WGNI;
+			productName = WGNI;
+			productReference = A2000000000000000000000B /* WGNI.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A60000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					A50000000000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = A70000000000000000000001 /* Build configuration list for PBXProject "WGNI" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ko;
+			hasScannedForEncodings = 0;
+			knownRegions = (ko, Base,);
+			mainGroup = A40000000000000000000001;
+			productRefGroup = A40000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A50000000000000000000001 /* WGNI */,);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A30000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A10000000000000000000007 /* NOTICE.txt in Resources */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A30000000000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* WGNIApp.swift in Sources */,
+				A10000000000000000000002 /* RelaySession.swift in Sources */,
+				A10000000000000000000003 /* Wire.swift in Sources */,
+				A10000000000000000000004 /* Channels.swift in Sources */,
+				A10000000000000000000005 /* BLEProvider.swift in Sources */,
+				A10000000000000000000006 /* AwareProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A80000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A80000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A80000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WGNI.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Relay/build",);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = ("$(inherited)", "-lwgni_relay", "-liconv", "-framework", Security,);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.gys0821.wgni.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/Relay/WgniRelay.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A80000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WGNI.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Relay/build",);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = ("$(inherited)", "-lwgni_relay", "-liconv", "-framework", Security,);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.gys0821.wgni.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/Relay/WgniRelay.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		A80000000000000000000005 /* BLE */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = BLE;
+		};
+		A80000000000000000000006 /* BLE */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				EXCLUDED_SOURCE_FILE_NAMES = AwareProvider.swift;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Info-BLE.plist";
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Relay/build",);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = ("$(inherited)", "-lwgni_relay", "-liconv", "-framework", Security,);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.gys0821.wgni.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) WGNI_BLE_ONLY";
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/Relay/WgniRelay.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = BLE;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A70000000000000000000001 /* Build configuration list for PBXProject "WGNI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A80000000000000000000001 /* Debug */,
+				A80000000000000000000002 /* Release */,
+				A80000000000000000000005 /* BLE */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000002 /* Build configuration list for PBXNativeTarget "WGNI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A80000000000000000000003 /* Debug */,
+				A80000000000000000000004 /* Release */,
+				A80000000000000000000006 /* BLE */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A60000000000000000000001 /* Project object */;
+}

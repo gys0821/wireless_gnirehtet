@@ -30,7 +30,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import org.robolectric.util.ReflectionHelpers.getField
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [AwareTest.Messages::class])
+@Config(sdk = [35], shadows = [DiscoveryShadow::class])
 class ClassicAutoReverseTest {
     private val app = RuntimeEnvironment.getApplication()
     private val main = Handler(Looper.getMainLooper())

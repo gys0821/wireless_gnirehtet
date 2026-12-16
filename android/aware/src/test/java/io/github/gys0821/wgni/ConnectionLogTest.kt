@@ -198,7 +198,10 @@ class ConnectionLogTest {
         assertEquals(Transport.CLASSIC, items[2].snapshot?.transport)
         assertEquals(listOf(R.string.bt_permission, R.string.auto_unavailable),
             items.filter { it.event == LogEvent.FAILED }.map { it.reason })
-        val log = LogText(app).export(items)
+        for (transport in listOf(Transport.IOS_BLE, Transport.IOS_AWARE)) {
+            next.record(false, false, LogEvent.FAILED, fault = Fault.IOS_AUTH, transport = transport)
+        }
+        val log = LogText(app).export(next.entries())
         for (transport in Transport.entries) assertTrue(log.contains(app.getString(transport.label)))
         assertTrue(log.contains("5180 MHz"))
     }

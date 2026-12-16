@@ -1,8 +1,10 @@
 # iPhone → Android 인터넷 공유 가능성 검토
 
+> 아래 내용은 구현 전의 설계 검토 기록이다. 이 브랜치에 일반 BLE와 Wi-Fi Aware 및 내장 gnirehtet 구현을 추가했다. 현재의 지원 조건, 설치와 검증 방법은 [실기기 시험 안내](../ios/README.ko.md)를 참고한다.
+
 **일반 Bluetooth LE의 L2CAP CoC로 먼저 인터넷 전달을 검증하고, Wi-Fi Aware는 지원 기기에서 별도로 연결을 검증한다.** 두 앱 모두 연결 절차를 바꿔야 한다. iPhone에서 화면을 잠근 채 장시간 공유할 수 있는지는 두 방식 모두 실기기 시험이 필요하다.
 
-검토 기준은 원격 `main`의 `20d59ba`와 `test/bluetooth-0.5.0`의 `16eeb39`다. Bluetooth 브랜치가 `main`을 포함하고 9개 커밋 앞서므로 여기서 `feature/ios-provider`를 분기했다. 기존 Android 단위 테스트(`:aware:testDebugUnitTest`) 407개가 통과했다. iOS 앱 구현과 두 플랫폼 간 실기기 시험은 아직 진행하지 않았다.
+검토 기준은 원격 `main`의 `20d59ba`와 `test/bluetooth-0.5.0`의 `16eeb39`다. Bluetooth 브랜치가 `main`을 포함하고 9개 커밋 앞서므로 여기서 `feature/ios-provider`를 분기했다. 기존 Android 단위 테스트(`:aware:testDebugUnitTest`) 407개가 통과했다. 이 검토 시점에는 iOS 앱 구현과 두 플랫폼 간 실기기 시험을 진행하기 전이었다.
 
 | 방식 | 판단 | 먼저 확인할 조건 |
 | --- | --- | --- |

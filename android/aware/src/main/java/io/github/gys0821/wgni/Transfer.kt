@@ -302,7 +302,19 @@ internal class Transfer(
         }
     }
 
-    internal fun connect(endpoint: InetSocketAddress, bind: (Socket) -> Unit) = runIo(Fault.NETWORK_BIND) {
+    internal fun connect(endpoint: InetSocketAddress, bind: (Socket) -> Unit) =
+        connectStream(endpoint, bind, null)
+
+    // NAN pairing authenticates a device. Prove the WGNI code separately
+    // before trusting the stream, including on a previously paired device.
+    internal fun connectIosAware(endpoint: InetSocketAddress, code: String, bind: (Socket) -> Unit) {
+        check(enhanced)
+        connectStream(endpoint, bind, code)
+    }
+
+    private fun connectStream(
+        endpoint: InetSocketAddress, bind: (Socket) -> Unit, iosCode: String?
+    ) = runIo(Fault.NETWORK_BIND) {
         // Both network callbacks can arrive before A has opened its socket.
         for (retry in 1..15) {
             step = Fault.NETWORK_BIND
@@ -326,7 +338,13 @@ internal class Transfer(
                 Thread.sleep(300)
                 continue
             }
-            receive(tcp(socket))
+            val stream = tcp(socket)
+            if (iosCode == null) receive(stream) else {
+                step = Fault.IOS_AUTH
+                stream.readTimeout(15_000)
+                receive(BluetoothProtocol.authenticate(stream, false, Transport.IOS_AWARE, iosCode, false),
+                    requireWG01 = true)
+            }
             return@runIo
         }
     }
@@ -344,11 +362,11 @@ internal class Transfer(
         check(radio == null || transport == Transport.CODED)
         coded = radio
         track(peer.socket)
-        runIo(Fault.BT_AUTH) {
+        runIo(if (transport.isIos) Fault.IOS_AUTH else Fault.BT_AUTH) {
             val encrypted = BluetoothProtocol.authenticate(peer, host, transport, code, fixed,
                 companion = allowCompanion && probeTarget == null)
             companionCode = encrypted.companionCode
-            if (host) serve(encrypted, relayPort, transport) else receive(encrypted)
+            if (host) serve(encrypted, relayPort, transport) else receive(encrypted, requireWG01 = transport.isIos)
         }
     }
 
@@ -471,7 +489,7 @@ internal class Transfer(
         fail(Fault.WINDOW_CHANGED)
     }
 
-    private fun Io.receive(peer: PeerStream) {
+    private fun Io.receive(peer: PeerStream, requireWG01: Boolean = false) {
         step = Fault.RECEIVE_ID
         if (probeTarget != null && (window == null || standby?.supportsProbe != true)) return rejectWindow(peer)
         if (!enhanced && standby != null) return rejectWindow(peer)
@@ -480,6 +498,7 @@ internal class Transfer(
         var session: StandbySession? = null
         val id = if (enhanced) {
             val header = peer.input.readInt()
+            if (requireWG01 && header != WINDOW_HELLO) throw IOException("Expected iPhone WG01")
             if (header !in WINDOW_HELLO..WINDOW_STANDBY) throw IOException("Invalid window header")
             val offered = peer.input.readLong()
             if (header != WINDOW_HELLO) methods = WireMethods.decode(peer.input.readUnsignedByte())

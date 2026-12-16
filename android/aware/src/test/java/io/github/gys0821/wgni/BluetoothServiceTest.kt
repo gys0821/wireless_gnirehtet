@@ -490,11 +490,11 @@ class BluetoothServiceTest {
         assertEquals(R.string.timeout, Link.message)
     }
 
-    @Test @Config(shadows = [AwareTest.Messages::class])
+    @Test @Config(shadows = [DiscoveryShadow::class])
     fun automaticProviderMovesFromClassicToAwareOnlyOnReceiversConfirmedRequest() =
         automaticProviderMove(dropClassic = false)
 
-    @Test @Config(shadows = [AwareTest.Messages::class])
+    @Test @Config(shadows = [DiscoveryShadow::class])
     fun automaticProviderAcceptsAwareAfterLosingClassicWithoutAControlMessage() =
         automaticProviderMove(dropClassic = true)
 
@@ -645,7 +645,7 @@ class BluetoothServiceTest {
         assertEquals(107L, history.single { it.event == LogEvent.PROBE_OK }.snapshot?.probeMs)
     }
 
-    @Test @Config(shadows = [Routes::class, AwareTest.Messages::class])
+    @Test @Config(shadows = [Routes::class, DiscoveryShadow::class])
     fun providerOpensCompanionOnlyOnEncryptedRequestAndStopsItWithClassic() {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
         shadowOf(app).grantPermissions(NEARBY_WIFI_DEVICES)

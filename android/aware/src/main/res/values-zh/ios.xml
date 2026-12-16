@@ -1,0 +1,19 @@
+<resources>
+    <string name="ios_ble">iPhone · 低功耗蓝牙</string>
+    <string name="ios_aware">iPhone · Wi-Fi Aware</string>
+    <string name="ios_ble_intro">在 iPhone 上启动蓝牙共享并保持 WGNI 在前台运行。输入显示的一次性代码。</string>
+    <string name="ios_aware_intro">输入 iPhone 的一次性代码。首次连接前在 iPhone 上打开配对界面，配对后启动共享。</string>
+    <string name="ios_ble_scan">正在通过低功耗蓝牙查找 iPhone…</string>
+    <string name="ios_ble_channel">正在打开 iPhone L2CAP 通道</string>
+    <string name="ios_receiver">连接 iPhone 需要接收模式和一次性代码。</string>
+    <string name="ios_unsupported">使用 Wi-Fi Aware 连接 iPhone 需要 Android 14 或以上版本及 NAN 配对支持。请尝试低功耗蓝牙。</string>
+    <string name="ios_ble_unsupported">此设备不支持低功耗蓝牙。</string>
+    <string name="ios_auth">iPhone 认证失败。请检查一次性代码及连接方式。</string>
+    <string name="ios_pairing">Wi-Fi Aware 配对失败。请重新打开 iPhone 配对界面或使用低功耗蓝牙。</string>
+    <string name="ios_discover">正在查找 iPhone。请在 iPhone 上打开配对界面或启动共享。</string>
+    <string name="ios_bootstrap">正在向 iPhone 请求配对 PIN 码…</string>
+    <string name="ios_pin">iPhone 配对 PIN 码</string>
+    <string name="ios_pin_help">输入 iPhone 配对界面显示的六位数字。</string>
+    <string name="ios_pair">正在与 iPhone 配对…</string>
+    <string name="ios_verify">正在验证已配对的 iPhone。请在 iPhone 上启动共享。</string>
+</resources>

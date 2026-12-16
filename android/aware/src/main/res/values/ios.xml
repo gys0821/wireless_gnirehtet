@@ -1,0 +1,19 @@
+<resources>
+    <string name="ios_ble">iPhone · Bluetooth LE</string>
+    <string name="ios_aware">iPhone · Wi-Fi Aware</string>
+    <string name="ios_ble_intro">Start Bluetooth LE sharing on the iPhone and keep WGNI in the foreground. Enter its one-time code.</string>
+    <string name="ios_aware_intro">Enter the iPhone code. For a first connection, open the pairing screen on the iPhone before connecting. Start sharing after pairing.</string>
+    <string name="ios_ble_scan">Looking for the iPhone over Bluetooth LE…</string>
+    <string name="ios_ble_channel">Opening the iPhone L2CAP channel</string>
+    <string name="ios_receiver">iPhone connections require receiver mode and a one-time code.</string>
+    <string name="ios_unsupported">iPhone Wi-Fi Aware needs Android 14 or later and NAN pairing support. Try Bluetooth LE.</string>
+    <string name="ios_ble_unsupported">This phone does not support Bluetooth LE.</string>
+    <string name="ios_auth">iPhone authentication failed. Check the one-time code and connection method.</string>
+    <string name="ios_pairing">Wi-Fi Aware pairing failed. Reopen pairing on the iPhone or try Bluetooth LE.</string>
+    <string name="ios_discover">Looking for the iPhone. Open pairing or start sharing on the iPhone.</string>
+    <string name="ios_bootstrap">Requesting a pairing PIN from the iPhone…</string>
+    <string name="ios_pin">iPhone pairing PIN</string>
+    <string name="ios_pin_help">Enter the six digits shown by the iPhone pairing screen.</string>
+    <string name="ios_pair">Pairing with the iPhone…</string>
+    <string name="ios_verify">Verifying the paired iPhone. Start sharing on the iPhone now.</string>
+</resources>
