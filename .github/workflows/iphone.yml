@@ -1,0 +1,87 @@
+name: WGNI iPhone
+
+on:
+  push:
+    branches: [feature/ios-provider]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.scheme }} unsigned iPhone IPA
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: WGNI-BLE
+            configuration: BLE
+          - scheme: WGNI
+            configuration: Release
+    env:
+      SCHEME: ${{ matrix.scheme }}
+      CONFIGURATION: ${{ matrix.configuration }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check Xcode and build pinned gnirehtet for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhone SDK $sdk"
+          test "${sdk%%.*}" -ge 26
+          rustup target add aarch64-apple-ios
+          rustc -V
+          bash ios/build-relay.sh
+          test -s ios/Relay/build/libwgni_relay.a
+
+      - name: Compile native app for arm64
+        run: |
+          set -euo pipefail
+          product="$RUNNER_TEMP/product"
+          xcodebuild -project ios/WGNI.xcodeproj -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" -destination 'generic/platform=iOS' \
+            -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CONFIGURATION_BUILD_DIR="$product" ONLY_ACTIVE_ARCH=NO ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          app="$product/WGNI.app"
+          test -x "$app/WGNI"
+          test -s "$app/NOTICE.txt"
+          xcrun lipo "$app/WGNI" -verify_arch arm64
+          plutil -lint "$app/Info.plist"
+          if [[ "$SCHEME" == WGNI ]]; then
+            plutil -extract WiFiAwareServices xml1 -o - "$app/Info.plist"
+            echo '::notice::Wi-Fi Aware requires signing with a provisioning profile that permits the Publish entitlement.'
+          elif plutil -extract WiFiAwareServices xml1 -o - "$app/Info.plist" >/dev/null 2>&1; then
+            echo '::error::Unexpected Wi-Fi Aware service in the BLE-only build.'
+            exit 1
+          fi
+
+      - name: Package and verify unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/package/Payload" "$GITHUB_WORKSPACE/out"
+          cd "$RUNNER_TEMP/package"
+          cp -R "$RUNNER_TEMP/product/WGNI.app" Payload/
+          ipa="$GITHUB_WORKSPACE/out/$SCHEME-unsigned.ipa"
+          /usr/bin/zip -qry "$ipa" Payload
+          unzip -tq "$ipa"
+          unzip -Z1 "$ipa" | grep -x 'Payload/WGNI[.]app/WGNI'
+          shasum -a 256 "$ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.scheme }}-unsigned
+          path: out/${{ matrix.scheme }}-unsigned.ipa
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
