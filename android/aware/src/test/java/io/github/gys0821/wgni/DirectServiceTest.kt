@@ -29,6 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.util.ReflectionHelpers.getField
@@ -282,8 +283,6 @@ class DirectServiceTest {
         val original = classic()
         val originalTask = getField<Transfer>(service, "transfer")
         val socket = codedSocket(selectCoded())
-        val move = getField<Any>(service, "receiverMove")
-        val candidate = getField<Transfer>(move, "task")
         val provider = offerWindow(socket, Transport.CODED, session.secret(Transport.CODED))
         assertEquals(10, provider.control())
         assertEquals(42, provider.input.readInt())
@@ -294,7 +293,7 @@ class DirectServiceTest {
         assertEquals(0L, provider.input.readLong())
         assertEquals(13, provider.control())
         // The candidate's ID arrives with less than a second left for READY.
-        setField(candidate, "moveDeadlineMs", System.nanoTime() / 1_000_000L + 900L)
+        ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(7_100))
         provider.output.writeInt(42)
         provider.output.flush()
         await { getField<Any?>(service, "receiverMove") == null }
