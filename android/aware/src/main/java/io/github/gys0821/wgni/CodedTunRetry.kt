@@ -12,10 +12,14 @@ internal class CodedTunRetry(
     private companion object {
         val OFFSETS_MS = longArrayOf(1, 4, 12)
         const val BUDGET_MS = 24L
+        const val DNS_BUDGET_MS = 12L
     }
 
     private var resetAt = Long.MIN_VALUE
     private var remaining = 0L
+    private var dnsRemaining = 0L
+    @Volatile var refused = 0L
+        private set
     @Volatile var recovered = 0L
         private set
     @Volatile var exhausted = 0L
@@ -25,20 +29,27 @@ internal class CodedTunRetry(
 
     // Reserve before sleeping so simultaneous readers cannot double-spend.
     // Charge oversleep only to the window that granted the wait.
-    private fun pause(now: Long, wait: Long): Boolean {
+    private fun pause(now: Long, wait: Long, dns: Boolean): Boolean {
         val window = synchronized(this) {
             if (now >= resetAt) {
                 resetAt = now + 1_000
                 remaining = BUDGET_MS
+                dnsRemaining = DNS_BUDGET_MS
             }
-            if (wait > remaining) return false
+            // Cache and network replies together may consume at most half
+            // the requested wait time. TCP can use the full shared budget.
+            if (wait > remaining || (dns && wait > dnsRemaining)) return false
             remaining -= wait
+            if (dns) dnsRemaining -= wait
             resetAt
         }
         sleep(wait)
         val extra = clock() - now - wait
         if (extra > 0) synchronized(this) {
-            if (resetAt == window) remaining -= extra
+            if (resetAt == window) {
+                remaining -= extra
+                if (dns) dnsRemaining -= extra
+            }
         }
         return true
     }
@@ -55,6 +66,7 @@ internal class CodedTunRetry(
                 packet[30] >= 0 || udpLength != size - 20) return false
         } else {
             if (packet[9].toInt() != 6 || ((packet[32].toInt() and 0xf0) shr 2) !in 20..(size - 20)) return false
+            refused++
         }
 
         val start = clock()
@@ -63,7 +75,7 @@ internal class CodedTunRetry(
             val now = clock()
             val wait = start + offset - now
             if (wait <= 0) continue // Skip missed slots after a late wakeup.
-            if (!pause(now, wait)) break
+            if (!pause(now, wait, dns)) break
             if (ended()) return false
             // Attempt.write checks identity under the VPN lock on every try.
             // Never hold that lock while waiting or write into a new attempt.

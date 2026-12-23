@@ -48,7 +48,7 @@ class CodedTunRetryTest {
         }
     }
 
-    @Test fun dnsSharesTcpBudgetButHasIndependentRecoveryCounts() {
+    @Test fun dnsSharesBudgetButLeavesTimeForTcp() {
         val policy = policy()
         val reply = codedDnsPacket(true)
         TunnelSession { _, _ -> fail() }.use { session ->
@@ -60,11 +60,15 @@ class CodedTunRetryTest {
             assertArrayEquals(reply, tun.incoming.poll())
             assertEquals(1L, policy.dnsRecovered)
             assertEquals(0L, policy.recovered)
-            tun.dropNext = 3
             assertFalse(policy.retry(attempt, reply, reply.size, dns = true))
             assertEquals(0L, policy.exhausted)
-            assertFalse(policy.retry(attempt, packet, packet.size))
-            assertEquals(1L, policy.exhausted)
+            assertEquals(12L, now)
+            tun.dropNext = 2
+            assertTrue(policy.retry(attempt, packet, packet.size))
+            assertEquals(1L, policy.refused)
+            assertEquals(1L, policy.recovered)
+            assertEquals(0L, policy.exhausted)
+            assertArrayEquals(packet, tun.incoming.poll())
             assertEquals(24L, now)
             assertTrue(tun.incoming.isEmpty())
         }
