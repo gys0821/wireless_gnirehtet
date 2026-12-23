@@ -90,7 +90,18 @@ internal data class TrafficSample(
     val tcpAttempts: Int = 0,
     val writeMs: Long = 0,
     val ackSavedBytes: Long? = null,
-    val ackDelay: AckDelay? = null
+    val ackDelay: AckDelay? = null,
+    val queue: QueueStats? = null,
+    val queueWaitMs: Long = 0,
+    val relayWriteMs: Long = 0,
+    val relayWritten: Long = 0,
+    val tunAgeMs: Long? = null,
+    val tunTcpRefused: Long = 0,
+    val tunTcpRecovered: Long = 0,
+    val tunTcpDropped: Long = 0,
+    val relayReused: Boolean = false,
+    val classicSplits: Long = 0,
+    val tcpAckStalls: Long = 0
 )
 
 internal class Transfer(
@@ -138,6 +149,7 @@ internal class Transfer(
     @Volatile private var codedSender: CodedSender? = null
     private var codedTx: Int? = null
     @Volatile private var tunRetry: CodedTunRetry? = null
+    @Volatile private var dropWatch: TcpDropWatch? = null
     @Volatile private var udpDropped = 0L
     val codedStats get() = coded?.stats?.copy(
         split = codedSender?.splitPackets ?: 0L, tcpLimit = codedSender?.tcpLimit,
@@ -162,13 +174,17 @@ internal class Transfer(
     @Volatile private var tcpAttempts = 0
     @Volatile private var lastData = Long.MIN_VALUE
     @Volatile private var writingSince = Long.MIN_VALUE
+    @Volatile private var relayWritingSince = Long.MIN_VALUE
+    @Volatile private var relayWritten = 0L
+    @Volatile private var lastTunWrite = Long.MIN_VALUE
+    @Volatile private var relayReused = false
     @Volatile private var ackSavedBytes = -1L
     private var nextDropNotice = Long.MIN_VALUE
     private fun nowMs() = System.nanoTime() / 1_000_000L
 
     // Both the peer reader and the local DNS cache can fill the TUN queue.
     @Synchronized private fun recordDrop(packet: ByteArray) {
-        if (tunRetry != null && packet[9].toInt() == 17) udpDropped++
+        if (bluetoothTransport == Transport.CODED && packet[9].toInt() == 17) udpDropped++
         dropped++
         val now = nowMs()
         if (now >= nextDropNotice) {
@@ -184,7 +200,15 @@ internal class Transfer(
         return TrafficSample(
             sent, received, filtered, dropped, peer?.lastResponseMs(), age(lastData),
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
-            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay()
+            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay() ?: batcher?.ackDelay(),
+            queue = codedSender?.queueStats() ?: batcher?.queueStats(),
+            queueWaitMs = codedSender?.queueWaitMs() ?: batcher?.queueWaitMs() ?: 0L,
+            relayWriteMs = age(relayWritingSince) ?: 0L, relayWritten = relayWritten,
+            tunAgeMs = age(lastTunWrite), tunTcpRefused = tunRetry?.refused ?: 0L,
+            tunTcpRecovered = tunRetry?.recovered ?: 0L, tunTcpDropped = tunRetry?.exhausted ?: 0L,
+            relayReused = relayReused,
+            classicSplits = batcher?.splitPackets ?: 0L,
+            tcpAckStalls = dropWatch?.stalled()?.toLong() ?: 0L
         )
     }
 
@@ -535,7 +559,13 @@ internal class Transfer(
                 step = Fault.RELAY_WRITE
                 // A fast loopback reply can arrive before write() returns.
                 codedSender?.observeQuery(buf, n)
-                out.write(buf, 0, n)
+                relayWritingSince = nowMs()
+                try {
+                    out.write(buf, 0, n)
+                    relayWritten += n
+                } finally {
+                    relayWritingSince = Long.MIN_VALUE
+                }
             } else filtered++
         }
     }
@@ -596,7 +626,9 @@ internal class Transfer(
         // All transports deliver the relay's TCP stream through the same
         // nonblocking TUN. Keep the retry budget local to this attempt.
         val retry = CodedTunRetry({ ended })
-        if (bluetoothTransport == Transport.CODED) tunRetry = retry // LE diagnostics
+        tunRetry = retry
+        val watch = if (BuildConfig.DEBUG) track(TcpDropWatch()) else null
+        dropWatch = watch
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, false)
@@ -608,11 +640,14 @@ internal class Transfer(
                 if (!retry.retry(attempt, packet, size, dns = dns)) {
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)
+                        watch?.downlink(packet, size, dropped = true)
                         recordDrop(packet)
                     }
                     return
                 }
             }
+            lastTunWrite = nowMs()
+            watch?.downlink(packet, size, dropped = false)
             if (synthetic) dnsMonitor?.satisfied(packet, size)
             else dnsMonitor?.observe(packet, size, reply = true)
         }
@@ -626,6 +661,7 @@ internal class Transfer(
                 }
                 if (ended) return@attach
                 if (Frames.allowed(packet, size)) {
+                    watch?.uplink(packet, size)
                     var fault = Fault.PEER_WRITE
                     try {
                         when (val action = dnsCache?.onQuery(packet, size)) {

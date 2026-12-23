@@ -235,6 +235,53 @@ private fun readAckDelay(data: JSONObject): AckDelay? {
     }
 }
 
+private fun QueueStats.json() = JSONObject()
+    .put("limit", limit).put("queuedBytes", queuedBytes).put("maxQueuedBytes", maxQueuedBytes)
+    .put("inFlightBytes", inFlightBytes).put("waits", waits)
+    .put("p95Ms", p95Ms).put("p99Ms", p99Ms).put("maxMs", maxMs)
+    .apply {
+        if (packets > 0) {
+            put("packets", packets)
+            put("residenceP95Ms", residenceP95Ms)
+            put("residenceP99Ms", residenceP99Ms)
+        }
+        if (lastWriteBytes > 0) {
+            put("lastWriteBytes", lastWriteBytes)
+            put("lastWriteMs", lastWriteMs)
+        }
+    }
+
+private fun readQueueStats(data: JSONObject): QueueStats? {
+    fun bytes(key: String) = (data.opt(key) as? Int)?.takeIf { it >= 0 }
+    var queue = QueueStats(
+        limit = bytes("limit") ?: return null,
+        queuedBytes = bytes("queuedBytes") ?: return null,
+        maxQueuedBytes = bytes("maxQueuedBytes") ?: return null,
+        inFlightBytes = bytes("inFlightBytes") ?: return null,
+        waits = data.measurement("waits") ?: return null,
+        p95Ms = data.measurement("p95Ms") ?: return null,
+        p99Ms = data.measurement("p99Ms") ?: return null,
+        maxMs = data.measurement("maxMs") ?: return null
+    )
+    // The first write can still be in progress. Preserve each complete
+    // measurement independently, including real sub-millisecond timings.
+    val packets = data.measurement("packets")
+    val p95 = data.measurement("residenceP95Ms")
+    val p99 = data.measurement("residenceP99Ms")
+    if (packets != null && packets > 0 && p95 != null && p99 != null && p95 <= p99) {
+        queue = queue.copy(packets = packets, residenceP95Ms = p95, residenceP99Ms = p99)
+    }
+    val written = bytes("lastWriteBytes")
+    val elapsed = data.measurement("lastWriteMs")
+    if (written != null && written > 0 && elapsed != null) {
+        queue = queue.copy(lastWriteBytes = written, lastWriteMs = elapsed)
+    }
+    // An oversized packet in an empty queue can exceed the soft limit.
+    return queue.takeIf {
+        it.queuedBytes <= it.maxQueuedBytes && it.p95Ms <= it.p99Ms && it.p99Ms <= it.maxMs
+    }
+}
+
 internal data class Snapshot(
     val stage: Stage = Stage.PREPARE,
     val route: Route? = null,
@@ -283,7 +330,18 @@ internal data class Snapshot(
                 .put("pings", it.pings).put("pongs", it.pongs)
                 .put("tcpAttempts", it.tcpAttempts).put("writeMs", it.writeMs)
                 .put("ackSavedBytes", it.ackSavedBytes)
-                .put("ackDelay", it.ackDelay?.json()))
+                .put("ackDelay", it.ackDelay?.json())
+                .put("queue", it.queue?.json())
+                .put("queueWaitMs", it.queueWaitMs.takeIf { ms -> ms > 0 })
+                .put("relayWriteMs", it.relayWriteMs.takeIf { ms -> ms > 0 })
+                .put("relayWritten", it.relayWritten.takeIf { bytes -> bytes > 0 })
+                .put("relayReused", it.relayReused.takeIf { reused -> reused })
+                .put("tunAgeMs", it.tunAgeMs)
+                .put("tunTcpRefused", it.tunTcpRefused.takeIf { count -> count > 0 })
+                .put("tunTcpRecovered", it.tunTcpRecovered.takeIf { count -> count > 0 })
+                .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
+                .put("tcpAckStalls", it.tcpAckStalls.takeIf { count -> count > 0 })
+                .put("classicSplits", it.classicSplits.takeIf { count -> count > 0 }))
         }
         dns?.let {
             put("dns", JSONObject().put("pending", it.pending).put("slow", it.slow)
@@ -321,7 +379,18 @@ internal data class Snapshot(
                         pings = it.getInt("pings"), pongs = it.getInt("pongs"),
                         tcpAttempts = it.getInt("tcpAttempts"), writeMs = it.getLong("writeMs"),
                         ackSavedBytes = it.optLong("ackSavedBytes", -1L).takeIf { bytes -> bytes >= 0 },
-                        ackDelay = it.optJSONObject("ackDelay")?.let(::readAckDelay)
+                        ackDelay = it.optJSONObject("ackDelay")?.let(::readAckDelay),
+                        queue = it.optJSONObject("queue")?.let(::readQueueStats),
+                        queueWaitMs = it.measurement("queueWaitMs") ?: 0L,
+                        relayWriteMs = it.measurement("relayWriteMs") ?: 0L,
+                        relayWritten = it.measurement("relayWritten") ?: 0L,
+                        relayReused = it.opt("relayReused") == true,
+                        tunAgeMs = it.measurement("tunAgeMs"),
+                        tunTcpRefused = it.measurement("tunTcpRefused") ?: 0L,
+                        tunTcpRecovered = it.measurement("tunTcpRecovered") ?: 0L,
+                        tunTcpDropped = it.measurement("tunTcpDropped") ?: 0L,
+                        tcpAckStalls = it.measurement("tcpAckStalls") ?: 0L,
+                        classicSplits = it.measurement("classicSplits") ?: 0L
                     )
                 },
                 dns = optJSONObject("dns")?.let {

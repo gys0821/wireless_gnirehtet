@@ -34,6 +34,8 @@ internal enum class LogEvent(val title: Int, val color: Int = R.color.secondary)
     REPLY_DELAY(R.string.log_reply_delay, R.color.status_warn),
     PEER_SLOW(R.string.log_peer_slow, R.color.status_warn),
     WRITE_STALL(R.string.log_write_stall, R.color.status_warn),
+    QUEUE_STALL(R.string.log_queue_stall, R.color.status_warn),
+    RELAY_WRITE_STALL(R.string.log_relay_write_stall, R.color.status_warn),
     DATA_STALL(R.string.log_data_stall, R.color.status_warn),
     VPN_DROP(R.string.log_drop, R.color.status_warn),
     FLOW_RESUMED(R.string.log_flow_resumed, R.color.focus),
@@ -64,7 +66,7 @@ internal enum class LogEvent(val title: Int, val color: Int = R.color.secondary)
 
     val issue get() = when (this) {
         SWITCH_FAILED, METHOD_FAILED,
-        DNS_SLOW, DNS_ERROR, REPLY_DELAY, PEER_SLOW, WRITE_STALL, DATA_STALL, VPN_DROP,
+        DNS_SLOW, DNS_ERROR, REPLY_DELAY, PEER_SLOW, WRITE_STALL, QUEUE_STALL, RELAY_WRITE_STALL, DATA_STALL, VPN_DROP,
         PROBE_FAILED, ROUTE_CHANGED, SERVICE_ENDED, UNFINISHED, PAUSED, RETRY, RETURN, FAILED, LOST -> true
         else -> false
     }

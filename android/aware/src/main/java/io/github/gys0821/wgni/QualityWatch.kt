@@ -49,7 +49,12 @@ internal class QualityWatch(private val coded: Boolean = false) {
             baseline = sample
         }
         val next = buildSet {
-            if (sample.writeMs >= writeStallLimit(coded)) add(LogEvent.WRITE_STALL)
+            val limit = writeStallLimit(coded)
+            if (sample.writeMs >= limit) add(LogEvent.WRITE_STALL)
+            // Only an operation still waiting can stall. Old queue peaks and
+            // long intervals between successful TUN writes are normal at idle.
+            if (sample.queueWaitMs >= limit) add(LogEvent.QUEUE_STALL)
+            if (!receiver && sample.relayWriteMs >= limit) add(LogEvent.RELAY_WRITE_STALL)
             if ((sample.peerAgeMs ?: 0) >= 30_000) add(LogEvent.PEER_SLOW)
             if (oneWaySince?.let { now - it >= 15_000 } == true ||
                 (!incoming && LogEvent.DATA_STALL in warnings)) add(LogEvent.DATA_STALL)

@@ -46,6 +46,24 @@ class QualityWatchTest {
         assertTrue(sample(20000, 0, 5020).isEmpty())
     }
 
+    @Test fun queueAndRelayWatchOnlyInProgressOperationsAndClearTogether() {
+        for (coded in listOf(false, true)) {
+            val tracker = QualityWatch(coded)
+            val limit = if (coded) 10_000L else 5_000L
+            fun sample(queue: Long, relay: Long, receiver: Boolean = false) =
+                tracker.update(0, receiver, TrafficSample(queueWaitMs = queue, relayWriteMs = relay,
+                    queue = QueueStats(waits = 1, p95Ms = 30_000, p99Ms = 30_000, maxMs = 30_000),
+                    tunAgeMs = 120_000), null)
+            assertTrue(sample(limit - 1, limit - 1).isEmpty())
+            assertEquals(listOf(LogEvent.QUEUE_STALL), sample(limit, limit, receiver = true))
+            assertEquals(listOf(LogEvent.RELAY_WRITE_STALL), sample(limit, limit))
+            assertTrue(sample(limit + 1, limit + 1).isEmpty())
+            assertTrue(sample(0, limit + 2).isEmpty())
+            assertEquals(listOf(LogEvent.FLOW_RESUMED), sample(0, 0))
+            assertTrue(sample(0, 0).isEmpty())
+        }
+    }
+
     @Test fun recentRatesUseElapsedTimeAndExpireAfterSleep() {
         watch.update(1000, true, TrafficSample(100, 500), null)
         assertNull(watch.recentRate(1000))

@@ -1,16 +1,19 @@
 package io.github.gys0821.wgni
 
+import android.content.res.Configuration
 import android.net.NetworkCapabilities
 import android.system.ErrnoException
 import android.system.OsConstants
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.util.Locale
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
@@ -76,5 +79,120 @@ class DiagnosticsTest {
         assertEquals("ConnectException · ECONNREFUSED", ErrorInfo.from(refused)?.label())
         assertEquals("SocketTimeoutException", ErrorInfo.from(SocketTimeoutException())?.label())
         assertEquals("ErrnoException", ErrorInfo.from(ErrnoException("secret", Int.MAX_VALUE))?.label())
+    }
+
+    @Test fun malformedQueueAndProgressReadingsKeepTheLegacyTrafficCounters() {
+        val previous = Snapshot(traffic = TrafficSample(sent = 1_000, dropped = 4))
+        val data = previous.json()
+        val traffic = data.getJSONObject("traffic")
+        assertFalse(traffic.has("queue") || traffic.has("tunAgeMs") || traffic.has("relayReused"))
+        assertFalse(traffic.has("tcpAckStalls") || traffic.has("classicSplits"))
+        val sample = previous.copy(traffic = previous.traffic!!.copy(
+            queue = QueueStats(4096, 16384, 16384, 200, 4, 3, 5, 9)))
+        val queue = sample.json().getJSONObject("traffic").getJSONObject("queue")
+        // Accept a large packet even if it exceeds the current queue target.
+        assertEquals(sample, Snapshot.read(JSONObject(sample.json().toString())))
+        traffic.put("relayReused", "true").put("relayWritten", -1).put("relayWriteMs", "6000")
+            .put("queueWaitMs", -1).put("tunAgeMs", "private.example").put("tunTcpRefused", 1.5)
+            .put("tunTcpRecovered", "3").put("tunTcpDropped", -1)
+            .put("tcpAckStalls", "private.example").put("classicSplits", -3)
+        for ((key, bad) in listOf("queuedBytes" to -1, "inFlightBytes" to 4_294_967_297L,
+            "limit" to "private.example", "maxQueuedBytes" to 0, "waits" to -2,
+            "p95Ms" to 6, "p99Ms" to 10, "maxMs" to 1.5)) {
+            traffic.put("queue", JSONObject(queue.toString()).put(key, bad))
+            assertEquals(previous, Snapshot.read(data))
+        }
+        traffic.put("queue", JSONObject().put("limit", 4096))
+        assertEquals(previous, Snapshot.read(data))
+    }
+
+    @Test fun queueTimingsCanArriveSeparatelyAndDistinguishMissingFromZero() {
+        val base = QueueStats(limit = 8192, maxQueuedBytes = 1500)
+        fun row(queue: QueueStats) = Snapshot(transport = Transport.CLASSIC, traffic = TrafficSample(queue = queue))
+        val old = row(base)
+        val data = old.json()
+        val queue = data.getJSONObject("traffic").getJSONObject("queue")
+        assertFalse(queue.has("packets") || queue.has("residenceP95Ms") || queue.has("residenceP99Ms"))
+        assertFalse(queue.has("lastWriteBytes") || queue.has("lastWriteMs"))
+        queue.put("packets", 1).put("residenceP95Ms", 0).put("lastWriteBytes", 40)
+        assertEquals(old, Snapshot.read(data))
+        queue.put("residenceP99Ms", 0)
+        val pending = row(base.copy(packets = 1))
+        assertEquals(pending, Snapshot.read(data))
+        assertEquals(pending, Snapshot.read(pending.json()))
+        queue.put("lastWriteMs", 0).put("residenceP95Ms", 1)
+        assertEquals(row(base.copy(lastWriteBytes = 40)), Snapshot.read(data))
+        queue.put("lastWriteMs", -1).put("residenceP95Ms", "private.example")
+        assertEquals(old, Snapshot.read(data))
+        val app = RuntimeEnvironment.getApplication()
+        val format = LogText(app)
+        val timing = app.getString(R.string.diag_queue_residence, 1, 1, 0, 0)
+        assertTrue(format.readings(pending, false).contains(timing))
+        assertFalse(format.readings(old, false).contains(app.getString(R.string.diag_queue_residence, 0, 0, 0, 0)))
+        assertFalse(format.readings(old, false).contains(app.getString(R.string.diag_last_write, 0, 0)))
+    }
+
+    @Test fun localizedProgressCoversBothRolesInLiveReadingsHistoryAndExport() {
+        val app = RuntimeEnvironment.getApplication()
+        val log = ConnectionLog(app)
+        val queue = QueueStats(8192, 6000, 17000, 400, 5_000_000_000, 5, 8, 90,
+            packets = 8_000_000_000, residenceP95Ms = 9, residenceP99Ms = 26, lastWriteBytes = 320, lastWriteMs = 0)
+        val sample = TrafficSample(queue = queue, queueWaitMs = 5100, ackDelay = AckDelay(10, 0, 25, 30, 50),
+            relayWritten = 6_000_000_000, relayWriteMs = 5600, relayReused = true, tunAgeMs = 0,
+            tunTcpRefused = 7, tunTcpRecovered = 4, tunTcpDropped = 3, tcpAckStalls = 2,
+            classicSplits = 6_000_000_001)
+        val row = Snapshot(stage = Stage.ACTIVE, transport = Transport.CLASSIC, traffic = sample)
+        log.record(false, LogEvent.QUEUE_STALL, snapshot = row)
+        log.record(true, LogEvent.RELAY_WRITE_STALL, snapshot = row)
+        val entries = ConnectionLog(app).entries()
+        assertEquals(listOf(row, row), entries.map { it.snapshot })
+        for (tag in listOf("en", "ko", "zh-CN")) {
+            val context = app.createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(tag)) })
+            val format = LogText(context)
+            with(context) {
+                val classic = listOf(getString(R.string.diag_classic_acks, 10, 50),
+                    getString(R.string.diag_classic_ack_delay, 10, 25, 30))
+                val bluetooth = listOf(getString(R.string.diag_queue_bytes, 6000, 8192),
+                    getString(R.string.diag_queue_peak, 17000, 400), getString(R.string.diag_queue_wait, 5100),
+                    getString(R.string.diag_queue_waits, 5_000_000_000, 90),
+                    getString(R.string.diag_queue_delay, 256, 5, 8),
+                    getString(R.string.diag_queue_residence, 256, 8_000_000_000, 9, 26),
+                    getString(R.string.diag_last_write, 320, 0))
+                val splits = getString(R.string.diag_classic_split, 6_000_000_001)
+                val provider = listOf(getString(R.string.diag_relay_written, 6_000_000_000),
+                    getString(R.string.diag_relay_write, 5600), splits)
+                val receiver = listOf(getString(R.string.diag_tun_age, 0),
+                    getString(R.string.diag_tun_tcp_refused, 7), getString(R.string.diag_tun_tcp_results, 4, 3),
+                    getString(R.string.diag_tcp_ack_stalls, 2))
+                for (entry in entries) {
+                    assertTrue(format.isIssue(entry) && !entry.event.terminal)
+                    val hint = if (entry.host) R.string.hint_relay_write_stall else R.string.hint_queue_stall
+                    assertEquals(getString(hint), format.hint(entry))
+                    val live = format.readings(row, entry.host, live = true)
+                    val exported = format.export(listOf(entry))
+                    val own = if (entry.host) provider else receiver
+                    for (label in classic + bluetooth + own + getString(R.string.diag_relay_reused)) {
+                        assertTrue(live.contains(label))
+                        assertTrue(exported.contains(label))
+                    }
+                    for (label in if (entry.host) receiver else provider) assertFalse(live.contains(label))
+                }
+                val aware = format.readings(row.copy(transport = Transport.AWARE), false)
+                val legacy = row.copy(traffic = TrafficSample())
+                assertFalse(format.readings(legacy, false).contains(getString(R.string.diag_tcp_ack_stalls, 0)))
+                assertFalse(format.readings(legacy, true).contains(getString(R.string.diag_classic_split, 0)))
+                for (method in listOf(Transport.AWARE, Transport.CODED)) {
+                    assertFalse(format.readings(row.copy(transport = method), true).contains(splits))
+                }
+                val coded = format.readings(row.copy(transport = Transport.CODED,
+                    coded = CodedStats(tcpRecovered = 4, tcpDropped = 3)), false)
+                for (label in classic + bluetooth) assertFalse(aware.contains(label))
+                for (label in receiver) assertTrue(aware.contains(label))
+                for (label in bluetooth) assertTrue(coded.contains(label))
+                for (label in classic) assertFalse(coded.contains(label))
+                assertTrue(coded.contains(getString(R.string.diag_coded_tun, 4, 3, 0)))
+                assertFalse(coded.contains(getString(R.string.diag_tun_tcp_results, 4, 3)))
+            }
+        }
     }
 }

@@ -193,7 +193,7 @@ class TransferSessionTest {
                                 if (round == 0) {
                                     verifyRelayDownload(relay, tun, transport)
                                     val delay = host.sample().ackDelay
-                                    if (transport == Transport.CODED) {
+                                    if (transport != null) {
                                         assertEquals(9L, delay?.count)
                                         assertEquals(0L, delay?.prioritized)
                                     } else assertNull(delay)
@@ -207,6 +207,11 @@ class TransferSessionTest {
                                 assertArrayEquals(data, tun.incoming.next())
                                 assertArrayEquals(udp, tun.incoming.next())
                                 assertEquals(2L, guest.sample().dropped)
+                                assertEquals(1L, guest.sample().tunTcpRefused)
+                                assertEquals(1L, guest.sample().tunTcpRecovered)
+                                assertEquals(0L, guest.sample().tunTcpDropped)
+                                assertNotNull(guest.sample().tunAgeMs)
+                                assertEquals(bytes + tcp.size, host.sample().relayWritten)
                                 assertNull(quality.poll())
                                 if (round == 1) host.requestStop()
                                 host.close()

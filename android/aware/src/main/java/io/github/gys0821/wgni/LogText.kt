@@ -124,6 +124,8 @@ internal class LogText(private val context: Context) {
             entry.event == LogEvent.DATA_STALL -> R.string.hint_stall
             entry.event == LogEvent.PROBE_FAILED -> R.string.hint_probe
             entry.event == LogEvent.ROUTE_CHANGED -> R.string.hint_route
+            entry.event == LogEvent.QUEUE_STALL -> R.string.hint_queue_stall
+            entry.event == LogEvent.RELAY_WRITE_STALL -> R.string.hint_relay_write_stall
             entry.event == LogEvent.WRITE_STALL ||
                 (data?.traffic?.writeMs ?: 0L) >= writeStallLimit(data?.transport == Transport.CODED) -> when (entry.transport) {
                 Transport.AWARE -> R.string.hint_write
@@ -301,6 +303,35 @@ internal class LogText(private val context: Context) {
         }
     }
 
+    private fun MutableList<String>.addBluetoothTraffic(t: TrafficSample, host: Boolean, coded: Boolean) {
+        if (host && t.ackSavedBytes != null) add(text(R.string.diag_ack_savings, t.ackSavedBytes))
+        if (host && !coded && t.classicSplits > 0) add(text(R.string.diag_classic_split, t.classicSplits))
+        t.ackDelay?.let { delay ->
+            val count = minOf(delay.count, AckDelay.WINDOW.toLong())
+            if (coded) {
+                add(text(R.string.diag_coded_acks, delay.count, delay.prioritized, delay.maxMs))
+                add(text(R.string.diag_coded_ack_delay, count, delay.p95Ms, delay.p99Ms))
+            } else {
+                add(text(R.string.diag_classic_acks, delay.count, delay.maxMs))
+                add(text(R.string.diag_classic_ack_delay, count, delay.p95Ms, delay.p99Ms))
+            }
+        }
+        t.queue?.let { q ->
+            add(text(R.string.diag_queue_bytes, q.queuedBytes, q.limit))
+            add(text(R.string.diag_queue_peak, q.maxQueuedBytes, q.inFlightBytes))
+            if (q.waits > 0) {
+                add(text(R.string.diag_queue_waits, q.waits, q.maxMs))
+                add(text(R.string.diag_queue_delay, minOf(q.waits, QueueStats.WINDOW.toLong()), q.p95Ms, q.p99Ms))
+            }
+            if (q.packets > 0) {
+                add(text(R.string.diag_queue_residence, minOf(q.packets, QueueStats.WINDOW.toLong()),
+                    q.packets, q.residenceP95Ms, q.residenceP99Ms))
+            }
+            if (q.lastWriteBytes > 0) add(text(R.string.diag_last_write, q.lastWriteBytes, q.lastWriteMs))
+        }
+        if (t.queueWaitMs > 0) add(text(R.string.diag_queue_wait, t.queueWaitMs))
+    }
+
     fun readings(s: Snapshot, host: Boolean, live: Boolean = false): String = buildList {
         // History and exported details already show the transport in metadata.
         if (live) add(text(s.transport.label))
@@ -354,16 +385,24 @@ internal class LogText(private val context: Context) {
             add("")
             add(text(R.string.diag_traffic, Formatter.formatShortFileSize(context, it.sent),
                 Formatter.formatShortFileSize(context, it.received)))
-            if (host && s.transport.isBluetooth && it.ackSavedBytes != null) {
-                add(text(R.string.diag_ack_savings, it.ackSavedBytes))
+            if (s.transport.isBluetooth) addBluetoothTraffic(it, host, s.transport == Transport.CODED)
+            if (it.relayReused) add(text(R.string.diag_relay_reused))
+            if (host) {
+                if (it.relayWritten > 0 || it.relayWriteMs > 0) add(text(R.string.diag_relay_written, it.relayWritten))
+                if (it.relayWriteMs > 0) add(text(R.string.diag_relay_write, it.relayWriteMs))
+                add(text(R.string.diag_filtered, it.filtered))
+            } else {
+                it.tunAgeMs?.let { ms -> add(text(R.string.diag_tun_age, ms)) }
+                if (it.tunTcpRefused > 0) add(text(R.string.diag_tun_tcp_refused, it.tunTcpRefused))
+                if (it.tcpAckStalls > 0) add(text(R.string.diag_tcp_ack_stalls, it.tcpAckStalls))
+                // Long Range already reports the outcomes alongside UDP drops.
+                if ((it.tunTcpRecovered > 0 || it.tunTcpDropped > 0) &&
+                    (s.coded == null || s.coded.tcpRecovered != it.tunTcpRecovered ||
+                        s.coded.tcpDropped != it.tunTcpDropped)) {
+                    add(text(R.string.diag_tun_tcp_results, it.tunTcpRecovered, it.tunTcpDropped))
+                }
+                add(text(R.string.diag_drops, it.dropped, it.filtered))
             }
-            if (s.transport == Transport.CODED) it.ackDelay?.let { delay ->
-                add(text(R.string.diag_coded_acks, delay.count, delay.prioritized, delay.maxMs))
-                add(text(R.string.diag_coded_ack_delay, minOf(delay.count, AckDelay.WINDOW.toLong()),
-                    delay.p95Ms, delay.p99Ms))
-            }
-            if (host) add(text(R.string.diag_filtered, it.filtered))
-            else add(text(R.string.diag_drops, it.dropped, it.filtered))
             if (it.peerAgeMs != null) add(text(R.string.diag_heartbeat, it.pings, it.pongs))
             if (it.writeMs > 0) add(text(R.string.diag_write, it.writeMs))
             if (aware && it.tcpAttempts > 0) add(text(R.string.diag_connects, it.tcpAttempts))
