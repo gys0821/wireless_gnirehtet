@@ -8,9 +8,13 @@ Copyright (C) 2017 Genymobile · [Apache-2.0](LICENSE.gnirehtet)
 
 ## Optional wireless relay
 
-Only A runs this [experimental patch](wireless-relay.patch). It repeats a lost SYN-ACK on a matching SYN and can repeat a cumulative ACK for a fully committed upload. It limits the initial unacknowledged download to 4 KiB per flow, adapts to ACK progress and reserves 4 KiB in the client output buffer for empty TCP responses and UDP. When that buffer fills, it restores the deferred packet header and advances the TCP sequence by payload length. The listener handles multiple reconnects queued in the same poll interval. The CLI, ports, four-byte client ID and IPv4 wire format are unchanged. No extra service is required.
+Only A runs this [experimental patch](wireless-relay.patch). It keeps the CLI, ports, four-byte client ID and IPv4 framing. Both phones can continue using the original relay.
 
-The smaller initial window can slow a high-bandwidth path with a long round trip. A download lost at B after all VPN retries can still stall. Compare the same devices and workload with the default relay. See [test results and limitations in Korean](../docs/transfer-stability.ko.md).
+* The downstream allowance starts at 4 KiB per TCP flow and grows up to 32 KiB based on ACK progress. The client's advertised window still applies. The relay charges a shared 64 KiB payload budget before reading upstream sockets, including deferred reads. The last 16 KiB gives previously idle flows a chance to send their first KiB. Returning capacity wakes waiting sockets in order. The 1 MiB output buffer reserves 4 KiB for control and UDP.
+* The relay handles simultaneous reconnects, matching duplicate SYNs, overlapping uploads and keepalive probes. An upload FIN closes only the upstream write side so the server can finish its reply. A repeated FIN can recover a lost final response. Duplicate control replies are rate-limited to one per 150 ms per flow.
+* Three consecutive duplicate ACKs with an unchanged nonzero window can trigger a repeat of the oldest unacknowledged data on the same connection. The relay repeats up to 4 KiB twice per gap within 30 seconds, without advancing the sequence or exceeding the advertised window. A missing last segment with no subsequent ACKs can still stall. Half-closed flows and flows with outstanding downstream data become eligible for cleanup after 180 seconds without progress.
+
+The cap can limit sustained bulk throughput. Compare the same devices and workload with the default relay. See [test results and limitations in Korean](../docs/transfer-stability.ko.md).
 
 Use Linux, GNU patch, Rust and the [Android build prerequisites](../README.md#local-debug-apk-and-relay-bundle). For offline builds, set `GNIREHTET_SOURCE` to a local Git checkout containing the pinned commit. The preparation script extracts the committed relay tree and ignores working tree edits.
 
@@ -25,7 +29,7 @@ Stop the running relay before testing. Extract the ZIP in Termux under `$HOME` i
 
 ### Linux verification
 
-Use a new source directory on each run. The optional pressure test needs at least 256 file descriptors and a loopback link fast enough to raise the per-flow allowance. It checks for an actual full-buffer event and fails if the kernel absorbs the entire burst.
+Use a new source directory on each run. The optional pressure test needs at least 256 file descriptors and a loopback link fast enough to raise the per-flow allowance. It checks 96 concurrent flows and separately fills the relay queue with local UDP traffic to exercise deferred delivery through a closed and reopened window.
 
 ```sh
 work=$(mktemp -d)
