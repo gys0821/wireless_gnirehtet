@@ -86,20 +86,20 @@
     <string name="hint_queue_stall">The Bluetooth send queue is full. Pause large transfers and check how long packets wait for space.</string>
     <string name="hint_relay_write_stall">A is waiting to send data to the local relay. Check the relay in Termux and the internet connection on A.</string>
     <string name="diag_relay_reused">Kept the relay connection during the switch</string>
-    <string name="diag_relay_written">Sent to local relay · %1$d bytes</string>
+    <string name="diag_relay_written">Sent to local relay · %1$d B</string>
     <string name="diag_relay_write">Current send to local relay · %1$d ms</string>
     <string name="diag_tun_age">Last packet delivered to VPN %1$d ms ago</string>
     <string name="diag_tun_tcp_refused">TCP packets initially refused by VPN · %1$d</string>
     <string name="diag_tun_tcp_results">VPN queue · TCP recovered %1$d, dropped %2$d</string>
     <string name="diag_classic_acks">Classic TCP ACKs sent %1$d · Max delay %2$d ms</string>
     <string name="diag_classic_ack_delay">Classic ACK delay (last %1$d) · P95 %2$d ms · P99 %3$d ms</string>
-    <string name="diag_queue_bytes">Send queue · %1$d bytes queued · Target limit %2$d bytes</string>
-    <string name="diag_queue_peak">Peak queue %1$d bytes · Sending %2$d bytes</string>
+    <string name="diag_queue_bytes">Send queue · %1$d B queued · Target limit %2$d B</string>
+    <string name="diag_queue_peak">Peak queue %1$d B · Sending %2$d B</string>
     <string name="diag_queue_wait">Waiting for queue space · %1$d ms</string>
     <string name="diag_queue_waits">Waits for queue space %1$d · Max %2$d ms</string>
     <string name="diag_queue_delay">Queue wait (last %1$d) · P95 %2$d ms · P99 %3$d ms</string>
     <string name="diag_tcp_ack_stalls">TCP connections with stalled cumulative ACKs after VPN drops · %1$d</string>
     <string name="diag_classic_split">Original TCP packets split on A for Classic · %1$d</string>
-    <string name="diag_queue_residence">Queue entry to first write (last %1$d of %2$d packets) · P95 %3$d ms · P99 %4$d ms</string>
-    <string name="diag_last_write">Last local write · %1$d bytes before encryption · %2$d ms</string>
+    <string name="diag_queue_residence">Queue entry to first write (last %1$d of %2$d) · P95 %3$d ms · P99 %4$d ms</string>
+    <string name="diag_last_write">Last local write · %1$d B before encryption · %2$d ms</string>
 </resources>
