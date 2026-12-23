@@ -15,6 +15,7 @@ import android.net.wifi.aware.DiscoverySessionCallback
 import android.net.wifi.aware.PeerHandle
 import android.net.wifi.aware.WifiAwareManager
 import android.os.Binder
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
@@ -1061,16 +1062,150 @@ class AwareTest {
 
     @Implements(DiscoverySession::class)
     class Messages {
-        var sent: ByteArray? = null
+        val ids = mutableListOf<Int>()
+        val peers = mutableListOf<PeerHandle>()
+        val sent = mutableListOf<ByteArray>()
         @Implementation fun sendMessage(peer: PeerHandle, messageId: Int, message: ByteArray) {
-            assertTrue(messageId == 1 || messageId == 2)
-            sent = message
+            assertFalse(messageId in ids)
+            ids.add(messageId)
+            peers.add(peer)
+            sent.add(message)
         }
     }
 
-    private fun AwareLink.lastSent(): ByteArray? {
+    private fun AwareLink.messages(): Messages {
         val discovery = ReflectionHelpers.getField<DiscoverySession>(this, "discovery")
-        return Shadow.extract<Messages>(discovery).sent
+        return Shadow.extract(discovery)
+    }
+
+    private fun AwareLink.lastSent() = messages().sent.lastOrNull()
+
+    private fun peerHandle(id: Int) = ReflectionHelpers.callConstructor(PeerHandle::class.java, from(Int::class.java, id))
+    private fun AwareLink.events() = ReflectionHelpers.getField<DiscoverySessionCallback>(this, "events")
+
+    private fun discoveryLink(host: Boolean, faults: MutableList<Fault>, progress: () -> Unit = {}): AwareLink {
+        shadowOf(app).grantPermissions(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+        enableReceiver()
+        val link = AwareLink(app, Handler(Looper.getMainLooper()), host, PairCode.generate(),
+            frequencies = {}, progress = progress, waitingReply = {}, rediscover = { faults.add(it) },
+            ready = { _, _, _ -> }, fail = { fail(app.getString(it)) }, disconnected = { faults.add(it) })
+        link.start()
+        main.idle()
+        return link
+    }
+
+    @Test fun subscriberRetriesLostMessagesAtOneAndThreeSecondsWithoutExtendingReplyTimeout() {
+        val faults = mutableListOf<Fault>()
+        val peer = peerHandle(7)
+        discoveryLink(false, faults).use { link ->
+            val events = link.events()
+            val messages = link.messages()
+            events.onServiceDiscovered(peer, PeerProtocol.capability, emptyList())
+            events.onMessageSendFailed(messages.ids.single())
+            main.idleFor(Duration.ofMillis(999))
+            assertEquals(1, messages.ids.size)
+            main.idleFor(Duration.ofMillis(1))
+            assertEquals(2, messages.ids.size)
+            // A local send confirmation cannot replace the provider's reply.
+            events.onMessageSendSucceeded(messages.ids.last())
+            events.onMessageReceived(peerHandle(8), PeerProtocol.reply(true))
+            events.onMessageReceived(peer, PeerProtocol.reply(false))
+            main.idleFor(Duration.ofMillis(1999))
+            assertEquals(2, messages.ids.size)
+            main.idleFor(Duration.ofMillis(1))
+            assertEquals(listOf(peer, peer, peer), messages.peers)
+            messages.sent.forEach { assertArrayEquals(PeerProtocol.request(true), it) }
+            events.onMessageSendFailed(messages.ids.first())
+            main.idleFor(Duration.ofMillis(1999))
+            assertTrue(faults.isEmpty())
+            main.idleFor(Duration.ofMillis(1))
+            assertEquals(listOf(Fault.DISCOVERY_REPLY), faults)
+            events.onMessageReceived(peer, PeerProtocol.reply(true))
+            assertFalse(ReflectionHelpers.getField<Boolean>(link, "requested"))
+        }
+    }
+
+    @Test fun subscriberStopsRetriesOnLegacyReplyOrClose() {
+        val faults = mutableListOf<Fault>()
+        var paths = 0
+        val peer = peerHandle(7)
+        for (cancel in listOf(false, true)) {
+            discoveryLink(false, faults) { paths++ }.use { link ->
+                val events = link.events()
+                val messages = link.messages()
+                events.onServiceDiscovered(peer, null, emptyList())
+                main.idleFor(Duration.ofSeconds(1))
+                assertEquals(2, messages.ids.size)
+                messages.sent.forEach { assertArrayEquals(PeerProtocol.request(false), it) }
+                if (cancel) link.close()
+                repeat(2) { events.onMessageReceived(peer, PeerProtocol.reply(false)) }
+                events.onMessageSendFailed(messages.ids.last())
+                main.idleFor(Duration.ofSeconds(6))
+                assertEquals(2, messages.ids.size)
+                assertEquals(1, paths)
+                assertTrue(faults.isEmpty())
+            }
+        }
+    }
+
+    @Test fun publisherRepeatsOnlyMatchingRepliesWithOnePathAndIgnoresLateFailures() {
+        val faults = mutableListOf<Fault>()
+        val peer = peerHandle(7)
+        for (enhanced in listOf(true, false)) {
+            var paths = 0
+            discoveryLink(true, faults) { paths++ }.use { link ->
+                val events = link.events()
+                val messages = link.messages()
+                val request = PeerProtocol.request(enhanced)
+                events.onMessageReceived(peer, request)
+                events.onMessageSendFailed(messages.ids.single())
+                main.idleFor(Duration.ofSeconds(1))
+                assertTrue(faults.isEmpty())
+                events.onMessageReceived(peerHandle(8), request)
+                events.onMessageReceived(peer, PeerProtocol.request(!enhanced))
+                assertEquals(1, messages.ids.size)
+                events.onMessageReceived(peer, request)
+                events.onMessageSendSucceeded(messages.ids.last())
+                events.onMessageSendFailed(messages.ids.first())
+                main.idleFor(Duration.ofSeconds(2))
+                repeat(4) { events.onMessageReceived(peer, request) }
+                events.onMessageSendFailed(messages.ids.last())
+                main.idleFor(Duration.ofSeconds(3))
+                assertEquals(listOf(peer, peer, peer), messages.peers)
+                messages.sent.forEach { assertArrayEquals(PeerProtocol.reply(enhanced), it) }
+                assertEquals(1, paths)
+                assertTrue(faults.isEmpty())
+            }
+        }
+    }
+
+    @Test fun publisherDefersFailureOnlyUntilOriginalDeadlineAndStopsOnNetworkOrClose() {
+        val peer = peerHandle(7)
+        val request = PeerProtocol.request(true)
+        for (action in listOf("expire", "network", "close")) {
+            val faults = mutableListOf<Fault>()
+            discoveryLink(true, faults).use { link ->
+                val events = link.events()
+                val messages = link.messages()
+                events.onMessageReceived(peer, request)
+                events.onMessageSendFailed(messages.ids.single())
+                main.idleFor(Duration.ofSeconds(3))
+                events.onMessageReceived(peer, request)
+                events.onMessageSendFailed(messages.ids.last())
+                main.idleFor(Duration.ofMillis(1999))
+                assertTrue(faults.isEmpty())
+                when (action) {
+                    "network" -> ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(link, "callback")
+                        .onAvailable(network)
+                    "close" -> link.close()
+                }
+                main.idleFor(Duration.ofMillis(1))
+                events.onMessageReceived(peer, request)
+                events.onMessageSendFailed(messages.ids.last())
+                assertEquals(2, messages.ids.size)
+                assertEquals(if (action == "expire") listOf(Fault.DISCOVERY_SEND) else emptyList(), faults)
+            }
+        }
     }
 
     @Test fun subscriberSelectsControlsOnlyWhenPublisherAdvertisesThem() {

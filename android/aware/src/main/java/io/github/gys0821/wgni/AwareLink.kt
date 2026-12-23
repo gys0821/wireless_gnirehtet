@@ -6,10 +6,13 @@ import android.net.*
 import android.net.wifi.aware.*
 import android.os.Build
 import android.os.Handler
+import android.os.SystemClock
 import java.io.Closeable
 import java.net.Inet6Address
 
 internal const val DATA_PORT = 31417
+private const val REPLY_WAIT_MS = 5_000L
+private const val MAX_MESSAGES = 3
 
 // Discovery is public. Advertise only a protocol version, never the allowance
 // identifier. Older peers use the original one-byte request and response.
@@ -47,11 +50,57 @@ internal class AwareLink(
     private var local: Inet6Address? = null
     private var remote: Inet6Address? = null
 
-    // A rapid reconnect can discover the publisher of the previous session
-    // while A is still tearing it down. Do not wait on that peer for two minutes.
+    // One discovery exchange per link. Android message IDs are local to the
+    // discovery session, so the retry number needs no change to either format.
+    private var exchangeStart: Long? = null
+    private var messagesSent = 0
     private var sendFailed = false
+    private var sendSucceeded = false
+    private fun exchanging() = !delivered &&
+        exchangeStart?.let { SystemClock.uptimeMillis() - it < REPLY_WAIT_MS } == true
+
+    private val retryRequest = object : Runnable {
+        override fun run() = guarded {
+            if (!exchanging() || requested) return@guarded
+            // Skip a missed slot instead of sending both retries in a burst.
+            val last = requireNotNull(exchangeStart) + 3_000L
+            if (SystemClock.uptimeMillis() < last) main.postAtTime(this, last)
+            sendMessage()
+        }
+    }
+
     private val replyTimeout = Runnable {
-        if (!closed && !requested) rediscover(if (sendFailed) Fault.DISCOVERY_SEND else Fault.DISCOVERY_REPLY)
+        if (!closed && !delivered) {
+            cancelMessages()
+            if (host) {
+                // A failed reply may have been superseded by another request.
+                // Otherwise leave the original 30-second network request alone.
+                if (sendFailed) disconnected(Fault.DISCOVERY_SEND)
+            } else if (!requested) {
+                rediscover(if (sendFailed) Fault.DISCOVERY_SEND else Fault.DISCOVERY_REPLY)
+            }
+        }
+    }
+
+    private fun beginMessages() {
+        if (closed) return
+        val now = SystemClock.uptimeMillis()
+        exchangeStart = now
+        main.postAtTime(replyTimeout, now + REPLY_WAIT_MS)
+        if (!host) main.postAtTime(retryRequest, now + 1_000L)
+        sendMessage()
+    }
+
+    private fun sendMessage() {
+        val payload = if (host) PeerProtocol.reply(enhanced) else PeerProtocol.request(enhanced)
+        sendFailed = false
+        discovery!!.sendMessage(requireNotNull(selected), ++messagesSent, payload)
+    }
+
+    private fun cancelMessages() {
+        exchangeStart = null
+        main.removeCallbacks(retryRequest)
+        main.removeCallbacks(replyTimeout)
     }
 
     private fun guarded(action: () -> Unit) {
@@ -106,26 +155,34 @@ internal class AwareLink(
             if (!delivered) disconnected(Fault.DISCOVERY_ENDED)
         }
         override fun onMessageSendFailed(messageId: Int) = guarded {
-            // The reply timer covers a lost request.
-            if (!host) {
-                sendFailed = true
-                return@guarded
+            if (exchanging() && !sendSucceeded && messageId == messagesSent) sendFailed = true
+        }
+        override fun onMessageSendSucceeded(messageId: Int) = guarded {
+            if (exchanging() && messageId in 1..messagesSent) {
+                sendSucceeded = true
+                sendFailed = false
+                // B still needs the actual reply. A can still answer duplicates
+                // even after Android reported a successful send.
+                if (host) main.removeCallbacks(replyTimeout)
             }
-            if (!delivered) disconnected(Fault.DISCOVERY_SEND)
         }
 
         override fun onServiceDiscovered(peer: PeerHandle, info: ByteArray?, filters: List<ByteArray>?) = guarded {
             if (!host && selected == null) {
                 selected = peer
                 waitingReply()
-                main.postDelayed(replyTimeout, 5000)
                 enhanced = PeerProtocol.capability.contentEquals(info)
-                discovery!!.sendMessage(peer, 1, PeerProtocol.request(enhanced))
+                beginMessages()
             }
         }
 
         override fun onMessageReceived(peer: PeerHandle, message: ByteArray) = guarded {
-            if (requested || (selected != null && selected != peer)) return@guarded
+            if (delivered || (selected != null && selected != peer)) return@guarded
+            if (requested) {
+                if (host && messagesSent < MAX_MESSAGES && exchanging() &&
+                    message.contentEquals(PeerProtocol.request(enhanced))) sendMessage()
+                return@guarded
+            }
             if (host) {
                 enhanced = when {
                     message.contentEquals(PeerProtocol.request(true)) -> true
@@ -135,15 +192,15 @@ internal class AwareLink(
                 selected = peer
                 // Install the responder's network request before allowing B to initiate.
                 request(peer)
-                discovery!!.sendMessage(peer, 2, PeerProtocol.reply(enhanced))
-            } else if (selected == peer && message.contentEquals(PeerProtocol.reply(enhanced))) {
+                beginMessages()
+            } else if (selected == peer && exchanging() && message.contentEquals(PeerProtocol.reply(enhanced))) {
                 request(peer)
             }
         }
     }
 
     private fun request(peer: PeerHandle) {
-        main.removeCallbacks(replyTimeout)
+        cancelMessages()
         val specifier = WifiAwareNetworkSpecifier.Builder(requireNotNull(discovery), peer)
             .setPskPassphrase(code)
         if (host) specifier.setPort(port).setTransportProtocol(6)
@@ -157,6 +214,7 @@ internal class AwareLink(
     }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = guarded { cancelMessages() }
         override fun onUnavailable() = guarded { disconnected(Fault.DATA_UNAVAILABLE) }
         override fun onLost(network: Network) = guarded { disconnected(Fault.DATA_LOST) }
 
@@ -185,6 +243,7 @@ internal class AwareLink(
             val scope = peer.scopeId.takeIf { it > 0 } ?: self.scopeId
             if (scope <= 0) return
             delivered = true
+            cancelMessages()
             ready(network, Inet6Address.getByAddress(null, self.address, scope),
                 Inet6Address.getByAddress(null, peer.address, scope))
         }
@@ -193,7 +252,7 @@ internal class AwareLink(
     override fun close() {
         if (closed) return
         closed = true
-        main.removeCallbacks(replyTimeout)
+        cancelMessages()
         if (requested) runCatching { cm.unregisterNetworkCallback(callback) }
         runCatching { discovery?.close() }
         runCatching { session?.close() }
