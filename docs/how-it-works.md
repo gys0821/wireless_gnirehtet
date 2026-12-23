@@ -94,7 +94,7 @@ Each phone checks the current transfer about every five seconds. A blocked write
 
 **Recovery.** Each device counts up to 90 seconds from local detection of an unexpected disconnection. A keeps the same credentials for available radios, including the previous method. By default B retries the previous method until the user chooses another. A manually requested target has up to 45 seconds for discovery and negotiation within the remaining recovery period. If the old link is healthy, failed discovery leaves it in use. When recovery expires, A returns to normal standby and B resumes normal retries. A deliberate stop, VPN revocation or sharing deadline can end the session earlier.
 
-**Switch automatically on disconnect.** This optional setting on B applies after an authenticated WG03 connection drops. If the original method is usable, B gives it an eight-second head start. If a Long Range retry has already found A, B can wait up to 12 seconds from the start of negotiation for the PHY check and socket setup. A scan without a match gets no extension. B also lets an authentication handshake in progress finish within its deadline.
+**Switch automatically on disconnect.** This optional setting on B applies after an authenticated WG03 connection drops. If the original method is usable, B gives it an eight-second head start. If a Long Range retry has already found A, the published 0.6.2 build allows up to 12 seconds from the start of negotiation for the PHY check and socket setup. See [Long Range recovery on this branch](#recovering-a-long-range-path) for the revised timing. A scan without a match gets no extension. B also lets an authentication handshake in progress finish within its deadline.
 
 B tries other methods in order of preference — Wi-Fi Aware, Bluetooth Classic, Bluetooth LE Long Range. It allows up to 35 seconds for the first alternative when another one is usable and up to 45 seconds for the last one. Each candidate must be in A’s offer and available with B’s existing permissions. Classic can use a [saved device](#reusing-a-classic-device). B checks the same sharing window and token as for a manual switch. A manual choice or cancellation takes priority. All attempts share the original 90-second recovery period.
 
@@ -315,13 +315,21 @@ WGNI keeps up to 100 events in private storage and translates them on display. H
 
 ## Unreleased transfer changes
 
-These changes apply to [builds from this branch](../README.md#build). They use the existing gnirehtet v2.5.1 Termux relay, IPv4 framing and 1,500-byte VPN MTU. See the [device checklist](aware-test.md#12-test-unreleased-transfer-changes) for comparisons with 0.6.2.
+These changes apply to [builds from this branch](../README.md#build). They work with the existing gnirehtet v2.5.1 Termux relay, IPv4 framing and 1,500-byte VPN MTU. An [optional experimental relay](../upstream/README.md#optional-wireless-relay) uses the same interface. See the [device checklist](aware-test.md#12-test-unreleased-transfer-changes) for comparisons with 0.6.2.
 
 ### Recovering a missed Wi-Fi Aware reply
 
 B sends its request immediately. If the reply is missing, B can repeat the same request after one and three seconds, using the same discovery session and peer. A can send up to three replies in total to matching requests from that peer, using the original message format and a single Android network request. Each send has a local message ID so a late failure for an earlier attempt can be ignored. Android confirming B’s send still leaves B waiting for A’s reply.
 
 The five-second reply window and the 30-second data path timeout stay fixed. Cancellation or an established path stops further retries. If the reply window expires on B, rediscovery continues within the existing setup deadline. Android can still reject setup immediately if permissions are missing.
+
+### Recovering a Long Range path
+
+With automatic switching enabled, B still gives the original method eight seconds before trying an available alternative. A matching Long Range advertisement starts a 15-second allowance for GATT. Retrying GATT does not restart that allowance. If GATT connects, B lets the existing ten-second PHY check finish. Once both directions report LE Coded, the CoC socket has its own ten-second deadline. The 45-second limit from the start of the radio attempt still applies through socket setup.
+
+During initial setup or a retry, the first PHY reading can arrive while Android is still applying an S=8 request. If that request has shown no error and the first read reports a different PHY, B can use its one remaining read after 1.5 seconds within the same ten-second window. B opens CoC only after a read confirms LE Coded in both directions. A confirmed downgrade after that still closes the path.
+
+A may notice the loss much later than B. If the original Long Range radio is usable, B budgets automatic alternatives to leave the final 20 seconds of its 90-second recovery period for Long Range. For example, after an eight-second search with no match, two available alternatives can each use 31 seconds. If both fail, B can scan again at 70 seconds. With automatic switching off, B keeps retrying the original method throughout recovery unless the user chooses another. Android scan limits still apply. No retry extends the original recovery deadline.
 
 ### Keeping a live relay connection
 
@@ -332,7 +340,9 @@ Each gnirehtet client has its own table of TCP and UDP flows. Keeping B’s VPN 
 3. To reuse the client, A reserves the relay path and sends `MOVE_ACCEPTED` (11). A pauses forwarding from its single relay reader and B pauses reads from TUN. The old senders finish any current packet and drain their queues. Each side sends its eight-byte IPv4 byte total for the old link over the candidate. Each waits for the other side’s total to match the bytes it has processed locally, including ACK groups and repeated headers from TCP segmentation. Heartbeats, encryption overhead and handshake bytes are excluded.
 4. After B finishes the drain, it sends `MOVE_DRAINED` (13). A completes its own drain, checks the confirmation, prevents more writes from the old path and returns the **existing** relay ID. B verifies it before committing the VPN route. The existing TUN resumes without discarding its queued packets. B sends READY (2) before any new traffic. A then gives the new path exclusive use of the original relay reader, including any partially read packet or buffered bytes. Both sides advance the handover count.
 
-Each side allows four seconds for its drain checks. A new VPN drop detected during these checks, an inconsistent byte count or a lost path can abort the attempt. If the candidate fails before B commits and the old link still works, the old path can resume. B tries reuse once per manual switch. Later attempts and recovery after a disconnection can use a fresh client. No uncertain packets are replayed into that client. Even a successful switch cannot prevent an external socket or app timeout.
+Each side stops its local drain checks after four seconds without progress or seven seconds in total. More bytes sent or processed, a smaller backlog or receipt of the peer’s byte total counts as progress. A separate eight-second timeout covers the candidate’s MOVE exchange, including a blocked read of the peer’s total. A new VPN drop, an inconsistent byte count or a lost path can abort the attempt. If the candidate fails before B commits and the old link still works, the old path can resume.
+
+B tries reuse once per manual selection. The attempt counts when B starts writing `MOVE` after authentication and session checks. If a candidate fails before this point, the next one can still request reuse. Later retries after a `MOVE` attempt and recovery after a disconnection can use a fresh client. No uncertain packets are replayed into that client. Even a successful switch cannot prevent an external socket or app timeout.
 
 ### Sending through a busy Bluetooth link
 
@@ -340,7 +350,9 @@ Each side allows four seconds for its drain checks. A new VPN drop detected duri
 
 On A, two consecutive large writes above 3,942 bytes can trigger TCP segmentation if each takes at least a second, the gap between them is at most ten seconds and the target has fallen to 16 KiB or less. A then uses the [Long Range TCP checks](#3-one-round-trip-to-a-website) on subsequent large packets. Only eligible TCP data is split. A can send a control between segments, while the next data packet or ACK waits for the entire original packet. B’s uploads, UDP datagrams and packets that fail the segmentation checks stay intact. A returns to whole packets when the target rises above 16 KiB. A failed write ends the transfer without retrying the record.
 
-**Long Range.** When a data packet from the relay is waiting for queue space, A can inspect the next 40 bytes already in its read buffer once. If they form a complete pure ACK, A can use the existing reserved ACK slot. The ACK must belong to a different flow from the blocked packet, all earlier queued packets, any packet being sent and any earlier packet currently receiving priority. An unknown header or an incomplete ACK stops the check. A reads no extra bytes from the socket for this optimization. B’s TUN reader retains its original scheduling.
+**Long Range.** When a data packet from the relay is waiting for queue space, A can inspect the next 40 bytes already in its read buffer once. If they form a complete pure ACK, A can use the existing reserved ACK slot. The ACK must belong to a different flow from the blocked packet, all earlier queued packets, any packet being sent and any earlier packet currently receiving priority. An unknown header or an incomplete ACK stops the check. A reads no extra bytes from the socket for this optimization.
+
+Both senders wake a waiting producer when their queue allowance grows. Between Long Range writes, an eligible ACK, DNS or SYN-ACK has priority. If none qualifies, one complete packet from a less-served flow may pass before the oldest packet continues. It must fit the current segment limit and its flow must trail the active flow by at least that many data bytes. Equal counts follow arrival order. This scheduling preserves order within each flow and stops at fragments or unrecognized headers. Larger packets wait for their normal turn.
 
 ### Delivering TCP packets to the VPN
 
@@ -361,7 +373,7 @@ Use **Diagnostics** during a transfer and compare snapshots in **Log** for the s
 | Classic and Long Range ACK delay | From the time the sender identifies a pure ACK until its local write completes, including any wait for queue space. It excludes time the ACK spent unread behind another packet. Only Long Range allows an ACK to overtake another flow. |
 | Classic TCP packets split on A | Original TCP packets for which all smaller segments were written. A shows the count after the first completed split. |
 | Local relay on A | Bytes written to the Termux socket and duration of a write currently blocked there. A separate peer write measures sending over the wireless link. |
-| VPN on B | Time since the last successful VPN delivery, TCP packets initially refused, recovered packets and final TCP drops. Only final drops contribute to the VPN drop total. |
+| VPN on B | Time since the last successful VPN delivery, TCP packets initially refused, recovered packets and final TCP drops. The breakdown counts each final drop once under SYN-ACK, pure ACK, data, FIN/RST or other. Older logs retain the total. |
 | Kept the relay connection during the switch | The new transfer reused the previous gnirehtet client. Verify individual TCP connections separately. |
 
 `QUEUE_STALL`, `WRITE_STALL` and `RELAY_WRITE_STALL` distinguish waits for Bluetooth queue space, a peer write and a local relay write. They use the existing five-second threshold on Aware and Classic and ten seconds on Long Range. Old peaks and time since an idle VPN’s last delivery cannot trigger these warnings. A warning alone does not switch radios.

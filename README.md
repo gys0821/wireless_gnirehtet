@@ -6,6 +6,8 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 **Unreleased transfer changes.** This branch retries brief VPN queue refusals for TCP on all three methods, adjusts Bluetooth queues under load and retries missed Wi-Fi Aware discovery messages. Two phones running the branch can also try to keep existing TCP connections during a [manual switch](#switch-while-connected). The downloads and setup instructions below cover the published 0.6.2 release. To try the changes, [build from source](#build) and follow the [comparison checklist](docs/aware-test.md#12-test-unreleased-transfer-changes). Keep the existing Termux relay.
 
+The Long Range sender now gives short transfers a turn during downloads. Recovery allows more time for a radio that has found the peer. To test earlier TCP replies and a smaller initial download backlog on A, use the [optional experimental relay](upstream/README.md#optional-wireless-relay). It uses the same client protocol. The default build still uses upstream v2.5.1.
+
 [전송 안정성 개선과 검증 (한국어)](docs/transfer-stability.ko.md)
 
 **New in 0.6.2.** Long Range prioritizes TCP acknowledgments and DNS traffic on busy links. Bluetooth Classic can use an earlier service match while waiting for a reverse connection. [Bluetooth app connectivity](#apps-on-b-report-being-offline-over-bluetooth) defaults to **Off** on both devices for new installations.
