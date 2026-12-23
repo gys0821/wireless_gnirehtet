@@ -738,6 +738,7 @@ class LinkService : VpnService() {
         fun pending() = running && !stopping && standbyProvider === provider
         provider = AutoProvider(this, main, requireNotNull(secret), requireNotNull(window), all,
             standby = session, direct = true,
+            previous = { if (pending() && active) transfer else null },
             assisted = { helper, target ->
                 if (pending()) {
                     record(LogEvent.ASSIST_FOUND, method = helper, snapshot = snapshot().copy(
@@ -1000,6 +1001,7 @@ class LinkService : VpnService() {
 
     private fun switchDirect(target: Transport, automatic: Boolean) {
         lastMoveClassic = null
+        tryLiveMove = !automatic && active
         requested = target
         // Give a real handover (including its Aware discovery helper)
         // priority on devices with only one available Aware data path.
@@ -1027,6 +1029,8 @@ class LinkService : VpnService() {
         tryDirect()
     }
 
+    // A slow or failed drain must not consume every retry of a switch.
+    private var tryLiveMove = false
     private val directRollback = Runnable { rollbackDirect() }
 
     private fun rollbackDirect(cancelled: Boolean = false) {
@@ -1239,6 +1243,8 @@ class LinkService : VpnService() {
 
         private fun open(network: Network?): Transfer {
             val servers = dnsServers
+            val previous = transfer.takeIf { active && requested == method && tryLiveMove && session.supportsMove }
+            if (previous != null) tryLiveMove = false
             monitor = DnsMonitor(servers, main, coded = method == Transport.CODED) { delayed ->
                 if (live()) reportDns(delayed)
             }
@@ -1246,6 +1252,7 @@ class LinkService : VpnService() {
                 protect = { protect(it) }, establish = { vpnBuilder(network, servers).establish() },
                 tunnel = requireNotNull(tunnel), enhanced = true, window = requireNotNull(window),
                 standby = session, beforeAttach = { takeTunnel(network) },
+                previous = previous,
                 allowCompanion = method.isBluetooth && companionAvailable(host = false),
                 onOffers = { offers = it }, dnsMonitor = monitor,
                 dnsCache = if (method == Transport.CODED) DnsCache(servers) else null,

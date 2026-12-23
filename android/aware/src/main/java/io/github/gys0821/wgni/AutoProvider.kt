@@ -27,7 +27,8 @@ internal class AutoProvider(
     private val issueSession: Boolean = false,
     private val boost: () -> Unit = {},
     private val companionRequested: () -> Unit = {},
-    private val assisted: (Transport, Transport) -> Unit = { _, _ -> }
+    private val assisted: (Transport, Transport) -> Unit = { _, _ -> },
+    private val previous: () -> Transfer? = { null }
 ) : Closeable {
     init {
         require(direct == (standby != null) && !(direct && issueSession))
@@ -186,7 +187,7 @@ internal class AutoProvider(
             // never receive the token of the peer that wins admission.
             issued = when {
                 !enhanced -> null
-                issueSession -> StandbySession()
+                issueSession -> StandbySession.movable()
                 else -> standby
             }
             methods = offers + candidates.keys
@@ -195,6 +196,7 @@ internal class AutoProvider(
                 allowCompanion = method.isBluetooth && context.companionAvailable(host = true),
                 onCompanion = { onWinner(companionRequested) },
                 offers = methods, admit = ::admit, standby = issued,
+                previous = if (direct) previous() else null,
                 active = { onWinner {
                     main.removeCallbacks(timeout)
                     connected()

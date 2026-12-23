@@ -44,7 +44,7 @@ class DirectServiceTest {
     private val code = PairCode.generate()
     private val storageKey = KeyGenerator.getInstance("AES").generateKey()
     private val codes = FixedCodes(app) { storageKey }
-    private val session = StandbySession()
+    private var session = StandbySession()
     private var offered = 6
     private var allowCompanion = false
     private val tun = TestTun()
@@ -96,7 +96,7 @@ class DirectServiceTest {
         return next.get()
     }
 
-    private fun handshake(socket: BluetoothSocket, method: Transport, key: String): PeerStream {
+    private fun handshake(socket: BluetoothSocket, method: Transport, key: String, moveBytes: Long? = null): PeerStream {
         val raw = shadowOf(socket)
         await { raw.outputStreamSink.available() > 0 }
         val peer = BluetoothProtocol.authenticate(PeerStream(socket, raw.outputStreamSink, raw.inputStreamFeeder),
@@ -108,7 +108,20 @@ class DirectServiceTest {
             write(session.bytes())
             flush()
         }
-        assertEquals(1, peer.control()) // WINDOW_ACK on this radio.
+        if (moveBytes == null) {
+            assertEquals(1, peer.control()) // WINDOW_ACK on this radio.
+        } else {
+            assertEquals(10, peer.control()) // MOVE on the new radio only.
+            assertEquals(42, peer.input.readInt())
+            assertEquals(0L, peer.input.readLong())
+            peer.output.writeByte(11)
+            peer.output.writeLong(moveBytes)
+            peer.output.flush()
+            val sent = CompletableFuture.supplyAsync { peer.input.readLong() }
+            await { sent.isDone }
+            assertEquals(0L, sent.get().toLong())
+            assertEquals(13, peer.control())
+        }
         peer.output.writeInt(42)
         peer.output.flush()
         assertEquals(2, peer.control()) // WINDOW_READY only after TUN attachment.
@@ -169,12 +182,12 @@ class DirectServiceTest {
         return getField(radio, "link")
     }
 
-    private fun connectCoded(link: CodedLink): PeerStream {
+    private fun connectCoded(link: CodedLink, moveBytes: Long? = null): PeerStream {
         val socket = device.createInsecureL2capChannel(0x81)
         socket.connect()
         getField<() -> Unit>(link, "progress")()
         getField<(BluetoothSocket) -> Unit>(link, "ready")(socket)
-        return handshake(socket, Transport.CODED, session.secret(Transport.CODED))
+        return handshake(socket, Transport.CODED, session.secret(Transport.CODED), moveBytes)
     }
 
     private fun deliverPacket(peer: PeerStream) {
@@ -199,6 +212,21 @@ class DirectServiceTest {
         main.idleFor(Duration.ofSeconds(91))
         assertEquals(R.string.active, Link.message)
         assertEquals(Transport.CODED, Link.transport)
+    }
+
+    @Test fun manualSwitchWithMovableTokenDrainsClassicBeforeChangingTheVpnRoute() {
+        session = StandbySession.movable()
+        val original = classic()
+        deliverPacket(original)
+        val link = selectCoded()
+        ping(original)
+        assertTrue(routes.isEmpty())
+        val peer = connectCoded(link, moveBytes = 28L)
+        assertTrue(getField<Transfer>(service, "transfer").sample().relayReused)
+        assertNull(routes.single())
+        assertEquals(LogEvent.SWITCHED, history.last().event)
+        assertFalse(tun.closed)
+        deliverPacket(peer)
     }
 
     @Test fun liveReceiverKeepsClassicUntilCodedIsReadyWithoutOldPathAck() {

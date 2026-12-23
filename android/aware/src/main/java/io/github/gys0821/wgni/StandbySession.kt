@@ -13,6 +13,11 @@ internal class StandbySession(token: ByteArray) {
         const val SIZE = 32
         private val random = SecureRandom()
         private val probeMarker = "WGP1".toByteArray()
+        private val moveMarker = probeMarker + "WGR1".toByteArray()
+
+        // Keep the WG03 greeting length and the WGP1 prefix for deployed
+        // peers. Only a new receiver can request the extra handshake.
+        fun movable() = StandbySession(moveMarker + ByteArray(SIZE - moveMarker.size).also(random::nextBytes))
     }
 
     // A capability prefix keeps WG03 the same size for older peers. Received
@@ -22,6 +27,7 @@ internal class StandbySession(token: ByteArray) {
     init { require(token.size == SIZE) }
     private val token = token.copyOf()
     val supportsProbe = this.token.copyOf(probeMarker.size).contentEquals(probeMarker)
+    val supportsMove = this.token.copyOf(moveMarker.size).contentEquals(moveMarker)
 
     fun bytes() = token.copyOf()
     fun matches(other: StandbySession) = MessageDigest.isEqual(token, other.token)

@@ -260,7 +260,11 @@ class StandbyProviderTest {
                 assertEquals(7, peer.input.readUnsignedByte())
                 val offeredToken = ByteArray(StandbySession.SIZE).also(peer.input::readFully)
                 if (direct) assertArrayEquals(session.bytes(), offeredToken)
-                else assertFalse(session.matches(StandbySession(offeredToken)))
+                else {
+                    assertFalse(session.matches(StandbySession(offeredToken)))
+                    assertTrue(StandbySession(offeredToken).supportsProbe)
+                    assertTrue(StandbySession(offeredToken).supportsMove)
+                }
                 assertNull(host.chosen)
                 peer.output.writeByte(1)
                 relay.accept().use { client ->

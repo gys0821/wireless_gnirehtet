@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -12,6 +13,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 // The upstream protocol starts with a 4-byte relay ID, then bare IPv4 packets.
 // Validate lengths before forwarding a peer's stream to the local relay.
@@ -74,6 +76,11 @@ private const val WINDOW_ACK = 1
 private const val WINDOW_READY = 2
 private const val PROBE = 8
 private const val PROBE_OK = 9
+private const val MOVE = 10
+private const val MOVE_ACCEPTED = 11
+private const val MOVE_FRESH = 12
+private const val MOVE_DRAINED = 13
+private const val DRAIN_MS = 4_000L
 private const val RELAY_PORT = 31416
 
 // One transfer attempt. Byte counts include only complete IPv4 frames on the
@@ -129,10 +136,14 @@ internal class Transfer(
     private val onCompanion: () -> Unit = {},
     private val probeTarget: Transport? = null,
     private val onProbe: ((Transport) -> Unit)? = null,
-    private val onProbeReady: (() -> Unit)? = null
+    private val onProbeReady: (() -> Unit)? = null,
+    previous: Transfer? = null
 ) : Closeable {
+    // The service owns the old transfer until the route changes. Do not
+    // retain its buffers for the lifetime of every later handover.
+    private val previous = previous?.let(::WeakReference)
     private val offers = offers.toSet()
-    private val workers = Executors.newFixedThreadPool(2)
+    private val workers = Executors.newSingleThreadExecutor()
     private val resources = mutableListOf<Closeable>()
     private val vpn = tunnel ?: TunnelSession(::fail)
     private var attempt = if (beforeAttach == null && probeTarget == null && onProbe == null) vpn.attempt() else null
@@ -178,6 +189,11 @@ internal class Transfer(
     @Volatile private var relayWritten = 0L
     @Volatile private var lastTunWrite = Long.MIN_VALUE
     @Volatile private var relayReused = false
+    @Volatile private var path: RelaySession.Path? = null
+    @Volatile private var clientId: Int? = null
+    @Volatile private var hop = 0L
+    @Volatile private var processed = 0L
+    private var moveTimeout: java.util.concurrent.ScheduledExecutorService? = null
     @Volatile private var ackSavedBytes = -1L
     private var nextDropNotice = Long.MIN_VALUE
     private fun nowMs() = System.nanoTime() / 1_000_000L
@@ -244,6 +260,9 @@ internal class Transfer(
     @Synchronized private fun fail(fault: Fault, error: Exception? = null) {
         if (ended) return
         ended = true
+        cancelMoveTimeout()
+        vpn.resume(this)
+        if (relayReused) runCatching { path?.close() }
         batcher?.close()
         codedSender?.close()
         failure(fault, error)
@@ -278,6 +297,8 @@ internal class Transfer(
     @Synchronized override fun close() {
         if (workers.isShutdown) return
         ended = true
+        cancelMoveTimeout()
+        vpn.resume(this)
         batcher?.close()
         codedSender?.close()
         dnsMonitor?.close()
@@ -464,7 +485,62 @@ internal class Transfer(
         }
     }
 
+    // Both sides exchange totals over the newly authenticated candidate. The
+    // existing stream is unchanged, including its control bytes and WGB2 state.
+    // A blocked Bluetooth read has no SO_TIMEOUT, so close just the candidate.
+    @Synchronized private fun armMoveTimeout(peer: PeerStream) {
+        if (ended) throw IOException("Closed")
+        val timer = Executors.newSingleThreadScheduledExecutor()
+        moveTimeout = timer
+        timer.schedule({
+            synchronized(this) {
+                if (moveTimeout !== timer) return@schedule
+                // Expiry and disarm are mutually exclusive. A late timer
+                // must never close the newly promoted path.
+                fail(Fault.PEER_READ, java.net.SocketTimeoutException("Handover"))
+            }
+            runCatching { peer.socket.close() }
+        }, DRAIN_MS + 4_000L, TimeUnit.MILLISECONDS)
+    }
+
+    @Synchronized private fun cancelMoveTimeout() {
+        moveTimeout?.shutdownNow()
+        moveTimeout = null
+    }
+
+    private fun drain(old: Transfer, peer: PeerStream, paused: () -> Boolean) {
+        val deadline = nowMs() + DRAIN_MS
+        val drops = old.dropped
+        fun await(condition: () -> Boolean) {
+            while (true) {
+                if (ended || old.ended || old.dropped != drops || nowMs() >= deadline) {
+                    throw IOException("Cannot drain active transfer")
+                }
+                if (condition()) return
+                Thread.sleep(10)
+            }
+        }
+        await {
+            paused() && old.batcher?.isDrained() != false && old.codedSender?.isDrained() != false
+        }
+        // Count exactly the IPv4 bytes on the wire, including grouped ACKs
+        // and any repeated headers from LE segmentation. Both writers go first.
+        peer.output.writeLong(old.sent)
+        val target = peer.input.readLong()
+        await {
+            if (target < old.received) throw IOException("Stale handover")
+            old.processed == target && old.dropped == drops && !old.ended
+        }
+        hop = old.hop + 1
+    }
+
+    private fun relayPath(relay: RelaySession, peer: PeerStream) =
+        relay.Path(bluetoothTransport ?: Transport.AWARE,
+            { packet, size, cache -> peer.write(packet, size, cache) }, ::fail)
+
     private fun Io.serve(peer: PeerStream, relayPort: Int) {
+        var requestedId: Int? = null
+        var requestedHop = 0L
         if (probeTarget != null) throw IOException("Receiver probe on provider")
         if (!enhanced && standby != null) throw IOException("Standby requires an enhanced link")
         if (enhanced) {
@@ -487,6 +563,11 @@ internal class Transfer(
             peer.readTimeout(8000)
             when (peer.input.readUnsignedByte()) {
                 WINDOW_ACK -> Unit
+                MOVE -> {
+                    if (onProbe == null || standby?.supportsMove != true) throw IOException("Unexpected move")
+                    requestedId = peer.input.readInt()
+                    requestedHop = peer.input.readLong()
+                }
                 PROBE -> {
                     // Only a direct listener authenticated with a per-session
                     // credential may accept probes. The requested radio can be
@@ -512,15 +593,42 @@ internal class Transfer(
         }
         val bluetooth = bluetoothTransport
         if (bluetooth == Transport.CODED) coded?.admitted()
-        step = Fault.RELAY_CONNECT
-        val relay = track(Socket())
-        relay.connect(InetSocketAddress("127.0.0.1", relayPort), 3000)
-        relay.tcpNoDelay = true
-        step = Fault.RELAY_ID
-        relay.soTimeout = 5000
-        val source = relay.getInputStream()
-        val id = DataInputStream(source).readInt()
-        relay.soTimeout = 0
+        val old = previous?.get()?.takeIf { requestedId != null && !it.ended }
+        if (old != null && (old.clientId != requestedId || old.hop != requestedHop ||
+                old.window != window || old.standby?.matches(requireNotNull(standby)) != true)) {
+            throw IOException("Stale relay generation")
+        }
+        val current = old?.path
+        val route: RelaySession.Path
+        if (old != null && current != null) {
+            route = relayPath(current.session, peer)
+            if (!route.reserve(current)) throw IOException("Relay unavailable")
+            track(route)
+            path = route
+            relayReused = true
+            armMoveTimeout(peer)
+            peer.readTimeout(8000)
+            peer.output.writeByte(MOVE_ACCEPTED)
+            drain(old, peer, route::paused)
+            if (peer.input.readUnsignedByte() != MOVE_DRAINED) throw IOException("Unconfirmed handover")
+            route.seal()
+        } else {
+            if (requestedId != null) peer.output.writeByte(MOVE_FRESH)
+            step = Fault.RELAY_CONNECT
+            val relay = track(Socket())
+            relay.connect(InetSocketAddress("127.0.0.1", relayPort), 3000)
+            relay.tcpNoDelay = true
+            step = Fault.RELAY_ID
+            relay.soTimeout = 5000
+            val id = DataInputStream(relay.getInputStream()).readInt()
+            relay.soTimeout = 0
+            route = track(relayPath(RelaySession(relay, id), peer))
+            // From here only the last attached path closes the relay.
+            synchronized(this@Transfer) { resources.remove(relay) }
+            path = route
+        }
+        val id = route.session.id
+        clientId = id
         step = Fault.SEND_ID
         peer.output.write(byteArrayOf(
             (id ushr 24).toByte(), (id ushr 16).toByte(), (id ushr 8).toByte(), id.toByte()
@@ -530,26 +638,14 @@ internal class Transfer(
             step = Fault.PEER_READ
             peer.readTimeout(8000)
             if (peer.input.readUnsignedByte() != WINDOW_READY) throw IOException("Receiver not ready")
+            cancelMoveTimeout()
             peer.readTimeout(0)
         }
         startWire(peer, true, offers, standby != null)
         if (bluetooth != null) ackSavedBytes = 0L
+        route.start(relayReused)
         activate()
-        runIo(Fault.RELAY_READ) {
-            val cache = bluetooth?.let { BluetoothRelay(source, it) }
-            val incoming = DataInputStream(cache ?: source)
-            val buf = ByteArray(65535)
-            while (!ended) {
-                step = Fault.RELAY_READ
-                val n = Frames.read(incoming, buf)
-                step = Fault.PEER_WRITE
-                // The Coded sender splits downstream TCP on its writer so
-                // this reader can queue ACKs behind a large relay packet.
-                peer.write(buf, n, cache)
-            }
-        }
         step = Fault.PEER_READ
-        val out = relay.getOutputStream()
         val buf = ByteArray(65535)
         while (!ended) {
             step = Fault.PEER_READ
@@ -561,12 +657,13 @@ internal class Transfer(
                 codedSender?.observeQuery(buf, n)
                 relayWritingSince = nowMs()
                 try {
-                    out.write(buf, 0, n)
+                    route.write(buf, n)
                     relayWritten += n
                 } finally {
                     relayWritingSince = Long.MIN_VALUE
                 }
             } else filtered++
+            processed += n
         }
     }
 
@@ -579,7 +676,7 @@ internal class Transfer(
             return null
         }
         return synchronized(this) {
-            if (ended) null else attempt ?: vpn.attempt().also { attempt = it }
+            if (ended) null else attempt ?: vpn.attempt(if (relayReused) this else null).also { attempt = it }
         }
     }
 
@@ -615,11 +712,33 @@ internal class Transfer(
                 if (peer.input.readUnsignedByte() != PROBE_OK) throw IOException("Invalid probe reply")
                 return finishProbe { onProbeReady?.invoke() }
             }
-            peer.output.writeByte(WINDOW_ACK)
+            val old = previous?.get()?.takeIf { !it.ended && beforeAttach != null &&
+                standby?.supportsMove == true && it.vpn === vpn && it.clientId != null }
+            if (old == null) peer.output.writeByte(WINDOW_ACK)
+            else {
+                armMoveTimeout(peer)
+                peer.output.write(ByteBuffer.allocate(13).put(MOVE.toByte())
+                    .putInt(requireNotNull(old.clientId)).putLong(old.hop).array())
+                when (peer.input.readUnsignedByte()) {
+                    MOVE_ACCEPTED -> {
+                        val original = old.attempt ?: throw IOException("Missing original VPN")
+                        synchronized(this@Transfer) {
+                            if (ended || !vpn.pause(original, this@Transfer)) throw IOException("VPN changed")
+                        }
+                        relayReused = true
+                        drain(old, peer) { vpn.paused(this@Transfer) }
+                        peer.output.writeByte(MOVE_DRAINED)
+                    }
+                    MOVE_FRESH -> cancelMoveTimeout()
+                    else -> throw IOException("Invalid handover response")
+                }
+            }
             offered
         } else null
         // Unmodified gnirehtet client ID.
-        peer.input.readInt()
+        clientId = peer.input.readInt()
+        if (relayReused && clientId != previous?.get()?.clientId) throw IOException("Relay ID changed")
+        cancelMoveTimeout()
         peer.readTimeout(0)
         step = Fault.VPN_START
         val attempt = claimTunnel() ?: return
@@ -702,6 +821,7 @@ internal class Transfer(
                 if (ended) return
                 deliver(extra, extra.size, synthetic = true)
             }
+            processed += n
         }
     }
 }
