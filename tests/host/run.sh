@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+case ${WGNI_TEST_WIRELESS_RELAY:-0} in
+    0) ;;
+    1) : "${GNIREHTET_LINUX:?Set GNIREHTET_LINUX to the directory containing the patched Linux gnirehtet binary.}" ;;
+    *) echo 'WGNI_TEST_WIRELESS_RELAY must be 0 or 1' >&2; exit 1 ;;
+esac
 if [[ -z ${GNIREHTET_LINUX:-} ]]; then
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -10,5 +15,8 @@ if [[ -z ${GNIREHTET_LINUX:-} ]]; then
     export GNIREHTET_LINUX="$work/gnirehtet-rust-linux64"
 fi
 python3 relay_smoke.py
+if [[ ${WGNI_TEST_WIRELESS_RELAY:-} == 1 ]]; then
+    python3 wireless_relay.py
+fi
 python3 test_cleanup.py
 python3 test_timed_relay.py

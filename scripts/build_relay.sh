@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Build the pinned, unmodified gnirehtet relay for 64-bit ARM Termux on Linux x86_64.
+# Build the pinned relay for ARM64 Termux. Wireless experiments are opt-in.
 set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [[ -n ${GNIREHTET_SOURCE:-} ]]; then
+    GNIREHTET_SOURCE=$(cd "$GNIREHTET_SOURCE" && pwd)
+    export GNIREHTET_SOURCE
+fi
 out=${1:?output directory required}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -16,8 +21,7 @@ test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" || {
     echo 'Set ANDROID_NDK_HOME to an Android NDK for Linux x86_64.' >&2
     exit 1
 }
-git clone -q --branch v2.5.1 --single-branch --depth=1 https://github.com/Genymobile/gnirehtet.git source
-test "$(git -C source rev-parse HEAD)" = 67e1fafcc2cb8bbe0f04606ddb2b108dee9bebb6
+bash "$root/scripts/prepare_relay.sh" source
 manifest=source/relay-rust/Cargo.toml
 cargo build -j 2 --manifest-path "$manifest" --release --locked --target "$target"
 install -m 700 "$CARGO_TARGET_DIR/$target/release/gnirehtet" "$out/gnirehtet"
@@ -42,3 +46,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as notice:
         for path in licenses:
             print(path.read_text(), file=notice)
 PY
+if [[ ${WGNI_WIRELESS_RELAY:-0} == 1 ]]; then
+    cp "$root/upstream/wireless-relay.patch" "$out/"
+    printf '\nWGNI experimental relay. Modified gnirehtet v2.5.1 TCP forwarding and buffering. See wireless-relay.patch.\n' >> "$out/NOTICE.txt"
+fi

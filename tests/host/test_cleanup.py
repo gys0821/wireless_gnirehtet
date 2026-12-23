@@ -107,9 +107,9 @@ class CleanupTest(unittest.TestCase):
         with (self.runtime / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.clean("--apply", ok=False)
-        with socket.socket() as busy:
-            busy.bind(("127.0.0.1", 31416))
-            busy.listen()
+        # Allow a second suite to run while the previous relay's closed
+        # connections are in TIME_WAIT. This still creates a live listener.
+        with socket.create_server(("127.0.0.1", 31416)):
             self.clean("--apply", ok=False)
         self.assertTrue(self.launcher.is_file())
         self.assertTrue(self.runtime.exists())
