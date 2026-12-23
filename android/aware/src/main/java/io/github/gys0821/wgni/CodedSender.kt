@@ -47,8 +47,14 @@ internal class CodedSender(
     }
 
     private enum class Kind { DATA, ACK, SYN_ACK, DNS }
+    // Shared only while this flow has queued or active packets. There is no
+    // address table to expire or grow over the lifetime of the connection.
+    private class Flow {
+        var served = 0L // DATA bytes, touched only by the writer
+    }
     private class Packet(
-        val bytes: ByteArray, val kind: Kind, val reserved: Boolean, val admitted: Long, val ready: Long = admitted
+        val bytes: ByteArray, val kind: Kind, val flow: Flow?, val reserved: Boolean,
+        val admitted: Long, val ready: Long = admitted
     )
     private val lock = Object()
     private val queue = ArrayList<Packet>(MAX_PENDING + 2)
@@ -60,9 +66,9 @@ internal class CodedSender(
     private var reservedBytes = 0
     // Keep the original flow visible until its final segment has left.
     // A priority write can be in flight alongside that original packet.
-    private var active: ByteArray? = null
+    private var active: Packet? = null
     private var activeRemaining = 0
-    private var promoted: ByteArray? = null
+    private var promoted: Packet? = null
     @Volatile private var closed = false
     private val download = if (host) CodedTcp(maxTx, clock) else null
     private val queries = if (host) CodedDnsQueries(clock) else null
@@ -77,8 +83,13 @@ internal class CodedSender(
     fun ackDelay() = delays.sample()
     fun pending() = synchronized(lock) { queue.size }
     fun queueWaitMs() = metrics.queueWaitMs()
+    // Plaintext remaining, including the single producer blocked on space.
+    // Extra headers of future TCP segments are unknown until split time.
+    fun outstandingBytes() = synchronized(lock) {
+        queuedBytes + reservedBytes + activeRemaining + (promoted?.bytes?.size ?: 0) + metrics.waitingBytes
+    }
     fun queueStats(): QueueStats = synchronized(lock) {
-        metrics.sample(budget.limit, queuedBytes + reservedBytes, activeRemaining + (promoted?.size ?: 0))
+        metrics.sample(budget.limit, queuedBytes + reservedBytes, activeRemaining + (promoted?.bytes?.size ?: 0))
     }
 
     // A handover freezes the producer before checking this. Closing discards
@@ -140,7 +151,7 @@ internal class CodedSender(
                 if (!metrics.waiting && download != null && relay != null && kind == Kind.DATA) {
                     lookAhead(relay, packet, size)
                 }
-                metrics.beginWait()
+                metrics.beginWait(n)
                 try {
                     lock.wait()
                 } catch (e: InterruptedException) {
@@ -150,7 +161,8 @@ internal class CodedSender(
             }
             if (closed) return
             metrics.endWait()
-            queue.add(Packet(packet.copyOf(n), kind, reserved, clock(), ready))
+            val bytes = packet.copyOf(n)
+            queue.add(Packet(bytes, kind, flowFor(bytes), reserved, clock(), ready))
             if (reserved) reservedBytes += n
             else {
                 queuedPackets++
@@ -161,19 +173,29 @@ internal class CodedSender(
         }
     }
 
+    // Under lock. Intern the five-tuple within the bounded queue so scheduling
+    // can compare flow identities even if the current packet has been split.
+    private fun flowFor(bytes: ByteArray): Flow? {
+        if (!canIdentify(bytes)) return null
+        fun matches(p: Packet) = p.flow != null && BluetoothRelay.sameFlow(p.bytes, bytes)
+        return active?.takeIf(::matches)?.flow ?: promoted?.takeIf(::matches)?.flow
+            ?: queue.firstOrNull(::matches)?.flow ?: Flow()
+    }
+
     // Called under lock with a nonempty queue. Only the existing reserved
     // ACK slot may be used. No socket I/O or retained reference to relay.buf.
     private fun lookAhead(relay: BluetoothRelay, blocked: ByteArray, size: Int) {
         if (!canIdentify(blocked, size) || queue.any { it.reserved && it.kind == Kind.ACK }) return
         relay.takeBufferedAck { bytes, offset ->
-            fun barrier(earlier: ByteArray) =
-                !canIdentify(earlier) || BluetoothRelay.sameFlow(earlier, bytes, offset)
+            fun barrier(earlier: Packet) =
+                earlier.flow == null || BluetoothRelay.sameFlow(earlier.bytes, bytes, offset)
             if (BluetoothRelay.sameFlow(blocked, bytes, offset) ||
                 active?.let(::barrier) == true || promoted?.let(::barrier) == true ||
-                queue.any { barrier(it.bytes) }) return@takeBufferedAck false
+                queue.any(::barrier)) return@takeBufferedAck false
 
             val ack = bytes.copyOfRange(offset, offset + BluetoothRelay.ACK_SIZE)
-            queue.add(Packet(ack, Kind.ACK, reserved = true, admitted = clock()))
+            // No active or queued packet can have this flow after the checks above.
+            queue.add(Packet(ack, Kind.ACK, Flow(), reserved = true, admitted = clock()))
             reservedBytes += ack.size
             metrics.staged(queuedBytes + reservedBytes)
             true
@@ -199,7 +221,7 @@ internal class CodedSender(
                 while (!closed && queue.isEmpty()) lock.wait()
                 if (closed) return
                 remove(0).also {
-                    active = it.bytes
+                    active = it
                     activeRemaining = it.bytes.size
                 }
             }
@@ -207,57 +229,86 @@ internal class CodedSender(
                 writeAcks(next, false)
                 continue
             }
-            val data = next.bytes
-            // Pin the oldest data packet. Allow at most one priority record
-            // before each write, even when new ACKs keep arriving.
-            prioritize(data)
-            if (download != null && data.size >= CodedTcp.MIN_SEGMENT) {
-                val count = download.forward(data, data.size, { prioritize(data) }) { part, n ->
-                    writeData(next, part, n)
-                }
-                if (count > 1) splitPackets++
-            } else writeData(next, data, data.size)
+            // Pin the oldest packet. At most one other record may pass
+            // before each write, even under continuous competing traffic.
+            prioritize(next)
+            sendData(next)
         }
+    }
+
+    private fun sendData(next: Packet) {
+        val data = next.bytes
+        if (download != null && data.size >= CodedTcp.MIN_SEGMENT) {
+            val count = download.forward(data, data.size, { prioritize(next) }) { part, n ->
+                writeData(next, part, n)
+            }
+            if (count > 1) splitPackets++
+        } else writeData(next, data, data.size)
     }
 
     private fun writeData(original: Packet, packet: ByteArray, n: Int) {
         write(original, packet, n)
+        if (original.kind == Kind.DATA) original.flow?.let { it.served += n }
         val earned = (n + BluetoothProtocol.RECORD_OVERHEAD) / 8
         credit = minOf(MAX_CREDIT, credit + earned)
         synCredit = minOf(MAX_SYN_CREDIT, synCredit + earned)
     }
 
-    private fun prioritize(original: ByteArray) {
+    private fun prioritize(original: Packet) {
         val next = synchronized(lock) {
-            if (closed || queue.isEmpty() || !canIdentify(original)) return
+            if (closed || queue.isEmpty() || original.flow == null) return
             var reply = -1
             for (i in queue.indices) {
                 val candidate = queue[i]
                 // Unknown headers and fragments are FIFO barriers. For a
                 // split packet the original flow stays active until its tail.
-                if (!canIdentify(candidate.bytes)) break
+                if (candidate.flow == null) break
                 if (candidate.kind != Kind.ACK) {
                     if (reply >= 0 || candidate.kind == Kind.DATA) continue
                     val cost = candidate.bytes.size + BluetoothProtocol.RECORD_OVERHEAD
                     if (cost > credit || (candidate.kind == Kind.SYN_ACK && cost > synCredit)) continue
                 }
-                if (BluetoothRelay.sameFlow(original, candidate.bytes)) continue
-                if ((0 until i).any { BluetoothRelay.sameFlow(queue[it].bytes, candidate.bytes) }) continue
+                if (original.flow === candidate.flow) continue
+                if ((0 until i).any { queue[it].flow === candidate.flow }) continue
                 reply = i
                 // Even a later eligible pure ACK wins this boundary.
                 if (candidate.kind == Kind.ACK) break
             }
+            if (reply < 0 && original.kind == Kind.DATA) reply = fairData(original.flow)
             if (reply < 0) return
-            remove(reply).also { promoted = it.bytes }
+            remove(reply).also { promoted = it }
         }
         if (next.kind == Kind.ACK) writeAcks(next, true)
+        else if (next.kind == Kind.DATA) sendData(next)
         else {
             write(next)
             val cost = next.bytes.size + BluetoothProtocol.RECORD_OVERHEAD
             credit -= cost
             synCredit = (synCredit - cost).coerceAtLeast(0)
         }
-        synchronized(lock) { promoted = null }
+    }
+
+    // Only after priority traffic has had its turn. Among independent flow
+    // heads lagging by a segment, serve the fewest bytes first (FIFO ties).
+    // Never pass a queued control or barrier. The whole packet must fit the
+    // current limit so CodedTcp cannot reuse the pinned segment's scratch.
+    private fun fairData(pinned: Flow): Int {
+        val limit = download?.limit ?: CodedTcp.MTU
+        if (pinned.served < limit) return -1
+        var best = -1
+        var least = Long.MAX_VALUE
+        for (i in queue.indices) {
+            val candidate = queue[i]
+            val flow = candidate.flow ?: break
+            if (candidate.kind != Kind.DATA) break
+            if (flow === pinned || candidate.bytes.size > limit || flow.served >= least ||
+                pinned.served - flow.served < limit) continue
+            if ((0 until i).any { queue[it].flow === flow }) continue
+            best = i
+            least = flow.served
+            if (least == 0L) break
+        }
+        return best
     }
 
     private fun canIdentify(b: ByteArray, size: Int = b.size): Boolean {
@@ -281,7 +332,7 @@ internal class CodedSender(
             val now = clock()
             // Promoted packets are always sent whole. A pinned packet may
             // have many segments, only the first ends its queue residence.
-            if (original.bytes !== active || activeRemaining == original.bytes.size) {
+            if (original !== active || activeRemaining == original.bytes.size) {
                 metrics.dispatch(original.admitted, now, packets)
             }
             now
@@ -295,12 +346,14 @@ internal class CodedSender(
         val elapsed = clock() - start
         synchronized(lock) {
             metrics.wrote(n, elapsed)
-            if (original.bytes === active) {
+            if (original === active) {
                 // A non-final split repeats the original 20 + 20 byte headers.
                 activeRemaining = if (n < activeRemaining) activeRemaining - n + 40 else 0
-            }
+            } else promoted = null
+            val previous = budget.limit
+            budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed)
+            if (budget.limit > previous && metrics.waiting) lock.notifyAll()
         }
-        budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed)
     }
 
     override fun close() {

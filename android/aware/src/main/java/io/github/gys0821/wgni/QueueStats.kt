@@ -42,6 +42,8 @@ internal class QueueDelayWindow {
 internal class QueueMetrics(private val clock: () -> Long) {
     @Volatile private var since = Long.MIN_VALUE
     val waiting get() = since != Long.MIN_VALUE
+    var waitingBytes = 0
+        private set
     private var peak = 0
     private val waits = QueueDelayWindow()
     private val residence = QueueDelayWindow()
@@ -57,9 +59,12 @@ internal class QueueMetrics(private val clock: () -> Long) {
         return if (start == Long.MIN_VALUE) 0 else (clock() - start).coerceAtLeast(0)
     }
 
-    fun beginWait() {
+    fun beginWait(bytes: Int = 0) {
         // Spurious wakeups must not reset a continuous wait.
-        if (!waiting) since = clock()
+        if (!waiting) {
+            waitingBytes = bytes
+            since = clock()
+        }
     }
 
     fun endWait() {
@@ -71,6 +76,7 @@ internal class QueueMetrics(private val clock: () -> Long) {
 
     fun cancelWait() {
         since = Long.MIN_VALUE
+        waitingBytes = 0
     }
 
     fun dispatch(admittedAt: Long, startedAt: Long, packets: Int = 1) {

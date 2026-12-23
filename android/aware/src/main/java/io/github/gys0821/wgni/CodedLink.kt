@@ -195,6 +195,10 @@ internal class CodedLink(
     private val channelTimeout = Runnable {
         report(Fault.BT_CONNECT, SocketTimeoutException(), rediscover = true)
     }
+    // Main handler only. Reuse the actual bounded setup stages, so repeated
+    // callbacks and GATT retries cannot restart a separate grace timer.
+    val confirmingPath get() = main.hasCallbacks(phyTimeout) || main.hasCallbacks(channelTimeout)
+
     private val connector = BluetoothConnector(main, { socket ->
         main.removeCallbacks(channelTimeout)
         channelReady = true
@@ -519,11 +523,15 @@ internal class CodedLink(
                 if (denied) return report(Fault.BT_PHY)
                 return retryRead()
             }
-            stopPhyCheck()
             if (txPhy != PHY_LE_CODED || rxPhy != PHY_LE_CODED) {
+                // The first read can race an accepted S=8 request. Spend
+                // only the already permitted second read, within the same
+                // PHY deadline. Never retry a downgrade after confirmation.
+                if (phyReads == 1 && failedReads == 0 && !details.failed) return retryRead()
                 report(Fault.BT_PHY)
                 return
             }
+            stopPhyCheck()
             confirmed = true
             main.postDelayed(channelTimeout, CodedPolicy.COC_TIMEOUT_MS)
             connector.connect { link.device.createInsecureL2capChannel(psm) }

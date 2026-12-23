@@ -91,6 +91,7 @@
     <string name="diag_tun_age">Last packet delivered to VPN %1$d ms ago</string>
     <string name="diag_tun_tcp_refused">TCP packets initially refused by VPN · %1$d</string>
     <string name="diag_tun_tcp_results">VPN queue · TCP recovered %1$d, dropped %2$d</string>
+    <string name="diag_tun_tcp_drops">TCP packets dropped by VPN · SYN-ACK %1$d, ACK only %2$d, data %3$d, FIN/RST %4$d, other %5$d</string>
     <string name="diag_classic_acks">Classic TCP ACKs sent %1$d · Max delay %2$d ms</string>
     <string name="diag_classic_ack_delay">Classic ACK delay (last %1$d) · P95 %2$d ms · P99 %3$d ms</string>
     <string name="diag_queue_bytes">Send queue · %1$d B queued · Target limit %2$d B</string>

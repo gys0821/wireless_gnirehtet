@@ -658,12 +658,60 @@ class CodedLinkTest {
         assertEquals(listOf(Fault.BT_PHY), failures)
     }
 
-    @Test fun fallbackReadRejectsOneSidedCodedPhy() {
+    @Test fun earlyMixedPhyMaySettleOnCodedBeforeTheOriginalDeadline() {
+        withGatt { gatt, radio ->
+            loop.idleFor(Duration.ofSeconds(2))
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_1M, PHY_LE_CODED, 0)
+            loop.idleFor(Duration.ofMillis(1_499))
+            assertEquals(1, radio.reads)
+            assertTrue(channels.isEmpty() && failures.isEmpty())
+            assertTrue(current.confirmingPath)
+            loop.idleFor(Duration.ofMillis(1))
+            assertEquals(2, radio.reads)
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_CODED, PHY_LE_CODED, 0)
+            waitForChannel()
+            assertFalse(current.confirmingPath)
+            assertTrue(channels.single().isConnected)
+            channels.single().close()
+        }
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test fun fallbackReadRejectsPersistentOneSidedCodedPhy() {
         withGatt { gatt, radio ->
             loop.idleFor(Duration.ofSeconds(3))
             assertEquals(1, radio.reads)
             radio.gattCallback.onPhyRead(gatt, PHY_LE_CODED, PHY_LE_1M, 0)
+            loop.idleFor(Duration.ofMillis(1_500))
+            assertEquals(2, radio.reads)
+            assertTrue(channels.isEmpty() && failures.isEmpty())
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_CODED, PHY_LE_1M, 0)
+            assertTrue(radio.isClosed)
             assertFalse(current.canRediscover)
+        }
+        assertTrue(channels.isEmpty())
+        assertEquals(listOf(Fault.BT_PHY), failures)
+    }
+
+    @Test fun earlyMixedPhyDoesNotExtendDeadlineOrSurviveCancellation() {
+        withGatt { gatt, radio ->
+            loop.idleFor(Duration.ofSeconds(2))
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_1M, PHY_LE_CODED, 0)
+            current.close()
+            loop.idleFor(Duration.ofSeconds(10))
+            assertEquals(1, radio.reads)
+            assertFalse(current.confirmingPath)
+        }
+        assertTrue(failures.isEmpty())
+        withGatt { gatt, radio ->
+            loop.idleFor(Duration.ofSeconds(2))
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_1M, PHY_LE_CODED, 0)
+            loop.idleFor(Duration.ofMillis(7_999))
+            assertEquals(2, radio.reads)
+            assertTrue(failures.isEmpty())
+            loop.idleFor(Duration.ofMillis(1))
+            assertTrue(radio.isClosed)
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_CODED, PHY_LE_CODED, 0)
         }
         assertTrue(channels.isEmpty())
         assertEquals(listOf(Fault.BT_PHY), failures)
@@ -742,9 +790,11 @@ class CodedLinkTest {
     fun channelWatchdogClosesPendingSocketAndIgnoresLateSuccess() {
         pendingChannel { _, radio ->
             loop.idleFor(Duration.ofMillis(CodedPolicy.COC_TIMEOUT_MS - 1))
+            assertTrue(current.confirmingPath)
             assertFalse(radio.isClosed)
             assertFalse(current.canRediscover)
             loop.idleFor(Duration.ofMillis(1))
+            assertFalse(current.confirmingPath)
             assertTrue(current.canRediscover)
         }
         assertEquals(listOf(Fault.BT_CONNECT), failures)

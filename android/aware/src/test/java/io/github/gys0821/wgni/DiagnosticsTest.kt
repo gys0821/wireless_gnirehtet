@@ -106,6 +106,30 @@ class DiagnosticsTest {
         assertEquals(previous, Snapshot.read(data))
     }
 
+    @Test fun tcpDropHistoryPreservesLegacyTotalsWithoutGuessingMissingOrInvalidTypes() {
+        val drops = TcpDropStats(synAck = 1, ack = 2, data = 5_000_000_000, finRst = 3)
+        val traffic = TrafficSample(dropped = drops.total + 1, tunTcpDropped = drops.total)
+        val legacy = Snapshot(traffic = traffic)
+        val json = legacy.json()
+        val old = json.getJSONObject("traffic")
+        assertFalse(old.has("tcpDrops"))
+        assertEquals(legacy, Snapshot.read(json))
+        val row = Snapshot(traffic = traffic.copy(tcpDrops = drops))
+        assertEquals(row, Snapshot.read(JSONObject(row.json().toString())))
+        val fields = row.json().getJSONObject("traffic").getJSONObject("tcpDrops")
+        assertEquals(setOf("synAck", "ack", "data", "finRst", "other"), fields.keys().asSequence().toSet())
+        old.put("tcpDrops", fields)
+        fields.put("address", "private.example")
+        assertEquals(row, Snapshot.read(json))
+        assertFalse(Snapshot.read(json).json().toString().contains("private.example"))
+        for (bad in listOf(-1, "2", 2.0, 1, 3, Long.MAX_VALUE, JSONObject.NULL)) {
+            fields.put("ack", bad)
+            assertEquals(legacy, Snapshot.read(json))
+        }
+        fields.remove("ack")
+        assertEquals(legacy, Snapshot.read(json))
+    }
+
     @Test fun queueTimingsCanArriveSeparatelyAndDistinguishMissingFromZero() {
         val base = QueueStats(limit = 8192, maxQueuedBytes = 1500)
         fun row(queue: QueueStats) = Snapshot(transport = Transport.CLASSIC, traffic = TrafficSample(queue = queue))
@@ -140,7 +164,7 @@ class DiagnosticsTest {
         val sample = TrafficSample(queue = queue, queueWaitMs = 5100, ackDelay = AckDelay(10, 0, 25, 30, 50),
             relayWritten = 6_000_000_000, relayWriteMs = 5600, relayReused = true, tunAgeMs = 0,
             tunTcpRefused = 7, tunTcpRecovered = 4, tunTcpDropped = 3, tcpAckStalls = 2,
-            classicSplits = 6_000_000_001)
+            classicSplits = 6_000_000_001, dropped = 3, tcpDrops = TcpDropStats(ack = 1, data = 2))
         val row = Snapshot(stage = Stage.ACTIVE, transport = Transport.CLASSIC, traffic = sample)
         log.record(false, LogEvent.QUEUE_STALL, snapshot = row)
         log.record(true, LogEvent.RELAY_WRITE_STALL, snapshot = row)
@@ -161,7 +185,8 @@ class DiagnosticsTest {
                 val splits = getString(R.string.diag_classic_split, 6_000_000_001)
                 val provider = listOf(getString(R.string.diag_relay_written, 6_000_000_000),
                     getString(R.string.diag_relay_write, 5600), splits)
-                val receiver = listOf(getString(R.string.diag_tun_age, 0),
+                val types = getString(R.string.diag_tun_tcp_drops, 0, 1, 2, 0, 0)
+                val receiver = listOf(getString(R.string.diag_tun_age, 0), types,
                     getString(R.string.diag_tun_tcp_refused, 7), getString(R.string.diag_tun_tcp_results, 4, 3),
                     getString(R.string.diag_tcp_ack_stalls, 2))
                 for (entry in entries) {
@@ -179,6 +204,7 @@ class DiagnosticsTest {
                 }
                 val aware = format.readings(row.copy(transport = Transport.AWARE), false)
                 val legacy = row.copy(traffic = TrafficSample())
+                assertFalse(format.readings(row.copy(traffic = sample.copy(tcpDrops = null)), false).contains(types))
                 assertFalse(format.readings(legacy, false).contains(getString(R.string.diag_tcp_ack_stalls, 0)))
                 assertFalse(format.readings(legacy, true).contains(getString(R.string.diag_classic_split, 0)))
                 for (method in listOf(Transport.AWARE, Transport.CODED)) {
@@ -191,6 +217,7 @@ class DiagnosticsTest {
                 for (label in bluetooth) assertTrue(coded.contains(label))
                 for (label in classic) assertFalse(coded.contains(label))
                 assertTrue(coded.contains(getString(R.string.diag_coded_tun, 4, 3, 0)))
+                assertTrue(coded.contains(types))
                 assertFalse(coded.contains(getString(R.string.diag_tun_tcp_results, 4, 3)))
             }
         }

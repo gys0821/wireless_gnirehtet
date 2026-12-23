@@ -195,10 +195,12 @@ class ClassicBatcherFlowTest {
             }
             thread(isDaemon = true) { waiting.run() }
             assertTrue(sender.producerWaiting.await(3, SECONDS))
+            assertEquals(12_200 + full.size + ack.size, batcher.outstandingBytes())
             sender.finish(400)
             sender.expect(second)
             assertFalse(waiting.isDone)
             assertEquals(400L, batcher.queueWaitMs())
+            assertEquals(second.size + full.size + ack.size, batcher.outstandingBytes())
             batcher.queueStats().run {
                 assertEquals(8_192, queuedBytes)
                 assertEquals(6_200, inFlightBytes)
@@ -208,6 +210,7 @@ class ClassicBatcherFlowTest {
             sender.expect(full)
             waiting.get(3, SECONDS)
             assertEquals(0L, batcher.queueWaitMs())
+            assertEquals(full.size + ack.size, batcher.outstandingBytes())
             batcher.queueStats().run {
                 assertEquals(40, queuedBytes)
                 assertEquals(8_192, inFlightBytes)
@@ -225,6 +228,7 @@ class ClassicBatcherFlowTest {
             sender.finish(50)
             sender.awaitDrain()
             assertEquals(0, batcher.queueStats().inFlightBytes)
+            assertEquals(0, batcher.outstandingBytes())
         }
     }
 

@@ -235,6 +235,24 @@ private fun readAckDelay(data: JSONObject): AckDelay? {
     }
 }
 
+private fun TcpDropStats.json() = JSONObject()
+    .put("synAck", synAck).put("ack", ack).put("data", data).put("finRst", finRst).put("other", other)
+
+// Old entries may have only the aggregate. Preserve it even when the detail
+// is incomplete or inconsistent. Subtract each part to avoid a sum overflow.
+private fun readTcpDrops(data: JSONObject, total: Long): TcpDropStats? {
+    if (total == 0L) return null
+    var left = total
+    fun count(key: String) = data.measurement(key)?.takeIf { it <= left }?.also { left -= it }
+    return TcpDropStats(
+        synAck = count("synAck") ?: return null,
+        ack = count("ack") ?: return null,
+        data = count("data") ?: return null,
+        finRst = count("finRst") ?: return null,
+        other = count("other") ?: return null
+    ).takeIf { left == 0L }
+}
+
 private fun QueueStats.json() = JSONObject()
     .put("limit", limit).put("queuedBytes", queuedBytes).put("maxQueuedBytes", maxQueuedBytes)
     .put("inFlightBytes", inFlightBytes).put("waits", waits)
@@ -340,6 +358,7 @@ internal data class Snapshot(
                 .put("tunTcpRefused", it.tunTcpRefused.takeIf { count -> count > 0 })
                 .put("tunTcpRecovered", it.tunTcpRecovered.takeIf { count -> count > 0 })
                 .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
+                .put("tcpDrops", it.tcpDrops?.json())
                 .put("tcpAckStalls", it.tcpAckStalls.takeIf { count -> count > 0 })
                 .put("classicSplits", it.classicSplits.takeIf { count -> count > 0 }))
         }
@@ -372,6 +391,7 @@ internal data class Snapshot(
                 elapsedMs = millis("elapsedMs"),
                 channels = optJSONArray("channels")?.let { List(it.length(), it::getInt) }.orEmpty(),
                 traffic = optJSONObject("traffic")?.let {
+                    val tcpDropped = it.measurement("tunTcpDropped") ?: 0L
                     TrafficSample(
                         sent = it.getLong("sent"), received = it.getLong("received"),
                         filtered = it.getLong("filtered"), dropped = it.getLong("dropped"),
@@ -388,7 +408,8 @@ internal data class Snapshot(
                         tunAgeMs = it.measurement("tunAgeMs"),
                         tunTcpRefused = it.measurement("tunTcpRefused") ?: 0L,
                         tunTcpRecovered = it.measurement("tunTcpRecovered") ?: 0L,
-                        tunTcpDropped = it.measurement("tunTcpDropped") ?: 0L,
+                        tunTcpDropped = tcpDropped,
+                        tcpDrops = it.optJSONObject("tcpDrops")?.let { fields -> readTcpDrops(fields, tcpDropped) },
                         tcpAckStalls = it.measurement("tcpAckStalls") ?: 0L,
                         classicSplits = it.measurement("classicSplits") ?: 0L
                     )

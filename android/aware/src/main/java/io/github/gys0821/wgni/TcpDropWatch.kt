@@ -27,7 +27,7 @@ internal class TcpDropWatch(
 
     @Synchronized fun downlink(packet: ByteArray, size: Int, dropped: Boolean) {
         if (closed || (!dropped && flows.isEmpty())) return
-        val header = tcpHeader(packet, size)
+        val header = tunTcpHeaderSize(packet, size)
         if (header == 0) return
         val reset = packet[33].toInt() and RESET_FLOW != 0
         if (!reset && (!dropped || size == 20 + header)) return
@@ -49,7 +49,7 @@ internal class TcpDropWatch(
     }
 
     @Synchronized fun uplink(packet: ByteArray, size: Int) {
-        if (closed || flows.isEmpty() || tcpHeader(packet, size) == 0) return
+        if (closed || flows.isEmpty() || tunTcpHeaderSize(packet, size) == 0) return
         val key = Flow(packet.int(16), packet.int(12), packet.word(22), packet.word(20))
         val gaps = flows[key] ?: return
         val flags = packet[33].toInt()
@@ -83,13 +83,6 @@ internal class TcpDropWatch(
             gaps.removeAll { now - it.droppedAt >= EXPIRE_MS }
             gaps.isEmpty()
         }
-    }
-
-    private fun tcpHeader(packet: ByteArray, size: Int): Int {
-        if (size !in 40..packet.size || packet[0].toInt() != 0x45 || packet.word(2) != size ||
-            packet.word(6) and 0xbfff != 0 || packet[9].toInt() != 6) return 0
-        val bytes = (packet[32].toInt() and 0xf0) shr 2
-        return if (bytes in 20..(size - 20)) bytes else 0
     }
 
     private fun ByteArray.word(i: Int) = (this[i].toInt() and 255) * 256 + (this[i + 1].toInt() and 255)

@@ -107,8 +107,15 @@ class TransferSessionTest {
         enhanced: Boolean, initial: Transport? = null, auto: Boolean = false, providerDials: Boolean = false
     ) {
         val tun = TestTun()
+        // During a persistent refusal, reject all attempts for TCP and let
+        // the next UDP packet through regardless of how many retries fit.
+        val device = object : TunDevice by tun {
+            @Volatile var refuseTcp = false
+            override fun write(packet: ByteArray, size: Int) =
+                if (refuseTcp && packet[9].toInt() == 6) false else tun.write(packet, size)
+        }
         TunnelSession { fault, _ -> b.add(fault.name) }.use { session ->
-            session.attempt().use { it.attach({ tun }) { _, _ -> } }
+            session.attempt().use { it.attach({ device }) { _, _ -> } }
             repeat(if (enhanced) 2 else 1) { round ->
                 val previous = if (round == 0) null else window
                 val transport = if (auto && round == 1) Transport.CLASSIC else initial
@@ -151,6 +158,7 @@ class TransferSessionTest {
                                     assertEquals(0L, sample.sent)
                                     assertEquals(0L, sample.received)
                                     assertEquals(0L, sample.dropped)
+                                    assertNull(sample.tcpDrops)
                                     assertEquals(0L, sample.filtered)
                                     assertEquals(0L, sample.writeMs)
                                 }
@@ -210,9 +218,14 @@ class TransferSessionTest {
                                 assertEquals(1L, guest.sample().tunTcpRefused)
                                 assertEquals(1L, guest.sample().tunTcpRecovered)
                                 assertEquals(0L, guest.sample().tunTcpDropped)
+                                assertNull(guest.sample().tcpDrops)
                                 assertNotNull(guest.sample().tunAgeMs)
                                 assertEquals(bytes + tcp.size, host.sample().relayWritten)
                                 assertNull(quality.poll())
+                                device.refuseTcp = true
+                                verifyFinalTcpDrops(relay, tun, guest)
+                                device.refuseTcp = false
+                                assertNull(host.sample().tcpDrops)
                                 if (round == 1) host.requestStop()
                                 host.close()
                                 assertEquals(if (round == 1) "REMOTE_STOP" else "PEER_READ", b.next())
@@ -228,6 +241,23 @@ class TransferSessionTest {
         assertNull(b.poll())
     }
 
+    private fun verifyFinalTcpDrops(relay: Socket, tun: TestTun, guest: Transfer) {
+        val synAck = relayTcpPacket(40, flags = 0x12)
+        val ack = relayTcpPacket(40, flags = 0x10)
+        val data = relayTcpPacket(400)
+        relay.getOutputStream().write(synAck + ack + data + udp)
+        // Delivery of the trailing datagram proves that B finished processing
+        // every TCP packet, even if earlier retries used all the wait budget.
+        assertArrayEquals(udp, tun.incoming.next())
+        assertNull(tun.incoming.poll())
+        val sample = guest.sample()
+        assertEquals(4L, sample.tunTcpRefused)
+        assertEquals(1L, sample.tunTcpRecovered)
+        assertEquals(3L, sample.tunTcpDropped)
+        assertEquals(5L, sample.dropped) // Includes the two earlier UDP drops.
+        assertEquals(TcpDropStats(synAck = 1, ack = 1, data = 1), sample.tcpDrops)
+    }
+
     private fun verifyRelayDownload(relay: Socket, tun: TestTun, method: Transport?) {
         // Run a full gnirehtet-sized packet through both real Transfer
         // instances. The following UDP packet must retain its boundary.
@@ -238,16 +268,30 @@ class TransferSessionTest {
         repeat(9) { assertArrayEquals(ack, tun.incoming.next()) }
         if (method == Transport.CODED) {
             var offset = 40
-            repeat(12) {
+            var datagrams = 0
+            repeat(13) {
                 val ip = requireNotNull(tun.incoming.next())
+                // The independent datagram may pass between segments. It
+                // must arrive whole, exactly once, after the first segment.
+                if (ip[9].toInt() == 17) {
+                    assertTrue(offset > 40)
+                    assertArrayEquals(udp, ip)
+                    datagrams++
+                    return@repeat
+                }
+                assertEquals(6, ip[9].toInt())
                 assertTrue(ip.size in 41..1500)
+                assertEquals(0xffffff00.toInt() + offset - 40, java.nio.ByteBuffer.wrap(ip).getInt(24))
                 val end = offset + ip.size - 40
                 assertArrayEquals(large.copyOfRange(offset, end), ip.copyOfRange(40, ip.size))
                 offset = end
             }
+            assertEquals(1, datagrams)
             assertEquals(large.size, offset)
-        } else assertArrayEquals(large, tun.incoming.next())
-        assertArrayEquals(udp, tun.incoming.next())
+        } else {
+            assertArrayEquals(large, tun.incoming.next())
+            assertArrayEquals(udp, tun.incoming.next())
+        }
     }
 
     @Test fun deniedAdmissionClosesOnlyThatCandidateBeforeOpeningTheRelay() {
@@ -495,6 +539,7 @@ class TransferSessionTest {
                             tun.send(q3)
                             assertEquals(true, quality.next())
                             assertEquals(1L, guest.sample().dropped)
+                            assertNull(guest.sample().tcpDrops)
                             assertEquals(3L, cache.hits)
                             assertEquals((received.size + forwarded.size).toLong(), guest.sample().sent)
                             assertNull(tun.incoming.poll())

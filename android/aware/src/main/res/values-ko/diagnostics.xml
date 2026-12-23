@@ -91,6 +91,7 @@
     <string name="diag_tun_age">마지막 VPN 전달 성공 · %1$d ms 전</string>
     <string name="diag_tun_tcp_refused">VPN이 처음에 받지 못한 TCP 패킷 · %1$d개</string>
     <string name="diag_tun_tcp_results">VPN 대기열 · TCP 복구 %1$d개, 폐기 %2$d개</string>
+    <string name="diag_tun_tcp_drops">VPN에서 폐기된 TCP 패킷 · SYN-ACK %1$d개, 순수 ACK %2$d개, 데이터 %3$d개, FIN/RST %4$d개, 기타 %5$d개</string>
     <string name="diag_classic_acks">Classic TCP ACK 송신 %1$d개 · 최대 지연 %2$d ms</string>
     <string name="diag_classic_ack_delay">Classic ACK 송신 지연(최근 %1$d개) · P95 %2$d ms · P99 %3$d ms</string>
     <string name="diag_queue_bytes">송신 대기열 · 현재 %1$d바이트 · 목표 한도 %2$d바이트</string>

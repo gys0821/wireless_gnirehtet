@@ -80,7 +80,7 @@ private const val MOVE = 10
 private const val MOVE_ACCEPTED = 11
 private const val MOVE_FRESH = 12
 private const val MOVE_DRAINED = 13
-private const val DRAIN_MS = 4_000L
+private const val MOVE_TIMEOUT_MS = 8_000L
 private const val RELAY_PORT = 31416
 
 // One transfer attempt. Byte counts include only complete IPv4 frames on the
@@ -108,7 +108,8 @@ internal data class TrafficSample(
     val tunTcpDropped: Long = 0,
     val relayReused: Boolean = false,
     val classicSplits: Long = 0,
-    val tcpAckStalls: Long = 0
+    val tcpAckStalls: Long = 0,
+    val tcpDrops: TcpDropStats? = null
 )
 
 internal class Transfer(
@@ -137,7 +138,8 @@ internal class Transfer(
     private val probeTarget: Transport? = null,
     private val onProbe: ((Transport) -> Unit)? = null,
     private val onProbeReady: (() -> Unit)? = null,
-    previous: Transfer? = null
+    previous: Transfer? = null,
+    private val onMoveRequested: () -> Unit = {}
 ) : Closeable {
     // The service owns the old transfer until the route changes. Do not
     // retain its buffers for the lifetime of every later handover.
@@ -160,11 +162,12 @@ internal class Transfer(
     @Volatile private var codedSender: CodedSender? = null
     private var codedTx: Int? = null
     @Volatile private var tunRetry: CodedTunRetry? = null
+    @Volatile private var dropTracker: TcpDropTracker? = null
     @Volatile private var dropWatch: TcpDropWatch? = null
     @Volatile private var udpDropped = 0L
     val codedStats get() = coded?.stats?.copy(
         split = codedSender?.splitPackets ?: 0L, tcpLimit = codedSender?.tcpLimit,
-        tcpRecovered = tunRetry?.recovered ?: 0L, tcpDropped = tunRetry?.exhausted ?: 0L, udpDropped = udpDropped,
+        tcpRecovered = tunRetry?.recovered ?: 0L, tcpDropped = dropTracker?.sample()?.total ?: 0L, udpDropped = udpDropped,
         dnsRecovered = tunRetry?.dnsRecovered ?: 0L)
     internal fun pendingCodedPackets() = codedSender?.pending() ?: 0
 
@@ -199,7 +202,8 @@ internal class Transfer(
     private fun nowMs() = System.nanoTime() / 1_000_000L
 
     // Both the peer reader and the local DNS cache can fill the TUN queue.
-    @Synchronized private fun recordDrop(packet: ByteArray) {
+    @Synchronized private fun recordDrop(packet: ByteArray, size: Int) {
+        dropTracker?.record(packet, size)
         if (bluetoothTransport == Transport.CODED && packet[9].toInt() == 17) udpDropped++
         dropped++
         val now = nowMs()
@@ -211,6 +215,7 @@ internal class Transfer(
 
     fun sample(): TrafficSample {
         val peer = wire
+        val tcpDrops = dropTracker?.sample()
         val now = nowMs()
         fun age(start: Long) = if (start == Long.MIN_VALUE) null else (now - start).coerceAtLeast(0)
         return TrafficSample(
@@ -221,7 +226,8 @@ internal class Transfer(
             queueWaitMs = codedSender?.queueWaitMs() ?: batcher?.queueWaitMs() ?: 0L,
             relayWriteMs = age(relayWritingSince) ?: 0L, relayWritten = relayWritten,
             tunAgeMs = age(lastTunWrite), tunTcpRefused = tunRetry?.refused ?: 0L,
-            tunTcpRecovered = tunRetry?.recovered ?: 0L, tunTcpDropped = tunRetry?.exhausted ?: 0L,
+            tunTcpRecovered = tunRetry?.recovered ?: 0L, tunTcpDropped = tcpDrops?.total ?: 0L,
+            tcpDrops = tcpDrops,
             relayReused = relayReused,
             classicSplits = batcher?.splitPackets ?: 0L,
             tcpAckStalls = dropWatch?.stalled()?.toLong() ?: 0L
@@ -341,7 +347,7 @@ internal class Transfer(
         }
         when (bluetoothTransport) {
             Transport.CLASSIC -> batcher = ClassicBatcher(host, { buf, offset, size, saved ->
-                sendBatch(buf, offset, size, saved)
+                if (sendBatch(buf, offset, size, saved) == 0) throw IOException("Closed")
             }, { fail(Fault.PEER_WRITE, it) })
             Transport.CODED -> codedSender = CodedSender(host, { buf, size, saved ->
                 val written = sendBatch(buf, 0, size, saved)
@@ -500,7 +506,7 @@ internal class Transfer(
                 fail(Fault.PEER_READ, java.net.SocketTimeoutException("Handover"))
             }
             runCatching { peer.socket.close() }
-        }, DRAIN_MS + 4_000L, TimeUnit.MILLISECONDS)
+        }, MOVE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 
     @Synchronized private fun cancelMoveTimeout() {
@@ -509,11 +515,12 @@ internal class Transfer(
     }
 
     private fun drain(old: Transfer, peer: PeerStream, paused: () -> Boolean) {
-        val deadline = nowMs() + DRAIN_MS
+        val budget = DrainBudget(nowMs())
         val drops = old.dropped
         fun await(condition: () -> Boolean) {
             while (true) {
-                if (ended || old.ended || old.dropped != drops || nowMs() >= deadline) {
+                if (ended || old.ended || old.dropped != drops ||
+                    !budget.canWait(nowMs(), old.sent, old.processed, old.outstandingBytes())) {
                     throw IOException("Cannot drain active transfer")
                 }
                 if (condition()) return
@@ -527,12 +534,16 @@ internal class Transfer(
         // and any repeated headers from LE segmentation. Both writers go first.
         peer.output.writeLong(old.sent)
         val target = peer.input.readLong()
+        // The peer may have spent the first four seconds emptying its queue.
+        budget.peerDrained(nowMs())
         await {
             if (target < old.received) throw IOException("Stale handover")
             old.processed == target && old.dropped == drops && !old.ended
         }
         hop = old.hop + 1
     }
+
+    private fun outstandingBytes() = batcher?.outstandingBytes() ?: codedSender?.outstandingBytes() ?: 0
 
     private fun relayPath(relay: RelaySession, peer: PeerStream) =
         relay.Path(bluetoothTransport ?: Transport.AWARE,
@@ -717,6 +728,7 @@ internal class Transfer(
             if (old == null) peer.output.writeByte(WINDOW_ACK)
             else {
                 armMoveTimeout(peer)
+                onMoveRequested()
                 peer.output.write(ByteBuffer.allocate(13).put(MOVE.toByte())
                     .putInt(requireNotNull(old.clientId)).putLong(old.hop).array())
                 when (peer.input.readUnsignedByte()) {
@@ -746,6 +758,7 @@ internal class Transfer(
         // nonblocking TUN. Keep the retry budget local to this attempt.
         val retry = CodedTunRetry({ ended })
         tunRetry = retry
+        dropTracker = TcpDropTracker()
         val watch = if (BuildConfig.DEBUG) track(TcpDropWatch()) else null
         dropWatch = watch
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
@@ -760,7 +773,7 @@ internal class Transfer(
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)
                         watch?.downlink(packet, size, dropped = true)
-                        recordDrop(packet)
+                        recordDrop(packet, size)
                     }
                     return
                 }

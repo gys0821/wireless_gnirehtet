@@ -57,6 +57,7 @@ internal class ClassicBatcher(
     }
 
     fun queueWaitMs() = metrics.queueWaitMs()
+    fun outstandingBytes() = synchronized(lock) { staged + inFlightBytes + metrics.waitingBytes }
     fun queueStats() = synchronized(lock) { metrics.sample(budget.limit, staged, inFlightBytes) }
     fun ackDelay() = delays.sample()
     fun isDrained() = synchronized(lock) {
@@ -72,7 +73,7 @@ internal class ClassicBatcher(
             // A smaller limit only affects future admissions. Even the largest
             // complete IPv4 datagram can always enter an empty staging buffer.
             while (!closed && staged > 0 && staged + count > budget.limit) {
-                metrics.beginWait()
+                metrics.beginWait(count)
                 flush = true
                 lock.notifyAll()
                 try {

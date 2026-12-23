@@ -28,6 +28,7 @@ internal class DirectReceiver(
     var previousService: java.util.UUID? = null
     val classicStats: ClassicStats? get() = (link as? ClassicLink)?.stats
     val codedStats: CodedStats? get() = (link as? CodedLink)?.stats
+    val confirmingCodedPath get() = (link as? CodedLink)?.confirmingPath == true
     val provider: BluetoothDevice? get() = (link as? ClassicLink)?.provider
 
     fun start() {

@@ -10,6 +10,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Test
@@ -125,6 +126,121 @@ class CodedSenderTest {
             expect(first)
             assertEquals(AckDelay(2, 1, 12, 12, 12), ackDelay())
             assertEquals(6L, queueStats().packets) // The original download counts once.
+        }
+    }
+
+    @Test fun leastServedFlowGetsOneWholePacketBetweenSegmentsAfterPriorityTraffic() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
+        blocked(true, large, parts.first()) {
+            val tail = packet(87, 443)
+            val b1 = packet(1500, 444)
+            val b2 = packet(99, 444)
+            val c1 = packet(101, 445)
+            val c2 = packet(201, 445)
+            val query = codedDnsPacket(false)
+            observeQuery(query, query.size)
+            val dns = codedDnsPacket(true)
+            val synAck = packet(40, 446, 0x12)
+            val ack = packet(40, 447)
+            listOf(tail, b1, b2, c1, c2, dns, synAck, ack).forEach { enqueue(it, it.size) }
+            resume.release()
+            // B wins the FIFO tie. C has sent fewer bytes even after c1,
+            // so c2 passes b2. Every other turn advances the pinned packet.
+            listOf(ack, dns, synAck, b1, c1, c2, b2).forEachIndexed { index, packet ->
+                expect(packet)
+                expect(parts[index + 1])
+            }
+            parts.drop(8).forEach { expect(it) }
+            expect(tail)
+            assertEquals(9L, queueStats().packets)
+            assertEquals(1L, splitPackets)
+            assertEquals(0, pending())
+        }
+    }
+
+    @Test fun uploadFairnessRespectsOversizedFlowHeadsAndFragmentBarriers() =
+        blocked(false, relayTcpPacket(1500)) {
+            val next = packet(120, 443)
+            val large = packet(1501, 444)
+            val behindLarge = packet(70, 444)
+            val eligible = codedDnsPacket(false, size = 80).apply { ByteBuffer.wrap(this).putShort(22, 443) }
+            val fragment = packet(101, 446).apply { this[6] = 0x20 }
+            val other = packet(90, 447)
+            listOf(next, large, behindLarge, eligible, fragment, other).forEach { enqueue(it, it.size) }
+            resume.release()
+            listOf(eligible, next, large, behindLarge, fragment, other).forEach { expect(it) }
+        }
+
+    @Test fun unknownHeaderBlocksFairData() = blocked(false, relayTcpPacket(1500)) {
+        val broken = packet(41, 444).apply { this[32] = 0x60 }
+        val small = packet(90, 445)
+        listOf(first, broken, small).forEach { enqueue(it, it.size) }
+        resume.release()
+        listOf(first, broken, small).forEach { expect(it) }
+    }
+
+    @Test fun slowPromotedWriteShrinksSegmentLimitWithoutOverwritingPinnedPacket() {
+        val large = relayTcpPacket(5400)
+        val competing = packet(1500, 444)
+        val tooBig = packet(1100, 445)
+        val small = packet(100, 446)
+        var count = 0
+        CodedSender(true, { buf, n, saved ->
+            writes.add(buf.copyOf(n) to saved)
+            if (++count == 1) check(resume.tryAcquire(5, SECONDS))
+            if (count <= 2) now.addAndGet(1000)
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            sender.enqueue(large, large.size)
+            val head = requireNotNull(writes.poll(3, SECONDS)).first
+            listOf(competing, tooBig, small).forEach { sender.enqueue(it, it.size) }
+            resume.release()
+            expect(competing)
+            // Two slow writes bring the limit to 1024. Build the remaining
+            // expected wire sequence from the original payload and headers.
+            var referenceMs = 0L
+            val reference = CodedTcp { referenceMs }
+            reference.forward(competing, competing.size) { _, _ -> referenceMs += 1000 }
+            val parts = mutableListOf<ByteArray>()
+            reference.forward(large, large.size) { buf, n ->
+                if (parts.isEmpty()) referenceMs += 1000
+                parts.add(buf.copyOf(n))
+            }
+            assertArrayEquals(parts.first(), head)
+            expect(parts[1])
+            expect(small)
+            parts.drop(2).forEach { expect(it) }
+            reference.forward(tooBig, tooBig.size) { buf, n -> expect(buf.copyOf(n)) }
+            assertEquals(1024, sender.tcpLimit)
+        }
+        assertNull(errors.poll())
+    }
+
+    @Test fun failureOfPromotedDataAbortsPinnedTail() {
+        val large = relayTcpPacket(16_384)
+        val small = packet(90, 445)
+        CodedSender(true, { buf, n, saved ->
+            writes.add(buf.copyOf(n) to saved)
+            check(resume.tryAcquire(5, SECONDS))
+            if (n == small.size) throw IOException("failed promoted packet")
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            sender.enqueue(large, large.size)
+            assertEquals(1500, writes.poll(3, SECONDS)?.first?.size)
+            sender.enqueue(small, small.size)
+            resume.release()
+            expect(small)
+            val remaining = large.size - (1500 - 40) + small.size
+            assertEquals(remaining, sender.outstandingBytes())
+            assertEquals(remaining, sender.queueStats().inFlightBytes)
+            assertFalse(sender.isDrained())
+            resume.release()
+            assertEquals("failed promoted packet", errors.poll(3, SECONDS)?.message)
+            assertEquals(0, sender.outstandingBytes())
+            assertFalse(sender.isDrained())
+            assertNull(writes.poll())
         }
     }
 
@@ -318,12 +434,15 @@ class CodedSenderTest {
         CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
         blocked(true, large, parts.first()) {
             repeat(2) { enqueue(large, large.size) }
-            val held = packet(100, 444)
+            // Keep this held packet on the bulk flow. Its admission may
+            // race the second download, but it must never overtake its tail.
+            val held = packet(100, 443)
             val ack = packet(40, 445)
             val update = sealRelayPacket(ack.clone().apply { this[35] = 5 })
             val left = behindFullQueue(held, ack + update) {
                 assertEquals(3, pending())
                 assertEquals(QueueStats(32768, 32808, 32808, 16384, packets = 1), queueStats())
+                assertEquals(32808 + 16384 + held.size, outstandingBytes())
                 resume.release()
             }
             // Removing the first ACK wakes the producer while still full.
@@ -426,6 +545,65 @@ class CodedSenderTest {
         assertEquals(244L, sample.residenceP95Ms)
         assertEquals(254L, sample.residenceP99Ms)
         assertEquals(0, sample.lastWriteBytes)
+    }
+
+    @Test fun growingBudgetAdmitsWaitingProducerBeforeNextDequeue() {
+        val slow = relayTcpPacket(1400)
+        val large = relayTcpPacket(16_384)
+        val queued = relayTcpPacket(3500)
+        val held = relayTcpPacket(1500)
+        val firstSegment = CountDownLatch(1)
+        val ninthSegment = CountDownLatch(1)
+        val waiting = CountDownLatch(1)
+        val producer = AtomicReference<Thread>()
+        var segment = -2
+        CodedSender(true, { _, n, _ ->
+            when (++segment) {
+                1 -> firstSegment.countDown()
+                9 -> ninthSegment.countDown()
+            }
+            if (segment == 1 || segment == 9) check(resume.tryAcquire(5, SECONDS))
+            now.addAndGet(if (segment <= 0) 750L else 250L)
+            n
+        }, { errors.add(it) }, {
+            if (Thread.currentThread() === producer.get()) waiting.countDown()
+            now.get()
+        }).use { sender ->
+            try {
+                repeat(2) { sender.enqueue(slow, slow.size) }
+                sender.enqueue(large, large.size)
+                assertTrue(firstSegment.await(3, SECONDS))
+                assertEquals(4096, sender.queueStats().limit)
+                sender.enqueue(queued, queued.size)
+                val admission = FutureTask {
+                    producer.set(Thread.currentThread())
+                    sender.enqueue(held, held.size)
+                }
+                thread(isDaemon = true) { admission.run() }
+                // The producer samples the clock under the queue lock at
+                // beginWait. Taking the same lock observes it parked.
+                assertTrue(waiting.await(3, SECONDS))
+                assertEquals(large.size + queued.size + held.size, sender.outstandingBytes())
+                assertFalse(admission.isDone)
+                resume.release()
+                assertTrue(ninthSegment.await(3, SECONDS))
+                // Two 1 s recovery windows doubled the budget while the
+                // same packet is still pinned. No dequeue can wake us here.
+                admission.get(3, SECONDS)
+                sender.queueStats().run {
+                    assertEquals(8192, limit)
+                    assertEquals(5000, queuedBytes)
+                    assertEquals(large.size - 8 * 1460, inFlightBytes)
+                    assertEquals(1L, waits)
+                    assertEquals(2000L, maxMs)
+                }
+                assertEquals(0L, sender.queueWaitMs())
+                assertEquals(large.size - 8 * 1460 + 5000, sender.outstandingBytes())
+            } finally {
+                resume.release(2)
+            }
+        }
+        assertNull(errors.poll())
     }
 
     @Test fun slowWritesLimitAdmissionButStillAllowOneWholeRelayPacketAndDns() {

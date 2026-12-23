@@ -401,6 +401,9 @@ internal class LogText(private val context: Context) {
                         s.coded.tcpDropped != it.tunTcpDropped)) {
                     add(text(R.string.diag_tun_tcp_results, it.tunTcpRecovered, it.tunTcpDropped))
                 }
+                it.tcpDrops?.let { drops ->
+                    add(text(R.string.diag_tun_tcp_drops, drops.synAck, drops.ack, drops.data, drops.finRst, drops.other))
+                }
                 add(text(R.string.diag_drops, it.dropped, it.filtered))
             }
             if (it.peerAgeMs != null) add(text(R.string.diag_heartbeat, it.pings, it.pongs))

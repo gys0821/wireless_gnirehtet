@@ -96,7 +96,7 @@ class DirectServiceTest {
         return next.get()
     }
 
-    private fun handshake(socket: BluetoothSocket, method: Transport, key: String, moveBytes: Long? = null): PeerStream {
+    private fun offerWindow(socket: BluetoothSocket, method: Transport, key: String): PeerStream {
         val raw = shadowOf(socket)
         await { raw.outputStreamSink.available() > 0 }
         val peer = BluetoothProtocol.authenticate(PeerStream(socket, raw.outputStreamSink, raw.inputStreamFeeder),
@@ -108,6 +108,11 @@ class DirectServiceTest {
             write(session.bytes())
             flush()
         }
+        return peer
+    }
+
+    private fun handshake(socket: BluetoothSocket, method: Transport, key: String, moveBytes: Long? = null): PeerStream {
+        val peer = offerWindow(socket, method, key)
         if (moveBytes == null) {
             assertEquals(1, peer.control()) // WINDOW_ACK on this radio.
         } else {
@@ -176,19 +181,26 @@ class DirectServiceTest {
         assertEquals(R.string.direct_switching, Link.message)
         assertEquals(Transport.CLASSIC, Link.transport)
         assertNull(Link.switchTransport)
+        return currentCoded()
+    }
+
+    private fun currentCoded(): CodedLink {
         val move = getField<Any>(service, "receiverMove")
         val radio = getField<DirectReceiver>(move, "radio")
         assertEquals(Transport.CODED, radio.method)
         return getField(radio, "link")
     }
 
-    private fun connectCoded(link: CodedLink, moveBytes: Long? = null): PeerStream {
+    private fun codedSocket(link: CodedLink): BluetoothSocket {
         val socket = device.createInsecureL2capChannel(0x81)
         socket.connect()
         getField<() -> Unit>(link, "progress")()
         getField<(BluetoothSocket) -> Unit>(link, "ready")(socket)
-        return handshake(socket, Transport.CODED, session.secret(Transport.CODED), moveBytes)
+        return socket
     }
+
+    private fun connectCoded(link: CodedLink, moveBytes: Long? = null) =
+        handshake(codedSocket(link), Transport.CODED, session.secret(Transport.CODED), moveBytes)
 
     private fun deliverPacket(peer: PeerStream) {
         val packet = ByteArray(28).apply { this[0] = 0x45; this[3] = 28; this[9] = 17; this[25] = 8 }
@@ -226,6 +238,38 @@ class DirectServiceTest {
         assertNull(routes.single())
         assertEquals(LogEvent.SWITCHED, history.last().event)
         assertFalse(tun.closed)
+        deliverPacket(peer)
+    }
+
+    @Test fun failedAuthenticationDoesNotSpendTheMoveOnTheNextCandidate() {
+        session = StandbySession.movable()
+        val original = classic()
+        deliverPacket(original)
+        val socket = codedSocket(selectCoded())
+        await { shadowOf(socket).outputStreamSink.available() > 0 }
+        shadowOf(socket).inputStreamFeeder.close()
+        await { getField<Any?>(service, "receiverMove") == null }
+        ping(original)
+        assertTrue(routes.isEmpty())
+        main.idleFor(Duration.ofMillis(6_500))
+        val peer = connectCoded(currentCoded(), moveBytes = 28L)
+        assertTrue(getField<Transfer>(service, "transfer").sample().relayReused)
+        deliverPacket(peer)
+    }
+
+    @Test fun failureAfterMoveWasWrittenDoesNotStartAnotherDrain() {
+        session = StandbySession.movable()
+        val original = classic()
+        val socket = codedSocket(selectCoded())
+        val candidate = offerWindow(socket, Transport.CODED, session.secret(Transport.CODED))
+        assertEquals(10, candidate.control())
+        shadowOf(socket).inputStreamFeeder.close()
+        await { getField<Any?>(service, "receiverMove") == null }
+        ping(original)
+        assertTrue(routes.isEmpty())
+        main.idleFor(Duration.ofMillis(6_500))
+        val peer = connectCoded(currentCoded()) // WINDOW_ACK, no second MOVE
+        assertFalse(getField<Transfer>(service, "transfer").sample().relayReused)
         deliverPacket(peer)
     }
 
@@ -348,20 +392,30 @@ class DirectServiceTest {
         app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
         lose(startCodedWithSavedClassic())
         main.idleFor(Duration.ofSeconds(7))
-        val move = getField<Any>(service, "receiverMove")
-        val radio = getField<DirectReceiver>(move, "radio")
-        val link = getField<CodedLink>(radio, "link")
+        val link = currentCoded()
         getField<() -> Unit>(link, "progress")() // GATT starts just before the automatic switch.
         return link
     }
 
     @Test fun automaticSwitchAllowsCodedPathToFinishAfterTheDiscoveryCutoff() {
         val link = beginCodedRecovery()
-        main.idleFor(Duration.ofSeconds(10))
+        val observer = getField<BluetoothGattCallback>(link, "observer")
+        val gatt = requireNotNull(device.connectGatt(app, false, observer))
+        setField(link, "gatt", gatt)
+        setField(link, "psm", 0x81)
+        main.idleFor(Duration.ofSeconds(14))
         assertNull(Link.cancelSwitch)
-        val socket = device.createInsecureL2capChannel(0x81)
-        socket.connect()
-        getField<(BluetoothSocket) -> Unit>(link, "ready")(socket)
+        observer.onConnectionStateChange(gatt, 0, BluetoothProfile.STATE_CONNECTED)
+        main.idleFor(Duration.ofSeconds(9))
+        assertNull(Link.cancelSwitch)
+        assertSame(link, currentCoded())
+        observer.onPhyRead(gatt, BluetoothDevice.PHY_LE_CODED, BluetoothDevice.PHY_LE_CODED, 0)
+        val move = getField<Any>(service, "receiverMove")
+        await { getField<Transfer?>(move, "task") != null }
+        val task = getField<Transfer>(move, "task")
+        val socket = synchronized(task) {
+            getField<List<Closeable>>(task, "resources").filterIsInstance<BluetoothSocket>().single()
+        }
         val peer = handshake(socket, Transport.CODED, session.secret(Transport.CODED))
         main.idleFor(Duration.ofSeconds(91))
         assertTrue(history.none { it.event == LogEvent.AUTO_SWITCH })
@@ -370,13 +424,14 @@ class DirectServiceTest {
     }
 
     @Test fun stalledCodedPathStillAllowsClassicWithinTheOriginalRecoveryDeadline() {
-        beginCodedRecovery()
-        main.idleFor(Duration.ofMillis(11_999))
+        val link = beginCodedRecovery()
+        main.idleFor(Duration.ofMillis(CodedPolicy.GATT_TIMEOUT_MS - 1))
+        getField<() -> Unit>(link, "progress")() // Duplicate progress does not restart the grace period.
         assertNull(Link.cancelSwitch)
         main.idleFor(Duration.ofMillis(1))
         assertEquals(Transport.CLASSIC, Link.inspect?.invoke()?.switchTarget)
         assertEquals(Transport.CLASSIC, history.single { it.event == LogEvent.AUTO_SWITCH }.transport)
-        main.idleFor(Duration.ofSeconds(71))
+        main.idleFor(Duration.ofSeconds(68))
         assertEquals(R.string.recovering, Link.message)
         assertNull(Link.switchTransport)
         assertFalse(tun.closed)
@@ -450,11 +505,48 @@ class DirectServiceTest {
         assertEquals(Transport.CLASSIC, Link.inspect?.invoke()?.switchTarget)
         assertEquals(listOf(Transport.AWARE, Transport.CLASSIC),
             history.filter { it.event == LogEvent.AUTO_SWITCH }.map { it.transport })
-        main.idleFor(Duration.ofSeconds(47))
+        main.idleFor(Duration.ofSeconds(27))
+        assertNull(Link.cancelSwitch)
+        val last = currentCoded()
+        main.idleFor(Duration.ofSeconds(19))
+        assertSame(last, currentCoded())
+        getField<() -> Unit>(last, "progress")()
+        main.idleFor(Duration.ofSeconds(1))
         assertNull(Link.switchTransport)
         assertNull(Link.cancelSwitch)
         assertEquals(R.string.recovering, Link.message)
         assertFalse(tun.closed)
+    }
+
+    @Test fun lateCodedRecoveryCanClaimTheOriginalVpnAfterBothAlternativesFail() {
+        app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
+        enableAware()
+        offered = 7
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofSeconds(81))
+        assertEquals(2, history.count { it.event == LogEvent.AUTO_SWITCH })
+        assertNull(Link.cancelSwitch)
+        val peer = connectCoded(currentCoded())
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(Transport.CODED, Link.transport)
+        assertEquals(1, Link.recoveries)
+        assertFalse(tun.closed)
+        deliverPacket(peer)
+    }
+
+    @Test fun disablingAutoSwitchStillRetriesTheOriginalCodedScanUntilRecoveryEnds() {
+        app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, false).apply()
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofSeconds(2))
+        val first = currentCoded()
+        main.idleFor(Duration.ofSeconds(79))
+        val last = currentCoded()
+        assertNotSame(first, last)
+        assertTrue(history.none { it.event == LogEvent.AUTO_SWITCH })
+        val peer = connectCoded(last)
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(1, Link.recoveries)
+        deliverPacket(peer)
     }
 
     @Test fun receiverSelectsCodedAfterClassicHasAlreadyDisconnected() {
@@ -733,11 +825,7 @@ class DirectServiceTest {
 
     @Test fun cancelDuringAuthenticationStopsWorkBeforeRouteChange() {
         classic()
-        val coded = selectCoded()
-        val socket = device.createInsecureL2capChannel(0x81)
-        socket.connect()
-        getField<() -> Unit>(coded, "progress")()
-        getField<(BluetoothSocket) -> Unit>(coded, "ready")(socket)
+        val socket = codedSocket(selectCoded())
         await { shadowOf(socket).outputStreamSink.available() > 0 }
         requireNotNull(Link.cancelSwitch)()
         main.idleFor(Duration.ofSeconds(46))

@@ -25,6 +25,7 @@ import java.net.InetAddress
 import java.security.SecureRandom
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LinkService : VpnService() {
     private val main = Handler(Looper.getMainLooper())
@@ -972,6 +973,14 @@ class LinkService : VpnService() {
         Link.switchTransport = action
     }
 
+    // A may only start listening on the old Coded radio after its own
+    // heartbeat fails. Save the final 20 s for a fresh data scan on B.
+    // A probe on that radio cannot claim the VPN.
+    private fun alternateTimeLeft(): Long {
+        val reserve = if (transport == Transport.CODED && usable(transport)) 20_000L else 0L
+        return (recoveryEndsAt - SystemClock.uptimeMillis() - reserve).coerceAtLeast(0L)
+    }
+
     // Scoped to a single WG03 outage. Each offered alternative gets one
     // bounded search within the same 90-second recovery window.
     private val alternates = linkedSetOf<Transport>()
@@ -979,6 +988,7 @@ class LinkService : VpnService() {
         override fun run() {
             if (!running || stopping || active || host || direct == null ||
                 requested != null || alternates.isEmpty()) return
+            if (alternateTimeLeft() == 0L) return stopAutoSwitch()
             val target = alternates.firstOrNull { it in receivedOffers && usable(it) }
             // Allow a Coded peer found just before the cutoff to confirm its
             // PHY and open CoC. A silent scan gets no extra time.
@@ -1001,7 +1011,7 @@ class LinkService : VpnService() {
 
     private fun switchDirect(target: Transport, automatic: Boolean) {
         lastMoveClassic = null
-        tryLiveMove = !automatic && active
+        tryLiveMove = AtomicBoolean(!automatic && active)
         requested = target
         // Give a real handover (including its Aware discovery helper)
         // priority on devices with only one available Aware data path.
@@ -1022,15 +1032,15 @@ class LinkService : VpnService() {
         // Leave time for all eligible alternatives to discover and authenticate.
         val budget = if (automatic) {
             val others = alternates.count(::usable)
-            val remaining = (recoveryEndsAt - SystemClock.uptimeMillis()).coerceAtLeast(0L)
-            minOf(if (others > 0) 35_000L else 45_000L, remaining / (others + 1))
+            minOf(if (others > 0) 35_000L else 45_000L, alternateTimeLeft() / (others + 1))
         } else 45_000L
         main.postDelayed(directRollback, budget)
         tryDirect()
     }
 
-    // A slow or failed drain must not consume every retry of a switch.
-    private var tryLiveMove = false
+    // One MOVE per manual selection. A worker from a cancelled selection
+    // can only spend its own opportunity, never that of the next selection.
+    private var tryLiveMove = AtomicBoolean()
     private val directRollback = Runnable { rollbackDirect() }
 
     private fun rollbackDirect(cancelled: Boolean = false) {
@@ -1121,9 +1131,11 @@ class LinkService : VpnService() {
             private set
         private var negotiationStarted: Long? = null
         val negotiating get() = negotiationStarted != null
-        // Ten seconds for PHY readback plus a small allowance for socket setup.
-        val awaitingCodedPath get() = method == Transport.CODED &&
-            negotiationStarted?.let { SystemClock.uptimeMillis() - it < 12_000L } == true
+        // Give the first GATT attempt its full watchdog. Only real progress
+        // into PHY readback or CoC can defer switching beyond this interval.
+        val awaitingCodedPath get() = method == Transport.CODED && negotiationStarted?.let {
+            SystemClock.uptimeMillis() - it < CodedPolicy.GATT_TIMEOUT_MS || radio.confirmingCodedPath
+        } == true
         val classicStats: ClassicStats? get() = radio.classicStats
         val codedStats: CodedStats? get() = radio.codedStats
         private val usingKnown = method == Transport.CLASSIC && classicProvider != null
@@ -1243,8 +1255,8 @@ class LinkService : VpnService() {
 
         private fun open(network: Network?): Transfer {
             val servers = dnsServers
-            val previous = transfer.takeIf { active && requested == method && tryLiveMove && session.supportsMove }
-            if (previous != null) tryLiveMove = false
+            val opportunity = tryLiveMove
+            val previous = transfer.takeIf { active && requested == method && opportunity.get() && session.supportsMove }
             monitor = DnsMonitor(servers, main, coded = method == Transport.CODED) { delayed ->
                 if (live()) reportDns(delayed)
             }
@@ -1252,7 +1264,7 @@ class LinkService : VpnService() {
                 protect = { protect(it) }, establish = { vpnBuilder(network, servers).establish() },
                 tunnel = requireNotNull(tunnel), enhanced = true, window = requireNotNull(window),
                 standby = session, beforeAttach = { takeTunnel(network) },
-                previous = previous,
+                previous = previous, onMoveRequested = { opportunity.set(false) },
                 allowCompanion = method.isBluetooth && companionAvailable(host = false),
                 onOffers = { offers = it }, dnsMonitor = monitor,
                 dnsCache = if (method == Transport.CODED) DnsCache(servers) else null,

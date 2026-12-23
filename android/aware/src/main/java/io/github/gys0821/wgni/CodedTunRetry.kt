@@ -57,15 +57,15 @@ internal class CodedTunRetry(
     // Called only after EAGAIN. The caller opts in only for B's configured
     // resolvers. Reject ordinary UDP, fragments and unknown headers here too.
     fun retry(attempt: TunnelSession.Attempt, packet: ByteArray, size: Int, dns: Boolean = false): Boolean {
-        if (size !in 40..packet.size || packet[0].toInt() != 0x45 ||
-            packet[6].toInt() and 0xbf != 0 || packet[7].toInt() != 0 ||
-            Frames.completeSize(packet, 0, size) != size) return false
         if (dns) {
+            if (size !in 40..packet.size || packet[0].toInt() != 0x45 ||
+                packet[6].toInt() and 0xbf != 0 || packet[7].toInt() != 0 ||
+                Frames.completeSize(packet, 0, size) != size) return false
             val udpLength = (packet[24].toInt() and 255) * 256 + (packet[25].toInt() and 255)
             if (packet[9].toInt() != 17 || packet[20].toInt() != 0 || packet[21].toInt() != 53 ||
                 packet[30] >= 0 || udpLength != size - 20) return false
         } else {
-            if (packet[9].toInt() != 6 || ((packet[32].toInt() and 0xf0) shr 2) !in 20..(size - 20)) return false
+            if (tunTcpHeaderSize(packet, size) == 0) return false
             refused++
         }
 
