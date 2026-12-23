@@ -85,6 +85,56 @@ class BluetoothRelayTest {
         }
     }
 
+    @Test fun codedLookAheadNeverReadsPastItsOwnBufferOrSkipsAnIncompleteAck() {
+        for (split in 0 until ack.size) {
+            var reads = 0
+            val source = object : InputStream() {
+                override fun available() = 65535
+                override fun read() = error("Unexpected single byte read")
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val bytes = when (++reads) {
+                        1 -> ack + ack.copyOf(split)
+                        2 -> ack.copyOfRange(split, ack.size)
+                        else -> error("Unexpected read")
+                    }
+                    bytes.copyInto(b, off)
+                    return bytes.size
+                }
+            }
+            val relay = BluetoothRelay(source, Transport.CODED)
+            val input = DataInputStream(relay)
+            assertEquals(40, Frames.read(input, buf))
+            relay.takeBufferedAck { _, _ -> error("Incomplete ACK") }
+            assertEquals(1, reads)
+            assertEquals(40, Frames.read(input, buf))
+            assertArrayEquals(ack, buf.copyOf(40))
+        }
+    }
+
+    @Test fun transportChangesKeepUnreadPacketsAndApplyNewBatchLimitsImmediately() {
+        val data = relayTcpPacket(100)
+        val bytes = data + List(14) { ack }.reduce(ByteArray::plus) + data
+        val relay = BluetoothRelay(bytes.inputStream(), Transport.CLASSIC)
+        val input = DataInputStream(relay)
+        assertEquals(data.size, Frames.read(input, buf))
+        fun next() = relay.appendAcks(buf, Frames.read(input, buf))
+        relay.transport(Transport.CODED)
+        assertEquals(4 * 40, next())
+        relay.transport(Transport.AWARE)
+        relay.takeBufferedAck { _, _ -> error("Aware must not look ahead") }
+        assertEquals(40, next())
+        relay.transport(Transport.CLASSIC)
+        relay.takeBufferedAck { _, _ -> error("Classic must not look ahead") }
+        assertEquals(8 * 40, next())
+        relay.transport(Transport.CODED)
+        relay.takeBufferedAck { _, _ -> false }
+        assertEquals(40, next())
+        relay.takeBufferedAck { _, _ -> error("Data is not an ACK") }
+        assertEquals(data.size, Frames.read(input, buf))
+        assertArrayEquals(data, buf.copyOf(data.size))
+        assertEquals(-1, input.read())
+    }
+
     @Test fun neverCombinesControlFlagsDataFragmentsOrInvalidFrames() {
         val invalid = ack.clone().apply { this[0] = 3 }
         for (other in listOf(ack.clone().apply { this[9] = 17 }, relayTcpPacket(40, flags = 0x12),

@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit.MILLISECONDS
@@ -93,6 +94,10 @@ class CodedSenderTest {
         expect(own)
         expect(first)
         assertEquals(AckDelay(5, 4, 80, 80, 80), ackDelay())
+        val stats = queueStats()
+        assertEquals(8L, stats.packets) // Include all four ACKs in the promoted group.
+        assertEquals(80L, stats.residenceP95Ms)
+        assertEquals(80L, stats.residenceP99Ms)
     }
 
     @Test fun pureAckBeatsOlderRepliesAndTheOriginalDownloadKeepsItsTurn() {
@@ -119,6 +124,7 @@ class CodedSenderTest {
             enqueue(first, first.size)
             expect(first)
             assertEquals(AckDelay(2, 1, 12, 12, 12), ackDelay())
+            assertEquals(6L, queueStats().packets) // The original download counts once.
         }
     }
 
@@ -279,6 +285,147 @@ class CodedSenderTest {
             producer.join(3000)
             assertEquals(1L, ackDelay()?.prioritized)
         }
+    }
+
+    // Feed a full-size reusable relay buffer to the producer. The writer is
+    // still on its first write, so no slot can open until the test permits it.
+    private fun CodedSender.behindFullQueue(held: ByteArray, tail: ByteArray, unblock: () -> Unit): ByteArray {
+        val relay = BluetoothRelay((held + tail).inputStream(), Transport.CODED)
+        val input = DataInputStream(relay)
+        val buf = ByteArray(65535)
+        val n = Frames.read(input, buf)
+        val producer = FutureTask { enqueue(buf, n, relay) }
+        thread(isDaemon = true) { producer.run() }
+        val until = System.nanoTime() + SECONDS.toNanos(3)
+        while (!producer.isDone && queueWaitMs() == 0L && System.nanoTime() < until) {
+            now.incrementAndGet()
+            Thread.sleep(1)
+        }
+        val waiting = queueWaitMs()
+        assertTrue(waiting > 0)
+        assertFalse(isDrained())
+        now.addAndGet(17)
+        assertEquals(waiting + 17, queueWaitMs())
+        unblock()
+        producer.get(3, SECONDS)
+        assertEquals(0L, queueWaitMs())
+        return input.readBytes()
+    }
+
+    @Test fun fullByteQueueFindsOnlyOneBufferedAckBehindHeldPacketBetweenSegments() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
+        blocked(true, large, parts.first()) {
+            repeat(2) { enqueue(large, large.size) }
+            val held = packet(100, 444)
+            val ack = packet(40, 445)
+            val update = sealRelayPacket(ack.clone().apply { this[35] = 5 })
+            val left = behindFullQueue(held, ack + update) {
+                assertEquals(3, pending())
+                assertEquals(QueueStats(32768, 32808, 32808, 16384, packets = 1), queueStats())
+                resume.release()
+            }
+            // Removing the first ACK wakes the producer while still full.
+            // The second buffered ACK must remain for the next normal read.
+            assertArrayEquals(update, left)
+            expect(ack)
+            parts.drop(1).forEach { expect(it) }
+            repeat(2) { parts.forEach { expect(it) } }
+            expect(held)
+            assertEquals(1L, ackDelay()?.prioritized)
+            assertEquals(1L, queueStats().waits)
+            assertTrue(queueStats().maxMs >= 17)
+        }
+    }
+
+    private fun barrier(
+        ack: ByteArray, queued: ByteArray = packet(100, 444), held: ByteArray = packet(100, 445),
+        reserve: Boolean = false
+    ) = blocked(true) {
+        repeat(32) { enqueue(queued, queued.size) }
+        if (reserve) enqueue(packet(40, 447), 40)
+        val left = behindFullQueue(held, ack) {
+            assertEquals(if (reserve) 33 else 32, pending())
+            close()
+        }
+        assertArrayEquals(ack, left)
+        assertFalse(isDrained())
+        assertEquals(0L, queueStats().waits)
+        assertNull(writes.poll())
+    }
+
+    @Test fun lookAheadCannotPassActiveFlow() = barrier(packet(40, 443))
+    @Test fun lookAheadCannotPassQueuedFlow() = barrier(packet(40, 444))
+    @Test fun lookAheadCannotPassHeldFlow() = barrier(packet(40, 445))
+    @Test fun lookAheadCannotUseOccupiedAckSlot() = barrier(packet(40, 446), reserve = true)
+    @Test fun lookAheadStopsAtQueuedFragment() =
+        barrier(packet(40, 446), queued = first.clone().apply { this[6] = 0x20 })
+    @Test fun heldHeaderLengthIsBoundedByPacketAndNotReusableBufferSize() =
+        barrier(packet(40, 446), held = packet(40, 445, 0x18).apply { this[32] = 0x60 })
+
+    @Test fun handoverCannotTreatAnInFlightAckAsDrained() = blocked(true, packet(40, 443)) {
+        assertEquals(0, pending())
+        assertEquals(40, queueStats().inFlightBytes)
+        assertFalse(isDrained())
+        resume.release()
+        val until = System.nanoTime() + SECONDS.toNanos(3)
+        while (!isDrained() && System.nanoTime() < until) Thread.sleep(1)
+        assertTrue(isDrained())
+        assertEquals(0, queueStats().inFlightBytes)
+        assertEquals(1L, ackDelay()?.count)
+    }
+
+    @Test fun residenceExcludesAdmissionWaitAndFailurePreservesPreviousSuccessfulWrite() {
+        val full = relayTcpPacket(32_768)
+        val held = packet(99, 445)
+        CodedSender(false, { buf, n, saved ->
+            if (n == held.size) {
+                now.addAndGet(10_000)
+                throw IOException("failed last write")
+            }
+            writes.add(buf.copyOf(n) to saved)
+            check(resume.tryAcquire(5, SECONDS))
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            sender.enqueue(first, first.size)
+            expect(first)
+            sender.enqueue(full, full.size)
+            sender.behindFullQueue(held, byteArrayOf()) { resume.release() }
+            expect(full)
+            val before = sender.queueStats()
+            assertTrue(before.maxMs >= 17)
+            assertEquals(first.size, before.lastWriteBytes)
+            assertEquals(now.get(), before.lastWriteMs)
+            // Only time after admission belongs to the held packet. Make
+            // this residence longer than both earlier samples.
+            val residence = now.get() + 100
+            now.addAndGet(residence)
+            resume.release()
+            assertEquals("failed last write", errors.poll(3, SECONDS)?.message)
+            val stats = sender.queueStats()
+            assertEquals(3L, stats.packets)
+            assertEquals(residence, stats.residenceP95Ms)
+            assertEquals(residence, stats.residenceP99Ms)
+            assertEquals(full.size, stats.lastWriteBytes)
+            assertEquals(residence, stats.lastWriteMs)
+        }
+    }
+
+    @Test fun residenceAndProducerWaitUseIndependentRollingWindows() {
+        val metrics = QueueMetrics(now::get)
+        metrics.beginWait()
+        now.addAndGet(75)
+        metrics.endWait()
+        metrics.dispatch(0, 999, packets = 4)
+        for (delay in 1L..256L) metrics.dispatch(100, 100 + delay)
+        val sample = metrics.sample(8192, 0, 0)
+        assertEquals(1L, sample.waits)
+        assertEquals(75L, sample.p95Ms)
+        assertEquals(260L, sample.packets)
+        assertEquals(244L, sample.residenceP95Ms)
+        assertEquals(254L, sample.residenceP99Ms)
+        assertEquals(0, sample.lastWriteBytes)
     }
 
     @Test fun slowWritesLimitAdmissionButStillAllowOneWholeRelayPacketAndDns() {

@@ -7,11 +7,31 @@ import java.io.InputStream
 // Reading the IPv4 header can also fetch the body and subsequent packets
 // from the loopback socket. Never wait for another ACK to fill a record.
 internal class BluetoothRelay(input: InputStream, transport: Transport) : BufferedInputStream(input, 16_384) {
-    private val coded = transport == Transport.CODED
-    private val maxBytes = when (transport) {
-        Transport.CLASSIC -> CLASSIC_ACK_LIMIT
-        Transport.CODED -> 4 * ACK_SIZE
-        else -> error("Bluetooth relay required")
+    private var coded = false
+    private var maxBytes = ACK_SIZE
+
+    init {
+        this.transport(transport)
+    }
+
+    // Change policy only on the sole relay reader, between packets. Keep
+    // unread bytes even when the new link is Aware and needs no batching.
+    fun transport(method: Transport) {
+        maxBytes = when (method) {
+            Transport.CLASSIC -> CLASSIC_ACK_LIMIT
+            Transport.CODED -> 4 * ACK_SIZE
+            Transport.AWARE -> ACK_SIZE
+            Transport.AUTO -> error("Active transport required")
+        }
+        coded = method == Transport.CODED
+    }
+
+    // Inspect exactly one complete ACK, without a refill or available().
+    // The reader advances only if the caller has copied and queued it.
+    fun takeBufferedAck(accept: (ByteArray, Int) -> Boolean) {
+        if (!coded || count - pos < ACK_SIZE) return
+        val bytes = buf ?: return
+        if (isAck(bytes, pos) && accept(bytes, pos)) pos += ACK_SIZE
     }
 
     fun appendAcks(packet: ByteArray, size: Int): Int {
