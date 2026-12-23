@@ -197,7 +197,8 @@ internal class CodedLink(
     }
     // Main handler only. Reuse the actual bounded setup stages, so repeated
     // callbacks and GATT retries cannot restart a separate grace timer.
-    val confirmingPath get() = main.hasCallbacks(phyTimeout) || main.hasCallbacks(channelTimeout)
+    val confirmingPath get() = (!policy.retried && main.hasCallbacks(gattTimeout)) ||
+        main.hasCallbacks(phyTimeout) || main.hasCallbacks(channelTimeout)
 
     private val connector = BluetoothConnector(main, { socket ->
         main.removeCallbacks(channelTimeout)

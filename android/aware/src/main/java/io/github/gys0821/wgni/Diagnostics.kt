@@ -355,6 +355,7 @@ internal data class Snapshot(
                 .put("relayWritten", it.relayWritten.takeIf { bytes -> bytes > 0 })
                 .put("relayReused", it.relayReused.takeIf { reused -> reused })
                 .put("tunAgeMs", it.tunAgeMs)
+                .put("tunDelivered", it.tunDelivered)
                 .put("tunTcpRefused", it.tunTcpRefused.takeIf { count -> count > 0 })
                 .put("tunTcpRecovered", it.tunTcpRecovered.takeIf { count -> count > 0 })
                 .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
@@ -406,6 +407,7 @@ internal data class Snapshot(
                         relayWritten = it.measurement("relayWritten") ?: 0L,
                         relayReused = it.opt("relayReused") == true,
                         tunAgeMs = it.measurement("tunAgeMs"),
+                        tunDelivered = it.measurement("tunDelivered"),
                         tunTcpRefused = it.measurement("tunTcpRefused") ?: 0L,
                         tunTcpRecovered = it.measurement("tunTcpRecovered") ?: 0L,
                         tunTcpDropped = tcpDropped,

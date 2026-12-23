@@ -21,7 +21,8 @@ internal class QualityWatch(private val coded: Boolean = false) {
 
     fun update(now: Long, receiver: Boolean, sample: TrafficSample, dns: DnsSample?): List<LogEvent> {
         val changes = mutableListOf<LogEvent>()
-        if (sample.dropped > drops) {
+        val localDrop = sample.dropped > drops
+        if (localDrop) {
             if (lastDrop == null || now - lastDrop!! >= 30_000) changes.add(LogEvent.VPN_DROP)
             drops = sample.dropped
             lastDrop = now
@@ -32,7 +33,11 @@ internal class QualityWatch(private val coded: Boolean = false) {
             dnsErrors = dns.errors
         }
 
-        val incoming = sample.received > baseline.received
+        // A frame can reach B and still be refused by the VPN. Cached or
+        // synthesized DNS replies do not demonstrate network progress.
+        val incoming = if (receiver && sample.tunDelivered != null) {
+            sample.tunDelivered > (baseline.tunDelivered ?: 0L)
+        } else sample.received > baseline.received && (!receiver || sample.dropped == baseline.dropped)
         if (incoming) oneWaySince = null
         // Only advance the one-way window on regular samples, never on a burst
         // of callbacks. A long sleep cannot be counted as continuous traffic.
@@ -60,7 +65,7 @@ internal class QualityWatch(private val coded: Boolean = false) {
                 (!incoming && LogEvent.DATA_STALL in warnings)) add(LogEvent.DATA_STALL)
         }
         changes.addAll(next - warnings)
-        if (warnings.isNotEmpty() && next.isEmpty()) changes.add(LogEvent.FLOW_RESUMED)
+        if (warnings.isNotEmpty() && next.isEmpty() && (!localDrop || incoming)) changes.add(LogEvent.FLOW_RESUMED)
         warnings = next
         return changes
     }

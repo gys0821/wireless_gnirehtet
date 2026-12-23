@@ -3,11 +3,13 @@ package io.github.gys0821.wgni
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.FilterOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -34,7 +36,10 @@ class LiveHandoverTest {
 
     private inner class Link(
         method: Transport = Transport.AWARE, old: Link? = null, session: StandbySession = token,
-        provider: Transfer? = old?.host, commit: () -> Boolean = { true }
+        provider: Transfer? = old?.host,
+        beforeData: () -> Unit = {}, requested: () -> Unit = {},
+        clock: () -> Long = { System.nanoTime() / 1_000_000L },
+        post: ((Runnable) -> Boolean)? = null, commit: () -> Boolean = { true }
     ) : Closeable {
         val a = LinkedBlockingQueue<String>()
         val b = LinkedBlockingQueue<String>()
@@ -45,6 +50,7 @@ class LiveHandoverTest {
         val guest: Transfer = Transfer({ true }, { null }, { b.add("active") },
             { fault, _ -> b.add(fault.name) }, enhanced = true, window = 42,
             tunnel = vpn, standby = session, previous = old?.guest,
+            onMoveRequested = requested, postAttach = post, moveClock = clock,
             beforeAttach = if (old == null) null else ({
                 commit().also { if (it) old.guest.close() }
             }))
@@ -55,7 +61,15 @@ class LiveHandoverTest {
                     val socket = Socket(local, peer.localPort)
                     val code = "ABCDEFGHJKLMNPQR"
                     guest.bluetooth(PeerStream(socket), false, method, code)
-                    host.bluetooth(PeerStream(peer.accept()), true, method, code, server.localPort)
+                    val conn = peer.accept()
+                    val output = object : FilterOutputStream(conn.getOutputStream()) {
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            if (len > 100) beforeData()
+                            out.write(b, off, len)
+                        }
+                    }
+                    host.bluetooth(PeerStream(conn, conn.getInputStream(), output), true,
+                        method, code, server.localPort)
                 } else {
                     guest.connect(InetSocketAddress(local, peer.localPort)) {}
                     host.bridge(peer.accept(), server.localPort)
@@ -127,6 +141,64 @@ class LiveHandoverTest {
                     assertArrayEquals(down, tun.incoming.poll(4, TimeUnit.SECONDS))
                     assertEquals("PEER_READ", cancelled.a.poll(4, TimeUnit.SECONDS))
                     assertNull(cancelled.b.poll())
+                    relay.exchange()
+                    assertNull(original.a.poll())
+                    assertNull(original.b.poll())
+                }
+            }
+        }
+    }
+
+    @Test fun elapsedSleepCannotConsumeTheReadyMarginOrCloseTheOriginal() {
+        val claims = LinkedBlockingQueue<Runnable>()
+        val elapsed = java.util.concurrent.atomic.AtomicLong(100)
+        var committed = false
+        Link().use { original ->
+            original.relay().use { relay ->
+                Link(Transport.CLASSIC, original, clock = elapsed::get,
+                    post = { claims.offer(it) }, commit = { committed = true; true }).use { next ->
+                    val claim = checkNotNull(claims.poll(4, TimeUnit.SECONDS))
+                    // Simulate waking just before expiry, ahead of the watchdog.
+                    elapsed.addAndGet(7_100)
+                    claim.run()
+                    assertEquals("VPN_START", next.b.poll(3, TimeUnit.SECONDS))
+                    assertEquals("PEER_READ", next.a.poll(3, TimeUnit.SECONDS))
+                    assertFalse(committed)
+                    relay.exchange()
+                }
+            }
+        }
+    }
+
+    @Test fun queuedRouteClaimExpiresWithMoveAndCannotCloseTheOriginal() {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requested = CountDownLatch(1)
+        val claims = LinkedBlockingQueue<Runnable>()
+        var committed = false
+        Link(Transport.CODED, beforeData = {
+            blocked.countDown()
+            check(release.await(8, TimeUnit.SECONDS))
+        }).use { original ->
+            original.relay().use { relay ->
+                relay.getOutputStream().write(down)
+                assertTrue(blocked.await(3, TimeUnit.SECONDS))
+                Link(Transport.AWARE, original, requested = requested::countDown,
+                    post = { claims.offer(it) }, commit = { committed = true; true }).use { next ->
+                    assertTrue(requested.await(3, TimeUnit.SECONDS))
+                    // Leave less than six seconds for the posted claim. It
+                    // would still be pending if the route had a fresh 8 s.
+                    Thread.sleep(2_500)
+                    release.countDown()
+                    val claim = checkNotNull(claims.poll(3, TimeUnit.SECONDS))
+                    assertTrue(next.guest.sample().relayReused)
+                    assertArrayEquals(down, tun.incoming.poll(1, TimeUnit.SECONDS))
+                    assertTrue(next.b.poll(7, TimeUnit.SECONDS) in setOf("PEER_READ", "VPN_START"))
+                    assertEquals("PEER_READ", next.a.poll(2, TimeUnit.SECONDS))
+                    relay.exchange()
+                    claim.run()
+                    assertFalse(committed)
+                    assertNull(next.b.poll())
                     relay.exchange()
                     assertNull(original.a.poll())
                     assertNull(original.b.poll())

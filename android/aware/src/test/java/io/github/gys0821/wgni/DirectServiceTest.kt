@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.aware.DiscoverySessionCallback
+import android.net.wifi.aware.PeerHandle
 import android.net.wifi.aware.WifiAwareManager
 import org.robolectric.shadows.ShadowWifiAwareManager
 import android.os.Looper
@@ -30,6 +32,8 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.util.ReflectionHelpers.getField
+import org.robolectric.util.ReflectionHelpers.callConstructor
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import org.robolectric.util.ReflectionHelpers.setField
 
 // B uses the real WG03 handshake and packet pump. Only the Android radios,
@@ -271,6 +275,34 @@ class DirectServiceTest {
         val peer = connectCoded(currentCoded()) // WINDOW_ACK, no second MOVE
         assertFalse(getField<Transfer>(service, "transfer").sample().relayReused)
         deliverPacket(peer)
+    }
+
+    @Test fun moveWithoutTimeForReadyDoesNotCommitTheVpnRoute() {
+        session = StandbySession.movable()
+        val original = classic()
+        val originalTask = getField<Transfer>(service, "transfer")
+        val socket = codedSocket(selectCoded())
+        val move = getField<Any>(service, "receiverMove")
+        val candidate = getField<Transfer>(move, "task")
+        val provider = offerWindow(socket, Transport.CODED, session.secret(Transport.CODED))
+        assertEquals(10, provider.control())
+        assertEquals(42, provider.input.readInt())
+        assertEquals(0L, provider.input.readLong())
+        provider.output.writeByte(11)
+        provider.output.writeLong(0L)
+        provider.output.flush()
+        assertEquals(0L, provider.input.readLong())
+        assertEquals(13, provider.control())
+        // The candidate's ID arrives with less than a second left for READY.
+        setField(candidate, "moveDeadlineMs", System.nanoTime() / 1_000_000L + 900L)
+        provider.output.writeInt(42)
+        provider.output.flush()
+        await { getField<Any?>(service, "receiverMove") == null }
+        assertTrue(routes.isEmpty())
+        assertSame(originalTask, getField<Transfer>(service, "transfer"))
+        ping(original)
+        deliverPacket(original)
+        requireNotNull(Link.cancelSwitch)()
     }
 
     @Test fun liveReceiverKeepsClassicUntilCodedIsReadyWithoutOldPathAck() {
@@ -516,6 +548,58 @@ class DirectServiceTest {
         assertNull(Link.cancelSwitch)
         assertEquals(R.string.recovering, Link.message)
         assertFalse(tun.closed)
+    }
+
+    private fun lateAwareReply(reply: Boolean = true): DirectReceiver {
+        app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
+        enableAware()
+        offered = 7
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofMillis(38_900))
+        assertEquals(Transport.AWARE, Link.inspect?.invoke()?.switchTarget)
+        val move = getField<Any>(service, "receiverMove")
+        val radio = getField<DirectReceiver>(move, "radio")
+        val link = getField<AwareLink>(radio, "link")
+        val events = getField<DiscoverySessionCallback>(link, "events")
+        val peer = callConstructor(PeerHandle::class.java, from(Int::class.java, 7))
+        events.onServiceDiscovered(peer, PeerProtocol.capability, emptyList())
+        if (reply) events.onMessageReceived(peer, PeerProtocol.reply(true))
+        main.idle()
+        assertEquals(reply, getField<Boolean>(link, "requested"))
+        return radio
+    }
+
+    @Test fun lateAwareNetworkRequestBorrowsOnlyFromTheNextAutomaticSlot() {
+        val radio = lateAwareReply()
+        main.idleFor(Duration.ofMillis(4_999))
+        assertEquals(Transport.AWARE, Link.inspect?.invoke()?.switchTarget)
+        assertFalse(getField<Boolean>(radio, "closed"))
+        main.idleFor(Duration.ofMillis(1))
+        assertTrue(getField<Boolean>(radio, "closed"))
+        assertEquals(Transport.CLASSIC, Link.inspect?.invoke()?.switchTarget)
+        main.idleFor(Duration.ofMillis(26_100))
+        assertNull(Link.cancelSwitch)
+        currentCoded() // t=70. The late LE attempt still has twenty seconds.
+        main.idleFor(Duration.ofSeconds(20))
+        assertEquals(R.string.recovering, Link.message)
+    }
+
+    @Test fun unansweredAwareDiscoveryDoesNotBorrowTime() {
+        val radio = lateAwareReply(reply = false)
+        main.idleFor(Duration.ofMillis(100))
+        assertTrue(getField<Boolean>(radio, "closed"))
+        assertEquals(Transport.CLASSIC, Link.inspect?.invoke()?.switchTarget)
+    }
+
+    @Test fun cancellingDuringBorrowedAwareTimeKeepsTheOriginalRetry() {
+        val radio = lateAwareReply()
+        main.idleFor(Duration.ofMillis(200))
+        requireNotNull(Link.cancelSwitch)()
+        assertTrue(getField<Boolean>(radio, "closed"))
+        val previous = currentCoded()
+        main.idleFor(Duration.ofSeconds(6))
+        assertSame(previous, currentCoded())
+        assertEquals(1, history.count { it.event == LogEvent.AUTO_SWITCH })
     }
 
     @Test fun lateCodedRecoveryCanClaimTheOriginalVpnAfterBothAlternativesFail() {

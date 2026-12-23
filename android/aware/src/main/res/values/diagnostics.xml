@@ -89,6 +89,8 @@
     <string name="diag_relay_written">Sent to local relay · %1$d B</string>
     <string name="diag_relay_write">Current send to local relay · %1$d ms</string>
     <string name="diag_tun_age">Last packet delivered to VPN %1$d ms ago</string>
+    <string name="diag_tun_delivered">Network data delivered to VPN · %1$d B</string>
+    <string name="diag_dns_tun_drops">DNS responses dropped by VPN · %1$d</string>
     <string name="diag_tun_tcp_refused">TCP packets initially refused by VPN · %1$d</string>
     <string name="diag_tun_tcp_results">VPN queue · TCP recovered %1$d, dropped %2$d</string>
     <string name="diag_tun_tcp_drops">TCP packets dropped by VPN · SYN-ACK %1$d, ACK only %2$d, data %3$d, FIN/RST %4$d, other %5$d</string>

@@ -97,8 +97,25 @@ class TcpDropWatchTest {
         assertEquals(1, watch.stalled())
     }
 
-    @Test fun finResetAndTupleReuseClearEitherDirection() {
-        for (flag in listOf(0x11, 0x04, 0x02)) {
+    @Test fun aFinInEitherDirectionCannotProveThatAnEarlierGapWasFilled() {
+        drop(data())
+        send(ack())
+        now = 5_000
+        assertEquals(1, watch.stalled())
+        val fin = data(seq = 180, flags = 0x11, size = 40)
+        drop(fin)
+        send(ack())
+        now = 10_000
+        assertEquals(1, watch.stalled())
+        watch.downlink(fin, fin.size, dropped = false)
+        send(ack(flags = 0x11))
+        assertEquals(1, watch.stalled())
+        send(ack(181, flags = 0x11))
+        assertEquals(0, watch.stalled())
+    }
+
+    @Test fun resetAndTupleReuseClearEitherDirection() {
+        for (flag in listOf(0x04, 0x02)) {
             drop(data())
             drop(data(port = 444))
             send(ack())
@@ -108,6 +125,8 @@ class TcpDropWatchTest {
             send(ack(flags = flag))
             assertEquals(1, watch.stalled())
             val end = data(port = 444, flags = flag, size = 40)
+            drop(end)
+            assertEquals(1, watch.stalled())
             watch.downlink(end, end.size, dropped = false)
             assertEquals(0, watch.stalled())
         }

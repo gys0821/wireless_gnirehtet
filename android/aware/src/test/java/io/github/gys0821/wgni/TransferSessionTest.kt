@@ -513,6 +513,8 @@ class TransferSessionTest {
                             assertEquals(1L, cache.coalesced)
                             assertEquals(1L, cache.hits)
                             assertEquals(received.size.toLong(), guest.sample().sent)
+                            val fromNetwork = (downAck.size + r1.size).toLong()
+                            assertEquals(fromNetwork, guest.sample().tunDelivered)
 
                             // Only the ACK and UDP should reach the relay. Receiving the
                             // UDP also confirms the writer has finished counting the ACK.
@@ -541,6 +543,7 @@ class TransferSessionTest {
                             assertEquals(1L, guest.sample().dropped)
                             assertNull(guest.sample().tcpDrops)
                             assertEquals(3L, cache.hits)
+                            assertEquals(fromNetwork, guest.sample().tunDelivered)
                             assertEquals((received.size + forwarded.size).toLong(), guest.sample().sent)
                             assertNull(tun.incoming.poll())
                             host.requestStop()

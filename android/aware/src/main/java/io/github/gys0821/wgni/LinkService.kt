@@ -23,8 +23,6 @@ import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
 import java.security.SecureRandom
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LinkService : VpnService() {
@@ -80,6 +78,7 @@ class LinkService : VpnService() {
     private var link: Closeable? = null
     private val enhanced get() = if (auto) autoEnhanced else direct != null || bluetooth || (link as? AwareLink)?.enhanced == true
     private var transfer: Transfer? = null
+    private var activeNetwork: Network? = null
     private var controlLink: BluetoothCompanion? = null
     private var controlState = CompanionState.OFF
     private var retriedControl = false
@@ -990,13 +989,19 @@ class LinkService : VpnService() {
                 requested != null || alternates.isEmpty()) return
             if (alternateTimeLeft() == 0L) return stopAutoSwitch()
             val target = alternates.firstOrNull { it in receivedOffers && usable(it) }
-            // Allow a Coded peer found just before the cutoff to confirm its
-            // PHY and open CoC. A silent scan gets no extra time.
+            // A matched Aware reply and a Coded setup in progress may finish
+            // after the head start. A silent scan gets no extra time.
             val move = receiverMove
+            val awareGrace = move?.awareGraceMs ?: 0L
             val busy = move != null && (move.claiming || stage == Stage.TRANSFER ||
+                (awareGrace > 0 && usable(Transport.AWARE)) ||
                 (move.awaitingCodedPath && usable(Transport.CODED)))
             if (target == null || busy) {
-                main.postDelayed(this, if (target == null) 5_000L else 1_000L)
+                main.postDelayed(this, when {
+                    target == null -> 5_000L
+                    awareGrace > 0 -> minOf(awareGrace, 1_000L)
+                    else -> 1_000L
+                })
                 return
             }
             alternates.remove(target)
@@ -1034,6 +1039,7 @@ class LinkService : VpnService() {
             val others = alternates.count(::usable)
             minOf(if (others > 0) 35_000L else 45_000L, alternateTimeLeft() / (others + 1))
         } else 45_000L
+        allowAwareGrace = automatic && target == Transport.AWARE
         main.postDelayed(directRollback, budget)
         tryDirect()
     }
@@ -1041,7 +1047,25 @@ class LinkService : VpnService() {
     // One MOVE per manual selection. A worker from a cancelled selection
     // can only spend its own opportunity, never that of the next selection.
     private var tryLiveMove = AtomicBoolean()
-    private val directRollback = Runnable { rollbackDirect() }
+    private var allowAwareGrace = false
+    private val directRollback: Runnable = object : Runnable {
+        override fun run() {
+            val move = receiverMove
+            if (allowAwareGrace && move != null && move.awareGraceMs > 0 &&
+                usable(Transport.AWARE) && alternates.any(::usable)) {
+                // Borrow at most half of the next slot once. The original LE
+                // reserve and the absolute recovery deadline stay untouched.
+                val extra = minOf(move.awareGraceMs, alternateTimeLeft() / 2)
+                if (extra > 0) {
+                    allowAwareGrace = false
+                    move.extendAwarePath()
+                    main.postDelayed(this, extra)
+                    return
+                }
+            }
+            rollbackDirect()
+        }
+    }
 
     private fun rollbackDirect(cancelled: Boolean = false) {
         val target = requested ?: return
@@ -1131,6 +1155,16 @@ class LinkService : VpnService() {
             private set
         private var negotiationStarted: Long? = null
         val negotiating get() = negotiationStarted != null
+        val awareGraceMs get() = radio.awareGraceMs
+        private var borrowedTime = false
+
+        fun extendAwarePath() {
+            // The earlier 35 s discovery timer yields to directRollback.
+            // A transfer that already started retains its handshake timeout.
+            borrowedTime = true
+            if (task == null) main.removeCallbacks(deadline)
+        }
+
         // Give the first GATT attempt its full watchdog. Only real progress
         // into PHY readback or CoC can defer switching beyond this interval.
         val awaitingCodedPath get() = method == Transport.CODED && negotiationStarted?.let {
@@ -1207,6 +1241,10 @@ class LinkService : VpnService() {
                 }
                 discardMove()
                 record(LogEvent.METHOD_FAILED, reason, issue, method = method, snapshot = details)
+                if (borrowedTime && !claiming) {
+                    directRollback.run()
+                    return
+                }
                 if (claiming) {
                     runCatching { setUnderlyingNetworks(emptyArray()) }
                     if (requested != null) {
@@ -1223,34 +1261,39 @@ class LinkService : VpnService() {
             }
         }
 
-        // Called by the candidate's I/O worker only after window, token and
-        // relay ID verification. Closing a stale candidate cannot free a newer VPN.
+        // Transfer dispatches this on the main handler only after verifying
+        // the window, token and relay ID. Cancel and claim are serialized.
         private fun takeTunnel(network: Network?): Boolean {
-            val claim = FutureTask<Boolean> {
-                if (!pending()) return@FutureTask false
-                if (!setUnderlyingNetworks(network?.let { arrayOf(it) })) {
-                    fail(Fault.VPN_ROUTE.message, Fault.VPN_ROUTE, null)
-                    return@FutureTask false
-                }
-                // The route change is the commit point. Dispatching cancel and
-                // committing on the same handler prevents a stale click from
-                // tearing down a new link after READY reaches A.
-                Link.cancelSwitch = null
-                if (active) {
-                    closeAttempt(keepDirect = true, keepRoute = true)
-                    armRecoveryDeadline()
-                }
-                // No new selection may race VPN attachment or the READY frame.
-                Link.switchTransport = null
-                claiming = true
-                stopAssistance()
-                main.removeCallbacks(directRollback)
-                stage = Stage.TRANSFER
-                Link.listener?.invoke()
-                true
+            val candidate = task ?: return false
+            if (!pending() || direct !== session) return false
+            candidate.checkRouteOwner(transfer)
+            if (!setUnderlyingNetworks(network?.let { arrayOf(it) })) {
+                fail(Fault.VPN_ROUTE.message, Fault.VPN_ROUTE, null)
+                return false
             }
-            if (!main.post(claim)) return false
-            return try { claim.get(8, TimeUnit.SECONDS) } finally { claim.cancel(false) }
+            // An Android call can outlast the MOVE. Restore the old route
+            // before unwinding and leave its relay and VPN handle intact.
+            try {
+                candidate.checkRouteOwner(transfer)
+            } catch (e: IOException) {
+                runCatching {
+                    setUnderlyingNetworks(if (active) activeNetwork?.let { arrayOf(it) } else emptyArray())
+                }
+                throw e
+            }
+            Link.cancelSwitch = null
+            if (active) {
+                closeAttempt(keepDirect = true, keepRoute = true)
+                armRecoveryDeadline()
+            }
+            // No new selection may race VPN attachment or the READY frame.
+            Link.switchTransport = null
+            claiming = true
+            stopAssistance()
+            main.removeCallbacks(directRollback)
+            stage = Stage.TRANSFER
+            Link.listener?.invoke()
+            return true
         }
 
         private fun open(network: Network?): Transfer {
@@ -1264,6 +1307,7 @@ class LinkService : VpnService() {
                 protect = { protect(it) }, establish = { vpnBuilder(network, servers).establish() },
                 tunnel = requireNotNull(tunnel), enhanced = true, window = requireNotNull(window),
                 standby = session, beforeAttach = { takeTunnel(network) },
+                postAttach = { main.post(it) }, moveClock = SystemClock::elapsedRealtime,
                 previous = previous, onMoveRequested = { opportunity.set(false) },
                 allowCompanion = method.isBluetooth && companionAvailable(host = false),
                 onOffers = { offers = it }, dnsMonitor = monitor,
@@ -1564,6 +1608,7 @@ class LinkService : VpnService() {
             }
         }
         if (!host && directFrom != null && !bluetooth) receiverForeground(false)
+        if (!host) activeNetwork = network
         active = true
         stage = Stage.ACTIVE
         retriedControl = false
@@ -1851,6 +1896,7 @@ class LinkService : VpnService() {
             updateNotification(recovering = true)
         }
         active = false
+        activeNetwork = null
         if (keepDirect) Link.detachPath()
         link?.close()
         link = null

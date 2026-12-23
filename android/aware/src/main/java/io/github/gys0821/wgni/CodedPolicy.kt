@@ -42,7 +42,8 @@ internal class CodedPolicy {
         }
     }
 
-    private var retried = false
+    var retried = false
+        private set
     private var awaitingPreference = false
     private var preferenceFailureAt: Long? = null
     private var nextSignal = 0L

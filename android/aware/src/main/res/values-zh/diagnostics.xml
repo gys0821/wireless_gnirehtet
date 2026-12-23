@@ -89,6 +89,8 @@
     <string name="diag_relay_written">已向本机中继发送 %1$d 字节</string>
     <string name="diag_relay_write">本次向本机中继发送已耗时 %1$d 毫秒</string>
     <string name="diag_tun_age">上次向 VPN 成功写入数据包距今 %1$d 毫秒</string>
+    <string name="diag_tun_delivered">已交付 VPN 的网络数据 · %1$d B</string>
+    <string name="diag_dns_tun_drops">VPN 丢弃的 DNS 响应 · %1$d 个</string>
     <string name="diag_tun_tcp_refused">VPN 首次写入受阻的 TCP 包 · %1$d 个</string>
     <string name="diag_tun_tcp_results">VPN 队列 · TCP 已恢复 %1$d 个，已丢弃 %2$d 个</string>
     <string name="diag_tun_tcp_drops">VPN 丢弃的 TCP 包 · SYN-ACK %1$d 个，纯 ACK %2$d 个，数据 %3$d 个，FIN/RST %4$d 个，其他 %5$d 个</string>

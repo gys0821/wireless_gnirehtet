@@ -93,6 +93,22 @@ class DnsMonitorTest {
         assertEquals(0, dns.sample().pending)
     }
 
+    @Test fun earlyLocalRefusalsDoNotTurnIntoDnsTimeoutsOnAnyTransport() {
+        val receivers = listOf(monitor, coded())
+        for (dns in receivers) dns.observe(packet(false), 40, false)
+        main.idleFor(Duration.ofMillis(500))
+        for (dns in receivers) {
+            dns.deliveryFailed(packet(true, servers.last()), 40)
+            assertEquals(1, dns.sample().pending)
+            dns.deliveryFailed(packet(true), 40)
+        }
+        main.idleFor(Duration.ofSeconds(8))
+        for (dns in receivers) assertEquals(DnsSample(tunDrops = 1), dns.sample())
+        receivers.last().deliveryFailed(packet(true, id = 123), 40, synthetic = true)
+        assertEquals(DnsSample(tunDrops = 2), receivers.last().sample())
+        assertTrue(changes.isEmpty())
+    }
+
     @Test fun tunFailuresRetireRequestsAndOnlyRealAnswersCanClearWarnings() {
         val dns = coded()
         dns.observe(packet(false), 40, false)

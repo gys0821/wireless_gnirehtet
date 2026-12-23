@@ -29,6 +29,18 @@ class QualityWatchTest {
         }
     }
 
+    @Test fun onlySuccessfulNetworkDeliveryEndsAReceiverDataStall() {
+        fun sample(n: Long) = TrafficSample(sent = n * 100, tunDelivered = 0)
+        for (n in 0L..2L) watch.update(n * 5_000, true, sample(n), null)
+        assertEquals(listOf(LogEvent.DATA_STALL), watch.update(15_000, true, sample(3), null))
+        val refused = sample(4).copy(received = 120, dropped = 1, tunTcpDropped = 1)
+        assertEquals(listOf(LogEvent.VPN_DROP), watch.update(20_000, true, refused, null))
+        // A local DNS cache hit resets the age of the last TUN write only.
+        assertTrue(watch.update(25_000, true, refused.copy(tunAgeMs = 0), null).isEmpty())
+        val delivered = refused.copy(received = 240, tunDelivered = 120)
+        assertEquals(listOf(LogEvent.FLOW_RESUMED), watch.update(30_000, true, delivered, null))
+    }
+
     @Test fun aLongPauseOrIsolatedUploadDoesNotCountAsSustainedActivity() {
         for ((time, bytes) in listOf(0L to 0L, 5000L to 10L, 10000L to 10L, 15000L to 20L, 35000L to 30L)) {
             assertTrue(watch.update(time, true, TrafficSample(sent = bytes), null).isEmpty())

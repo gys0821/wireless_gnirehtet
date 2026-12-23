@@ -13,7 +13,9 @@ internal class TcpDropWatch(
         const val MAX_GAPS = 4
         const val STALL_MS = 5_000L
         const val EXPIRE_MS = 30_000L
-        const val RESET_FLOW = 0x07 // FIN, SYN (including tuple reuse), RST
+        // FIN only closes one direction. Its ACK can still prove a gap
+        // or advance through one. SYN starts a new tuple lifetime.
+        const val RESET_FLOW = 0x06 // SYN or RST
         const val ACK = 0x10
     }
 
@@ -33,7 +35,7 @@ internal class TcpDropWatch(
         if (!reset && (!dropped || size == 20 + header)) return
         val key = Flow(packet.int(12), packet.int(16), packet.word(20), packet.word(22))
         if (reset) {
-            flows.remove(key)
+            if (!dropped) flows.remove(key)
             return
         }
         val now = clock()

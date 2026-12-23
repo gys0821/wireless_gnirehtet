@@ -197,6 +197,7 @@ internal class AutoProvider(
                 onCompanion = { onWinner(companionRequested) },
                 offers = methods, admit = ::admit, standby = issued,
                 previous = if (direct) previous() else null,
+                moveClock = android.os.SystemClock::elapsedRealtime,
                 active = { onWinner {
                     main.removeCallbacks(timeout)
                     connected()

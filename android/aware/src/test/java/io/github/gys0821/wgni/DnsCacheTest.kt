@@ -187,6 +187,68 @@ class DnsCacheTest {
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q2, q2.size))
     }
 
+    private fun pendingQueries(written: Boolean = true, edns: Boolean = false): DnsCache {
+        val cache = newCache()
+        val first = query("late.test", edns = edns)
+        val second = query("late.test", clientPort = 51001, txId = 2, edns = edns)
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(first, first.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(second, second.size))
+        if (written) cache.sent(first, first.size)
+        return cache
+    }
+
+    @Test fun movesOnlyWrittenGroupsForTheSameResolverAndKeepsTheOriginalExpiry() {
+        val cache = pendingQueries()
+        fun copy(source: DnsCache, server: InetAddress = primary) =
+            DnsCache.PendingReplies.snapshot(source, null, listOf(server))
+        assertNull(copy(pendingQueries(written = false)))
+        assertNull(copy(cache, secondary))
+        now += 20_000
+        val pending = requireNotNull(copy(cache))
+        cache.close()
+        now += 9_999
+        val next = requireNotNull(DnsCache.PendingReplies.snapshot(null, pending, listOf(primary)))
+        pending.close()
+        val r = reply("late.test")
+        now++
+        assertTrue(next.onReply(r, r.size).isEmpty())
+        next.prune()
+        assertNull(DnsCache.PendingReplies.snapshot(null, next, listOf(primary)))
+    }
+
+    @Test fun movedWaitersRequireTheExactSentReplyAndNeverConsumeUnrelatedAnswers() {
+        val pending = requireNotNull(DnsCache.PendingReplies.snapshot(pendingQueries(), null, listOf(primary)))
+        for (bad in listOf(reply("Late.test"), reply("late.test", qtype = 28), reply("late.test", cd = true),
+            reply("late.test", txId = 1), reply("late.test", clientPort = 51001),
+            reply("late.test", clientPort = 51001, txId = 2), reply("late.test", server = secondary),
+            reply("late.test", edns = true), reply("late.test", extraPad = 512))) {
+            assertTrue(pending.onReply(bad, bad.size).isEmpty())
+        }
+        val r = reply("late.test")
+        val copy = pending.onReply(r, r.size).single()
+        assertEquals(51001, word(copy, 22))
+        assertEquals(2, word(copy, 28))
+        assertEquals(0, ipChecksum(copy, 0, 20))
+        assertEquals(0, udpChecksum(copy))
+        assertTrue(pending.onReply(r, r.size).isEmpty())
+    }
+
+    @Test fun newQueriesOwnReusedIdsAndPortsEvenWithDifferentEdnsSettings() {
+        val cache = pendingQueries(edns = true)
+        val r = reply("late.test", edns = true)
+        val moved = requireNotNull(DnsCache.PendingReplies.snapshot(cache, null, listOf(primary)))
+        val unknown = r.clone().apply { this[size - 3] = 1 }
+        assertTrue(moved.onReply(unknown, unknown.size).isEmpty())
+        assertEquals(1, moved.onReply(r, r.size).size)
+        val pending = requireNotNull(DnsCache.PendingReplies.snapshot(cache, null, listOf(primary)))
+        val reuse = query("different.test", clientPort = 51001, txId = 2)
+        pending.onQuery(reuse, reuse.size)
+        assertTrue(pending.onReply(r, r.size).isEmpty())
+        // Snapshotting did not steal ownership from a cancelled candidate.
+        assertEquals(1, cache.onReply(r, r.size).size)
+        assertNull(DnsCache.PendingReplies.snapshot(cache, null, listOf(primary)))
+    }
+
     @Test fun allowsReforwardAfterSilenceAndNotifiesOriginalLeaderWhenRetryAnswers() {
         val cache = newCache()
         val q1 = query("slow.example.net", txId = 0x0010, clientPort = 53001, server = primary)

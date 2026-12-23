@@ -496,13 +496,16 @@ class CodedLinkTest {
     @Test fun silentGattGetsOneFreshHandleAndTheSecondTimeoutAllowsDiscovery() {
         withGatt(connected = false) { first, radio ->
             loop.idleFor(Duration.ofMillis(CodedPolicy.GATT_TIMEOUT_MS - 1))
+            assertTrue(current.confirmingPath)
             assertFalse(radio.isClosed)
             loop.idleFor(Duration.ofMillis(1))
             assertTrue(radio.isClosed)
+            assertFalse(current.confirmingPath)
             assertFalse(current.canRediscover)
             loop.idleFor(Duration.ofMillis(800))
             val second = shadowOf(device).bluetoothGatts.last()
             assertNotSame(first, second)
+            assertFalse(current.confirmingPath)
             radio.gattCallback.onConnectionStateChange(first, 0, BluetoothProfile.STATE_CONNECTED)
             loop.idleFor(Duration.ofMillis(CodedPolicy.GATT_TIMEOUT_MS))
             assertTrue(shadowOf(second).isClosed)

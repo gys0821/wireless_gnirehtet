@@ -393,6 +393,7 @@ internal class LogText(private val context: Context) {
                 add(text(R.string.diag_filtered, it.filtered))
             } else {
                 it.tunAgeMs?.let { ms -> add(text(R.string.diag_tun_age, ms)) }
+                it.tunDelivered?.let { bytes -> add(text(R.string.diag_tun_delivered, bytes)) }
                 if (it.tunTcpRefused > 0) add(text(R.string.diag_tun_tcp_refused, it.tunTcpRefused))
                 if (it.tcpAckStalls > 0) add(text(R.string.diag_tcp_ack_stalls, it.tcpAckStalls))
                 // Long Range already reports the outcomes alongside UDP drops.
@@ -426,6 +427,8 @@ internal class LogText(private val context: Context) {
                 if (recovered > 0 || it.tunDrops > 0) {
                     add(text(R.string.diag_coded_dns_tun, recovered, it.tunDrops))
                 }
+            } else if (!host && it.tunDrops > 0) {
+                add(text(R.string.diag_dns_tun_drops, it.tunDrops))
             }
             it.lastError?.let { code -> add(text(R.string.diag_dns_error, code)) }
         }

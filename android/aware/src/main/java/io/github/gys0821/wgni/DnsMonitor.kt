@@ -31,7 +31,8 @@ internal class DnsMonitor(
     }
 
     private class Request(val start: Long, var warned: Boolean = false, var sentAt: Long? = null)
-    private val addresses = servers.map { it.address }
+    val resolvers = servers.toList()
+    private val addresses = resolvers.map { it.address }
     private val requests = mutableMapOf<Long, Request>()
     private var slow = 0
     private var errors = 0
@@ -95,15 +96,18 @@ internal class DnsMonitor(
     // not another network latency sample or evidence of link recovery.
     fun satisfied(packet: ByteArray, size: Int) = retire(packet, size, dropped = false)
 
-    fun deliveryFailed(packet: ByteArray, size: Int) = retire(packet, size, dropped = true)
+    fun deliveryFailed(packet: ByteArray, size: Int, synthetic: Boolean = false) =
+        retire(packet, size, dropped = true, synthetic = synthetic)
 
-    private fun retire(packet: ByteArray, size: Int, dropped: Boolean) {
-        if (!coded) return
+    private fun retire(packet: ByteArray, size: Int, dropped: Boolean, synthetic: Boolean = false) {
         val key = key(packet, size, true) ?: return
         synchronized(this) {
             if (closed) return
-            if (dropped) tunDrops++
-            val request = requests.remove(key) ?: return
+            val request = requests.remove(key)
+            // Cached answers and copies for coalesced callers need no separate
+            // upstream request. Ignore unrelated network replies on all links.
+            if (dropped && (request != null || synthetic)) tunDrops++
+            if (request == null) return
             val now = SystemClock.elapsedRealtime()
             if (!request.warned && now - request.start >= SLOW_MS) slow++
             if (delayed && request.warned) {

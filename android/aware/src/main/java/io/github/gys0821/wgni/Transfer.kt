@@ -10,10 +10,14 @@ import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 // The upstream protocol starts with a 4-byte relay ID, then bare IPv4 packets.
 // Validate lengths before forwarding a peer's stream to the local relay.
@@ -81,6 +85,7 @@ private const val MOVE_ACCEPTED = 11
 private const val MOVE_FRESH = 12
 private const val MOVE_DRAINED = 13
 private const val MOVE_TIMEOUT_MS = 8_000L
+private const val MOVE_READY_MARGIN_MS = 1_000L
 private const val RELAY_PORT = 31416
 
 // One transfer attempt. Byte counts include only complete IPv4 frames on the
@@ -109,7 +114,8 @@ internal data class TrafficSample(
     val relayReused: Boolean = false,
     val classicSplits: Long = 0,
     val tcpAckStalls: Long = 0,
-    val tcpDrops: TcpDropStats? = null
+    val tcpDrops: TcpDropStats? = null,
+    val tunDelivered: Long? = null
 )
 
 internal class Transfer(
@@ -132,6 +138,10 @@ internal class Transfer(
     private val standby: StandbySession? = null,
     private val onStandby: (StandbySession) -> Unit = {},
     private val beforeAttach: (() -> Boolean)? = null,
+    private val postAttach: ((Runnable) -> Boolean)? = null,
+    // Android MOVE endpoints include time asleep even if scheduled tasks
+    // were suspended. Plain JVM harnesses use a local monotonic clock.
+    private val moveClock: () -> Long = { System.nanoTime() / 1_000_000L },
     private val onBoost: () -> Unit = {},
     private val allowCompanion: Boolean = false,
     private val onCompanion: () -> Unit = {},
@@ -162,6 +172,8 @@ internal class Transfer(
     @Volatile private var codedSender: CodedSender? = null
     private var codedTx: Int? = null
     @Volatile private var tunRetry: CodedTunRetry? = null
+    @Volatile private var pendingDns: DnsCache.PendingReplies? = null
+    @Volatile private var tunDelivered = 0L
     @Volatile private var dropTracker: TcpDropTracker? = null
     @Volatile private var dropWatch: TcpDropWatch? = null
     @Volatile private var udpDropped = 0L
@@ -197,6 +209,8 @@ internal class Transfer(
     @Volatile private var hop = 0L
     @Volatile private var processed = 0L
     private var moveTimeout: java.util.concurrent.ScheduledExecutorService? = null
+    private class Move(val socket: Closeable, val deadlineMs: Long)
+    @Volatile private var move: Move? = null
     @Volatile private var ackSavedBytes = -1L
     private var nextDropNotice = Long.MIN_VALUE
     private fun nowMs() = System.nanoTime() / 1_000_000L
@@ -215,6 +229,7 @@ internal class Transfer(
 
     fun sample(): TrafficSample {
         val peer = wire
+        pendingDns?.prune()
         val tcpDrops = dropTracker?.sample()
         val now = nowMs()
         fun age(start: Long) = if (start == Long.MIN_VALUE) null else (now - start).coerceAtLeast(0)
@@ -228,6 +243,7 @@ internal class Transfer(
             tunAgeMs = age(lastTunWrite), tunTcpRefused = tunRetry?.refused ?: 0L,
             tunTcpRecovered = tunRetry?.recovered ?: 0L, tunTcpDropped = tcpDrops?.total ?: 0L,
             tcpDrops = tcpDrops,
+            tunDelivered = if (tunRetry != null) tunDelivered else null,
             relayReused = relayReused,
             classicSplits = batcher?.splitPackets ?: 0L,
             tcpAckStalls = dropWatch?.stalled()?.toLong() ?: 0L
@@ -413,7 +429,12 @@ internal class Transfer(
             try {
                 io.block()
             } catch (e: Exception) {
+                // A late route callback can fail before the timer fires.
+                // Release the remote reservation now, even if the service
+                // handler is asleep or busy. Close outside the transfer lock.
+                val candidate = move
                 fail(io.step, e)
+                if (candidate != null) runCatching { candidate.socket.close() }
             }
         }
     }
@@ -496,6 +517,8 @@ internal class Transfer(
     // A blocked Bluetooth read has no SO_TIMEOUT, so close just the candidate.
     @Synchronized private fun armMoveTimeout(peer: PeerStream) {
         if (ended) throw IOException("Closed")
+        val deadline = moveClock() + MOVE_TIMEOUT_MS
+        move = Move(peer.socket, deadline)
         val timer = Executors.newSingleThreadScheduledExecutor()
         moveTimeout = timer
         timer.schedule({
@@ -503,15 +526,40 @@ internal class Transfer(
                 if (moveTimeout !== timer) return@schedule
                 // Expiry and disarm are mutually exclusive. A late timer
                 // must never close the newly promoted path.
-                fail(Fault.PEER_READ, java.net.SocketTimeoutException("Handover"))
+                fail(Fault.PEER_READ, SocketTimeoutException("Handover"))
             }
             runCatching { peer.socket.close() }
-        }, MOVE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }, deadline - moveClock(), TimeUnit.MILLISECONDS)
     }
 
     @Synchronized private fun cancelMoveTimeout() {
         moveTimeout?.shutdownNow()
         moveTimeout = null
+        move = null
+    }
+
+    // The timer may be late under load. Check the same monotonic deadline on
+    // the worker and the route handler, including when a blocked call returns.
+    private fun moveTimeLeft(reserve: Long = 0L): Long {
+        val deadline = move?.deadlineMs
+        if (ended) throw IOException("Closed")
+        if (deadline == null) return MOVE_TIMEOUT_MS
+        val left = deadline - moveClock()
+        if (left <= reserve) throw SocketTimeoutException("Handover")
+        return left
+    }
+
+    @Synchronized private fun finishMove() {
+        moveTimeLeft()
+        cancelMoveTimeout()
+    }
+
+    // Main handler only. Never hold the transfer lock across Android's
+    // setUnderlyingNetworks call or the teardown of another transfer.
+    fun checkRouteOwner(original: Transfer?) {
+        if (relayReused && (original == null || original !== previous?.get() ||
+                original.ended || !vpn.paused(this))) throw IOException("VPN changed")
+        moveTimeLeft(MOVE_READY_MARGIN_MS)
     }
 
     private fun drain(old: Transfer, peer: PeerStream, paused: () -> Boolean) {
@@ -519,6 +567,7 @@ internal class Transfer(
         val drops = old.dropped
         fun await(condition: () -> Boolean) {
             while (true) {
+                moveTimeLeft(MOVE_READY_MARGIN_MS)
                 if (ended || old.ended || old.dropped != drops ||
                     !budget.canWait(nowMs(), old.sent, old.processed, old.outstandingBytes())) {
                     throw IOException("Cannot drain active transfer")
@@ -576,6 +625,7 @@ internal class Transfer(
                 WINDOW_ACK -> Unit
                 MOVE -> {
                     if (onProbe == null || standby?.supportsMove != true) throw IOException("Unexpected move")
+                    armMoveTimeout(peer)
                     requestedId = peer.input.readInt()
                     requestedHop = peer.input.readLong()
                 }
@@ -617,11 +667,11 @@ internal class Transfer(
             track(route)
             path = route
             relayReused = true
-            armMoveTimeout(peer)
-            peer.readTimeout(8000)
+            peer.readTimeout(moveTimeLeft().toInt())
             peer.output.writeByte(MOVE_ACCEPTED)
             drain(old, peer, route::paused)
             if (peer.input.readUnsignedByte() != MOVE_DRAINED) throw IOException("Unconfirmed handover")
+            moveTimeLeft()
             route.seal()
         } else {
             if (requestedId != null) peer.output.writeByte(MOVE_FRESH)
@@ -647,9 +697,9 @@ internal class Transfer(
         if (standby != null) {
             // Keep the old transfer alive until B has actually attached its VPN.
             step = Fault.PEER_READ
-            peer.readTimeout(8000)
+            peer.readTimeout(moveTimeLeft().toInt())
             if (peer.input.readUnsignedByte() != WINDOW_READY) throw IOException("Receiver not ready")
-            cancelMoveTimeout()
+            finishMove()
             peer.readTimeout(0)
         }
         startWire(peer, true, offers, standby != null)
@@ -678,16 +728,39 @@ internal class Transfer(
         }
     }
 
-    // The service may need its main thread to release the old attempt. Never
-    // call it under a lock. Publish the new handle atomically with respect to close().
+    // A delayed handler must not gain a fresh eight seconds after reading the
+    // relay ID. Keep the absolute watchdog armed through the READY write.
+    private fun applyRoute(change: () -> Boolean): Boolean {
+        moveTimeLeft(MOVE_READY_MARGIN_MS)
+        val post = postAttach ?: return change()
+        val claim = FutureTask<Boolean> {
+            moveTimeLeft(MOVE_READY_MARGIN_MS)
+            change()
+        }
+        if (!post(claim)) return false
+        return try {
+            claim.get(moveTimeLeft(), TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            throw SocketTimeoutException("VPN route")
+        } catch (e: ExecutionException) {
+            throw (e.cause as? Exception ?: e)
+        } finally {
+            claim.cancel(false)
+        }
+    }
+
+    // Do not wait for the service under a lock. Publish the new handle
+    // atomically with respect to close().
     private fun claimTunnel(): TunnelSession.Attempt? {
         if (ended) return null
-        if (beforeAttach?.invoke() == false) {
+        if (beforeAttach != null && !applyRoute(beforeAttach)) {
             close()
             return null
         }
         return synchronized(this) {
-            if (ended) null else attempt ?: vpn.attempt(if (relayReused) this else null).also { attempt = it }
+            if (ended) return null
+            moveTimeLeft()
+            attempt ?: vpn.attempt(if (relayReused) this else null).also { attempt = it }
         }
     }
 
@@ -741,7 +814,7 @@ internal class Transfer(
                         drain(old, peer) { vpn.paused(this@Transfer) }
                         peer.output.writeByte(MOVE_DRAINED)
                     }
-                    MOVE_FRESH -> cancelMoveTimeout()
+                    MOVE_FRESH -> Unit
                     else -> throw IOException("Invalid handover response")
                 }
             }
@@ -750,10 +823,16 @@ internal class Transfer(
         // Unmodified gnirehtet client ID.
         clientId = peer.input.readInt()
         if (relayReused && clientId != previous?.get()?.clientId) throw IOException("Relay ID changed")
-        cancelMoveTimeout()
+        moveTimeLeft(MOVE_READY_MARGIN_MS)
         peer.readTimeout(0)
         step = Fault.VPN_START
+        // The old link is drained and frozen. Taking the TUN closes that
+        // link's cache, so copy only its still-live reply matches first.
+        val inherited = if (relayReused) previous?.get()?.takeIf { it.vpn === vpn }?.let {
+            DnsCache.PendingReplies.snapshot(it.dnsCache, it.pendingDns, dnsMonitor?.resolvers)
+        } else null
         val attempt = claimTunnel() ?: return
+        pendingDns = inherited?.let { track(it) }
         // All transports deliver the relay's TCP stream through the same
         // nonblocking TUN. Keep the retry budget local to this attempt.
         val retry = CodedTunRetry({ ended })
@@ -771,7 +850,7 @@ internal class Transfer(
                 val dns = dnsCache?.isReply(packet, size) == true
                 if (!retry.retry(attempt, packet, size, dns = dns)) {
                     if (!ended) {
-                        if (dns) dnsMonitor?.deliveryFailed(packet, size)
+                        if (packet[9].toInt() == 17) dnsMonitor?.deliveryFailed(packet, size, synthetic)
                         watch?.downlink(packet, size, dropped = true)
                         recordDrop(packet, size)
                     }
@@ -779,6 +858,7 @@ internal class Transfer(
                 }
             }
             lastTunWrite = nowMs()
+            if (!synthetic) tunDelivered += size
             watch?.downlink(packet, size, dropped = false)
             if (synthetic) dnsMonitor?.satisfied(packet, size)
             else dnsMonitor?.observe(packet, size, reply = true)
@@ -796,6 +876,7 @@ internal class Transfer(
                     watch?.uplink(packet, size)
                     var fault = Fault.PEER_WRITE
                     try {
+                        if (packet[9].toInt() == 17) inherited?.onQuery(packet, size)
                         when (val action = dnsCache?.onQuery(packet, size)) {
                             is DnsCache.QueryAction.Cached -> {
                                 fault = Fault.VPN_WRITE
@@ -815,7 +896,9 @@ internal class Transfer(
             if (ready != null) {
                 if (ended) return
                 step = Fault.PEER_WRITE
+                moveTimeLeft()
                 peer.output.writeByte(WINDOW_READY)
+                finishMove()
                 startWire(peer, false, methods, true)
             }
         } finally {
@@ -827,7 +910,8 @@ internal class Transfer(
             step = Fault.PEER_READ
             val n = peer.read(buf)
             if (ended) return
-            val extras = dnsCache?.onReply(buf, n).orEmpty()
+            val late = if (buf[9].toInt() == 17) inherited?.onReply(buf, n).orEmpty() else emptyList()
+            val extras = if (late.isEmpty()) dnsCache?.onReply(buf, n).orEmpty() else late
             step = Fault.VPN_WRITE
             deliver(buf, n)
             for (extra in extras) {

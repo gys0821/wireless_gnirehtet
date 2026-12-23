@@ -86,7 +86,7 @@ class DiagnosticsTest {
         val data = previous.json()
         val traffic = data.getJSONObject("traffic")
         assertFalse(traffic.has("queue") || traffic.has("tunAgeMs") || traffic.has("relayReused"))
-        assertFalse(traffic.has("tcpAckStalls") || traffic.has("classicSplits"))
+        assertFalse(traffic.has("tcpAckStalls") || traffic.has("classicSplits") || traffic.has("tunDelivered"))
         val sample = previous.copy(traffic = previous.traffic!!.copy(
             queue = QueueStats(4096, 16384, 16384, 200, 4, 3, 5, 9)))
         val queue = sample.json().getJSONObject("traffic").getJSONObject("queue")
@@ -95,7 +95,7 @@ class DiagnosticsTest {
         traffic.put("relayReused", "true").put("relayWritten", -1).put("relayWriteMs", "6000")
             .put("queueWaitMs", -1).put("tunAgeMs", "private.example").put("tunTcpRefused", 1.5)
             .put("tunTcpRecovered", "3").put("tunTcpDropped", -1)
-            .put("tcpAckStalls", "private.example").put("classicSplits", -3)
+            .put("tcpAckStalls", "private.example").put("classicSplits", -3).put("tunDelivered", -2)
         for ((key, bad) in listOf("queuedBytes" to -1, "inFlightBytes" to 4_294_967_297L,
             "limit" to "private.example", "maxQueuedBytes" to 0, "waits" to -2,
             "p95Ms" to 6, "p99Ms" to 10, "maxMs" to 1.5)) {
@@ -164,7 +164,8 @@ class DiagnosticsTest {
         val sample = TrafficSample(queue = queue, queueWaitMs = 5100, ackDelay = AckDelay(10, 0, 25, 30, 50),
             relayWritten = 6_000_000_000, relayWriteMs = 5600, relayReused = true, tunAgeMs = 0,
             tunTcpRefused = 7, tunTcpRecovered = 4, tunTcpDropped = 3, tcpAckStalls = 2,
-            classicSplits = 6_000_000_001, dropped = 3, tcpDrops = TcpDropStats(ack = 1, data = 2))
+            classicSplits = 6_000_000_001, dropped = 3, tcpDrops = TcpDropStats(ack = 1, data = 2),
+            tunDelivered = 5_000_000_001)
         val row = Snapshot(stage = Stage.ACTIVE, transport = Transport.CLASSIC, traffic = sample)
         log.record(false, LogEvent.QUEUE_STALL, snapshot = row)
         log.record(true, LogEvent.RELAY_WRITE_STALL, snapshot = row)
@@ -187,6 +188,7 @@ class DiagnosticsTest {
                     getString(R.string.diag_relay_write, 5600), splits)
                 val types = getString(R.string.diag_tun_tcp_drops, 0, 1, 2, 0, 0)
                 val receiver = listOf(getString(R.string.diag_tun_age, 0), types,
+                    getString(R.string.diag_tun_delivered, 5_000_000_001),
                     getString(R.string.diag_tun_tcp_refused, 7), getString(R.string.diag_tun_tcp_results, 4, 3),
                     getString(R.string.diag_tcp_ack_stalls, 2))
                 for (entry in entries) {
@@ -203,6 +205,12 @@ class DiagnosticsTest {
                     for (label in if (entry.host) receiver else provider) assertFalse(live.contains(label))
                 }
                 val aware = format.readings(row.copy(transport = Transport.AWARE), false)
+                val dnsDrops = getString(R.string.diag_dns_tun_drops, 2)
+                for (method in listOf(Transport.AWARE, Transport.CLASSIC)) {
+                    val dns = row.copy(transport = method, dns = DnsSample(tunDrops = 2))
+                    assertTrue(format.readings(dns, false).contains(dnsDrops))
+                    assertFalse(format.readings(dns, true).contains(dnsDrops))
+                }
                 val legacy = row.copy(traffic = TrafficSample())
                 assertFalse(format.readings(row.copy(traffic = sample.copy(tcpDrops = null)), false).contains(types))
                 assertFalse(format.readings(legacy, false).contains(getString(R.string.diag_tcp_ack_stalls, 0)))

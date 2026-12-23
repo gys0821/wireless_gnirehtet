@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.net.Network
 import android.os.Handler
+import android.os.SystemClock
 import java.io.Closeable
 
 // One receiver-side radio attempt, serialized on the main handler. LinkService
@@ -29,6 +30,10 @@ internal class DirectReceiver(
     val classicStats: ClassicStats? get() = (link as? ClassicLink)?.stats
     val codedStats: CodedStats? get() = (link as? CodedLink)?.stats
     val confirmingCodedPath get() = (link as? CodedLink)?.confirmingPath == true
+    private var awareReplyAt: Long? = null
+    val awareGraceMs get() = awareReplyAt?.let {
+        (it + 5_000L - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+    } ?: 0L
     val provider: BluetoothDevice? get() = (link as? ClassicLink)?.provider
 
     fun start() {
@@ -80,7 +85,13 @@ internal class DirectReceiver(
     }
 
     private fun progress() {
-        if (!closed) stage(Stage.PATH)
+        if (closed) return
+        // Aware reports progress only after a matching reply and a successful
+        // network request. A legacy reply cannot establish a WG03 candidate.
+        if (awareReplyAt == null && (link as? AwareLink)?.enhanced == true) {
+            awareReplyAt = SystemClock.uptimeMillis()
+        }
+        stage(Stage.PATH)
     }
 
     private fun ready(socket: BluetoothSocket) {
