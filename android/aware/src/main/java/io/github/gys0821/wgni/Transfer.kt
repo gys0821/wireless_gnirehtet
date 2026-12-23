@@ -137,7 +137,7 @@ internal class Transfer(
         private set
     @Volatile private var codedSender: CodedSender? = null
     private var codedTx: Int? = null
-    private var tunRetry: CodedTunRetry? = null
+    @Volatile private var tunRetry: CodedTunRetry? = null
     @Volatile private var udpDropped = 0L
     val codedStats get() = coded?.stats?.copy(
         split = codedSender?.splitPackets ?: 0L, tcpLimit = codedSender?.tcpLimit,
@@ -431,7 +431,6 @@ internal class Transfer(
         coded = radio
         // Snapshot the socket size on the radio owner's thread.
         if (host) codedTx = radio?.stats?.tx
-        else if (transport == Transport.CODED) tunRetry = CodedTunRetry({ ended })
         track(peer.socket)
         runIo(Fault.BT_AUTH) {
             val encrypted = BluetoothProtocol.authenticate(peer, host, transport, code,
@@ -594,6 +593,10 @@ internal class Transfer(
         peer.readTimeout(0)
         step = Fault.VPN_START
         val attempt = claimTunnel() ?: return
+        // All transports deliver the relay's TCP stream through the same
+        // nonblocking TUN. Keep the retry budget local to this attempt.
+        val retry = CodedTunRetry({ ended })
+        if (bluetoothTransport == Transport.CODED) tunRetry = retry // LE diagnostics
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, false)
@@ -602,7 +605,7 @@ internal class Transfer(
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
             if (!attempt.write(packet, size)) {
                 val dns = dnsCache?.isReply(packet, size) == true
-                if (tunRetry?.retry(attempt, packet, size, dns = dns) != true) {
+                if (!retry.retry(attempt, packet, size, dns = dns)) {
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)
                         recordDrop(packet)

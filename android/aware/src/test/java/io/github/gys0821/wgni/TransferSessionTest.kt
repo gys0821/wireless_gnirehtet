@@ -199,17 +199,15 @@ class TransferSessionTest {
                                     } else assertNull(delay)
                                 } else assertNull(host.sample().ackDelay)
                                 assertNull(guest.sample().ackDelay)
-                                if (transport == Transport.CODED) {
-                                    // A transient TUN refusal must not lose or duplicate
-                                    // a TCP packet or count the successful retry as a drop.
-                                    val data = relayTcpPacket(400)
-                                    tun.dropNext = 1
-                                    relay.getOutputStream().write(data + udp)
-                                    assertArrayEquals(data, tun.incoming.next())
-                                    assertArrayEquals(udp, tun.incoming.next())
-                                    assertEquals(2L, guest.sample().dropped)
-                                    assertNull(quality.poll())
-                                }
+                                // A transient TUN refusal must not lose or duplicate
+                                // a TCP packet or count the successful retry as a drop.
+                                val data = relayTcpPacket(400)
+                                tun.dropNext = 1
+                                relay.getOutputStream().write(data + udp)
+                                assertArrayEquals(data, tun.incoming.next())
+                                assertArrayEquals(udp, tun.incoming.next())
+                                assertEquals(2L, guest.sample().dropped)
+                                assertNull(quality.poll())
                                 if (round == 1) host.requestStop()
                                 host.close()
                                 assertEquals(if (round == 1) "REMOTE_STOP" else "PEER_READ", b.next())

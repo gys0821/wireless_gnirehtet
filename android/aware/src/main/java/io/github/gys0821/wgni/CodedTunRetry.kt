@@ -1,8 +1,8 @@
 package io.github.gys0821.wgni
 
-// One per LE receiver. The relay has already advanced its TCP sequence
+// One per receiver attempt. The relay has already advanced its TCP sequence
 // number, so discarding a packet here can leave a hole in B's receive window.
-// A DNS response can also come from B's cache on the TUN reader. Each
+// On LE, a DNS response can also come from B's cache on the TUN reader. Each
 // caller keeps its current packet in place and shares one wait budget.
 internal class CodedTunRetry(
     private val ended: () -> Boolean,
