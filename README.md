@@ -4,6 +4,10 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 [**Download the signed 0.6.2 release**](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) · [Bluetooth test guide · 블루투스 실기기 테스트](docs/bluetooth-test.md)
 
+**Unreleased transfer changes.** This branch retries brief VPN queue refusals for TCP on all three methods, adjusts Bluetooth queues under load and retries missed Wi-Fi Aware discovery messages. Two phones running the branch can also try to keep existing TCP connections during a [manual switch](#switch-while-connected). The downloads and setup instructions below cover the published 0.6.2 release. To try the changes, [build from source](#build) and follow the [comparison checklist](docs/aware-test.md#12-test-unreleased-transfer-changes). Keep the existing Termux relay.
+
+[전송 안정성 개선과 검증 (한국어)](docs/transfer-stability.ko.md)
+
 **New in 0.6.2.** Long Range prioritizes TCP acknowledgments and DNS traffic on busy links. Bluetooth Classic can use an earlier service match while waiting for a reverse connection. [Bluetooth app connectivity](#apps-on-b-report-being-offline-over-bluetooth) defaults to **Off** on both devices for new installations.
 
 **Upgrading from 0.6.1?** WGNI now uses [fixed codes](#fixed-code) only. Save the same code on both devices if you previously used one-time codes. The experimental Shizuku test network has been removed. You can keep the existing Termux relay.
@@ -114,7 +118,9 @@ A keeps lower-power listeners on unused methods. When the link stalls or B asks 
 
 Tap **Cancel switch** on B during discovery or authentication to keep the current connection. If the link has already dropped, B resumes recovery on the original method within its remaining time. The button disappears when Android commits the VPN route to the authenticated target. **Disconnect** still ends the entire session. Android hardware and radio coexistence limit which methods can run together.
 
-B keeps the VPN, DNS settings and sharing deadline. During discovery the current connection can still carry traffic. A successful handover opens a new relay connection, so open TCP sessions may need to reconnect. If a manual switch fails, B stays on the working method or resumes recovery on the previous one after at most 45 seconds. After 90 seconds without recovery, B resumes normal retries. Check **Log** on both devices.
+B keeps the VPN, DNS settings and sharing deadline. During discovery the current connection can still carry traffic. On 0.6.2 a successful handover opens a new relay connection, so open TCP sessions may need to reconnect. If a manual switch fails, B stays on the working method or resumes recovery on the previous one after at most 45 seconds. After 90 seconds without recovery, B resumes normal retries. Check **Log** on both devices.
+
+**On this branch**, leave the original link working while you choose a new method on B. Both phones briefly pause new traffic and check that packets already in transit have been processed. After the switch, look for **Kept the relay connection during the switch** in **Diagnostics**. This [handover](docs/how-it-works.md#keeping-a-live-relay-connection) requires both phones to support it. A switch after a disconnect, a fallback attempt or a switch with an older peer can still interrupt TCP sessions.
 
 ### Fixed code
 
@@ -183,6 +189,8 @@ For Long Range, compare B’s signal strength and coding requests with the traff
 
 Both phones can prioritize Long Range TCP ACKs across connections while preserving packet order within each connection. Compare [local ACK send delays](docs/bluetooth-test.md#english-checklist) during simultaneous uploads and downloads.
 
+**On this branch**, [transfer diagnostics](docs/how-it-works.md#reading-transfer-diagnostics) distinguish time waiting for Bluetooth queue space, a send to the peer and a write to the local relay on A. B reports TCP packets recovered or dropped at the VPN. A long interval between VPN deliveries can be normal when the link is idle.
+
 - **Log** lists the latest events first. Tap an event to see its details. After a disconnect, compare the first warning or failure before the retries on **both devices**. Match the local times and device roles. Session numbers are local to each device.
 - **Diagnostics** shows the current connection and the latest problem with suggested checks. If a page stalls while WGNI still shows **Connected**, compare the last peer response with the last data received. A peer can answer a heartbeat while internet traffic is stalled. Check A’s internet access and relay, then B’s DNS and VPN counters.
 - **Diagnostics → Check internet** is optional while connected. Confirm each test to send one HTTPS request to Google’s `connectivitycheck.gstatic.com` through WGNI’s default mobile network or VPN on A, or through B’s WGNI VPN. A’s result cannot confirm which route Termux uses. Google sees the public IP address and mobile data charges may apply. If only this site fails, try another HTTPS page.
@@ -208,6 +216,8 @@ Open **Log** on **both devices** before retrying. Keep the pairing code and rela
 | `VPN_PROTECT`, `VPN_START` | Check VPN permission on B and close other VPNs. |
 | `DNS_CONFIG` | Save valid IPv4 addresses or select **Default** on B. |
 | `WRITE_STALL` | A write has been blocked for at least 10 seconds on Long Range or five seconds on Wi-Fi Aware and Classic. Compare both devices’ traffic and peer activity. |
+| `QUEUE_STALL` · unreleased | A Bluetooth sender is waiting for queue space. Pause a large transfer and check whether the wait clears. |
+| `RELAY_WRITE_STALL` · unreleased | A is waiting to send a packet to the local relay. Check Termux and internet access on A. |
 | `HEARTBEAT` | No incoming packets or heartbeat signals arrived before the timeout. Check for a blocked send, then compare distance, screen state and battery saving on both devices. |
 | `DATA_LOST` | The wireless path closed. Check the other device for the original error. |
 

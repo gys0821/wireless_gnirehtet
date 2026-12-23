@@ -1,5 +1,7 @@
 # WGNI Aware 0.6.2 · Device test checklist
 
+Sections 1–11 cover the published release. For this branch, see [section 12](#12-test-unreleased-transfer-changes).
+
 **A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. Install the same [0.6.2 APK](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) (version code 16) on A and B. For comparison, test the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8) on the same phones before upgrading or use separate application IDs. Record the version and commit for each run.
 
 For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, leave **Use --timer relay** off and run the regular relay. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
@@ -181,3 +183,25 @@ Use two phones that support LE Coded and extended advertising. Keep A in the sam
 - [ ] **Auto.** Restart A with **Auto · B chooses**. Repeat with B choosing Long Range initially, then with B switching from Wi-Fi Aware or Classic. Start each timed transfer after the switch completes. Check the VPN and compare both phones’ diagnostics and history.
 
 Run each case three times per build. Compare connection success counts, time to connect, time to resume traffic and median download and upload rates at the same distances. Near the range limit, also compare disconnects over equal observation periods. Android reports the PHY but cannot verify S=8. The phones, obstacles, interference and A’s internet connection can all affect the results. No minimum range is guaranteed.
+
+## 12. Test unreleased transfer changes
+
+Compare the signed 0.6.2 release with a [preview build](../README.md#build) of this branch. Keep the existing Termux relay and stop the other WGNI app before each run. Record the commit, models, Android versions, distance and screen state. Use the same server, files and internet connection on A. Disable competing internet connections on B. Use non-sensitive test traffic and account for mobile data charges.
+
+### Traffic under load
+
+- [ ] Run downloads, uploads and simultaneous transfers separately on each supported method. Alternate builds between runs. For a longer comparison, run each case three times for ten minutes. Check hashes and useful bytes per second. Count failures, timeouts and disconnects along with successful runs.
+- [ ] On Bluetooth, open small uncached HTTPS requests on a separate TCP connection during the bulk transfer. Compare first-byte latency, failed requests and the number of DNS requests taking eight seconds or more. With 100 requests per case, report the 95th percentile alongside the failure count. Use a client that allows you to disable HTTP/3 and automatic retries.
+- [ ] Compare [transfer diagnostics](how-it-works.md#reading-transfer-diagnostics) on both devices. Record queue size, target, peak, bytes being sent and local ACK delays. Separate the wait for queue space from time spent in the queue and the local write itself. An ACK can still be waiting behind data the sender has yet to read. A shorter queue is useful only if latency or delivery improves without excessive throughput loss.
+- [ ] On Classic, move B to a weaker but usable position during a large download and bring it back. Look for a reduced queue target and later recovery. If A splits large TCP packets, verify file contents and compare small request delays. Segmentation requires repeated slow writes. A fast run may never trigger it.
+- [ ] On Long Range, run separate uploads and downloads together. Compare prioritized ACKs and local P95 and P99 delays. Verify that other traffic continues and duplicate ACKs cause no corruption. Classic keeps FIFO order and reports its own ACK delays.
+- [ ] On all methods, compare TCP refusals on B with recovered packets and final drops. A transfer with zero refusals provides no evidence for the retry policy. Check A’s relay write time separately from the peer write time. Leave the connection idle for a minute and verify that an old queue peak or VPN delivery age alone triggers no stall alert.
+
+### Switching and recovery
+
+- [ ] Use **Auto · B chooses** on A with both phones running the branch. On B, keep one TCP stream open to a test server that records whether it accepted a new connection. Disable automatic reconnect and send numbered messages before, during and after the switch. With the original link working, select **Switch connection method** on B. Verify the [live handover](how-it-works.md#keeping-a-live-relay-connection) indication on both devices, one server connection, and messages received exactly once in order. Verify separately that a fresh HTTPS request works.
+- [ ] Switch back using the same stream. Then cancel another switch during discovery. Check that the original link resumes traffic and late callbacks cannot replace it. Repeat under load and record whether WGNI reused the relay, opened a fresh client or stayed on the original route. Keep a sharing timer running for one trial and check its original deadline.
+- [ ] Repeat with one 0.6.2 peer in each role. Check that connections and switches still work without the relay reuse indication. Also repeat after turning off the original radio on B with automatic switching enabled. Measure time to the first successful new request separately from whether the old stream survives.
+- [ ] For Wi-Fi Aware, repeat setup near the edge of usable range and record setup successes, missed replies and time to first HTTPS response. Cancel during discovery and verify that a late message cannot reopen the connection. Use the automated tests below to isolate a lost request or reply from other radio failures.
+
+For deterministic checks, run `./gradlew :aware:testDebugUnitTest` at the repository root. `AwareTest` exercises the one- and three-second discovery retries and the five-second reply deadline. `TransferSessionTest` and `CodedTunRetryTest` inject temporary VPN refusals. `ClassicBatcherFlowTest` and `CodedSenderTest` hold the writer to exercise queue pressure and packet order. `LiveHandoverTest` checks relay reuse, cancellation and older tokens. These tests use simulated devices or local streams. The radio measurements above still require two phones.

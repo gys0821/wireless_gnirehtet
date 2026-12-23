@@ -2,6 +2,8 @@
 
 [Setup](../README.md) · [DNS](#dns-server-selection-and-response-checks) · [Reconnection](#standby-and-reconnection) · [Sharing timer](#sharing-timer) · [Diagnostics](#connection-log) · [Source](#source)
 
+The main guide describes the published 0.6.2 APK. See [unreleased transfer changes](#unreleased-transfer-changes) for this branch’s discovery retries, live handover, queue handling and additional diagnostics.
+
 See the [v0.6.0 release guide](https://github.com/gys0821/wireless_gnirehtet/blob/v0.6.0/docs/how-it-works.md) for the previous Classic search and batching behavior and adaptive LE coding.
 
 **When B opens a web page, the Termux relay on A connects to the web server.** The selected wireless link carries packets between the devices. Android routes the outbound sockets according to the network settings for Termux. The diagram shows Wi-Fi Aware, the initial method on B. [Bluetooth setup](#bluetooth-setup) changes how A and B establish the stream before exchanging the session ID.
@@ -311,6 +313,61 @@ Open [Log](../README.md#connection-log) and tap a warning, failure or retry to r
 
 WGNI keeps up to 100 events in private storage and translates them on display. History and exports omit codes, PINs, Bluetooth addresses, device aliases, IP addresses, DNS names, packet contents and exception messages. If the last saved session has no end event when WGNI restarts, it can flag an unfinished session. The timestamp marks detection, and the reason for the exit remains unknown. **Export** writes plain text through the Android file picker. **Clear** removes the local history while preserving exported copies, saved settings, the [saved Classic devices](#reusing-a-classic-device) and the running session.
 
+## Unreleased transfer changes
+
+These changes apply to [builds from this branch](../README.md#build). They use the existing gnirehtet v2.5.1 Termux relay, IPv4 framing and 1,500-byte VPN MTU. See the [device checklist](aware-test.md#12-test-unreleased-transfer-changes) for comparisons with 0.6.2.
+
+### Recovering a missed Wi-Fi Aware reply
+
+B sends its request immediately. If the reply is missing, B can repeat the same request after one and three seconds, using the same discovery session and peer. A can send up to three replies in total to matching requests from that peer, using the original message format and a single Android network request. Each send has a local message ID so a late failure for an earlier attempt can be ignored. Android confirming B’s send still leaves B waiting for A’s reply.
+
+The five-second reply window and the 30-second data path timeout stay fixed. Cancellation or an established path stops further retries. If the reply window expires on B, rediscovery continues within the existing setup deadline. Android can still reject setup immediately if permissions are missing.
+
+### Keeping a live relay connection
+
+Each gnirehtet client has its own table of TCP and UDP flows. Keeping B’s VPN open across a switch preserves its routes and DNS settings, but a new relay client has no matching socket for a TCP flow already in progress. With **Auto · B chooses** on A and a working connection, a **manual** switch on B can now keep A’s original client and its sockets. Both devices must support the extension.
+
+1. A advertises support in the existing 32-byte WG03 token with the ASCII prefix `WGP1WGR1` followed by 24 random bytes. The first four bytes still indicate assisted search. An older WG03 receiver can respond with its usual window ACK. A new receiver talking to an older provider also uses the original exchange. WG01 and WG02 stay unchanged.
+2. After authenticating the candidate and checking its session ID and token, B can replace its window ACK with `MOVE` (10), its current four-byte relay client ID and an eight-byte handover count. The count starts at zero for a fresh client. A rejects a stale ID or count when it has an active path. If A no longer has the old path, it can reply `MOVE_FRESH` (12) and open a new relay client.
+3. To reuse the client, A reserves the relay path and sends `MOVE_ACCEPTED` (11). A pauses forwarding from its single relay reader and B pauses reads from TUN. The old senders finish any current packet and drain their queues. Each side sends its eight-byte IPv4 byte total for the old link over the candidate. Each waits for the other side’s total to match the bytes it has processed locally, including ACK groups and repeated headers from TCP segmentation. Heartbeats, encryption overhead and handshake bytes are excluded.
+4. After B finishes the drain, it sends `MOVE_DRAINED` (13). A completes its own drain, checks the confirmation, prevents more writes from the old path and returns the **existing** relay ID. B verifies it before committing the VPN route. The existing TUN resumes without discarding its queued packets. B sends READY (2) before any new traffic. A then gives the new path exclusive use of the original relay reader, including any partially read packet or buffered bytes. Both sides advance the handover count.
+
+Each side allows four seconds for its drain checks. A new VPN drop detected during these checks, an inconsistent byte count or a lost path can abort the attempt. If the candidate fails before B commits and the old link still works, the old path can resume. B tries reuse once per manual switch. Later attempts and recovery after a disconnection can use a fresh client. No uncertain packets are replayed into that client. Even a successful switch cannot prevent an external socket or app timeout.
+
+### Sending through a busy Bluetooth link
+
+**Classic.** Both phones still send packets in arrival order. The staging buffer now targets half a second of completed bulk writes, starting at 65,535 bytes and adapting between 8,192 and 65,535 bytes. Each sample includes at least two writes of 768 plaintext bytes or more and closes after a second of accumulated write time or 65,535 bytes. A slow sample reduces the target immediately. Growth requires two consecutive faster samples and uses the lower of their estimates. An empty buffer still admits one whole packet even when it exceeds the target. Shrinking the target leaves queued packets intact.
+
+On A, two consecutive large writes above 3,942 bytes can trigger TCP segmentation if each takes at least a second, the gap between them is at most ten seconds and the target has fallen to 16 KiB or less. A then uses the [Long Range TCP checks](#3-one-round-trip-to-a-website) on subsequent large packets. Only eligible TCP data is split. A can send a control between segments, while the next data packet or ACK waits for the entire original packet. B’s uploads, UDP datagrams and packets that fail the segmentation checks stay intact. A returns to whole packets when the target rises above 16 KiB. A failed write ends the transfer without retrying the record.
+
+**Long Range.** When a data packet from the relay is waiting for queue space, A can inspect the next 40 bytes already in its read buffer once. If they form a complete pure ACK, A can use the existing reserved ACK slot. The ACK must belong to a different flow from the blocked packet, all earlier queued packets, any packet being sent and any earlier packet currently receiving priority. An unknown header or an incomplete ACK stops the check. A reads no extra bytes from the socket for this optimization. B’s TUN reader retains its original scheduling.
+
+### Delivering TCP packets to the VPN
+
+gnirehtet advances the download sequence number when it queues data for its client. If B drops those bytes before Android receives them, the TCP connection from A to the internet server cannot recover the missing bytes on B. A busy VPN can therefore stall one download while other traffic and heartbeats continue.
+
+B now retries eligible TCP packets on **all three methods** if its nonblocking TUN write returns `EAGAIN` without accepting any bytes. B keeps the original packet and attempts delivery at 1, 4 and 12 ms after the refusal. Missed retry times are skipped. Each transfer attempt has a 24 ms wait budget per one-second window. On Long Range, UDP DNS replies from configured resolvers can use up to 12 ms of that budget, including cached and coalesced answers. Other UDP traffic gets no retry. A partial write or a different write error still fails the attempt. Retries cannot move to a replacement path.
+
+### Reading transfer diagnostics
+
+Use **Diagnostics** during a transfer and compare snapshots in **Log** for the same attempt. The following readings are local to each phone.
+
+| Reading | What it measures |
+| --- | --- |
+| Bluetooth send queue | Pending plaintext bytes, the admission target, the peak pending bytes and the bytes still being sent. Reserved Long Range slots and oversized packets can take the queue above the target. |
+| Waiting for queue space | Current time blocked before admission. The wait count and maximum cover completed waits on this attempt. P95 and P99 use the last 256 completed waits or fewer if the sample is smaller. |
+| Queue entry to first write | Local P95 and P99 from admission to the first send of each original IP packet, over up to 256 packets. Every packet in a batch counts. A segmented TCP packet contributes one sample at its first segment. |
+| Last local write | Plaintext size and duration of the most recent completed Bluetooth write. This may represent a batch or one TCP segment. A successful write does not confirm delivery to the peer. |
+| Classic and Long Range ACK delay | From the time the sender identifies a pure ACK until its local write completes, including any wait for queue space. It excludes time the ACK spent unread behind another packet. Only Long Range allows an ACK to overtake another flow. |
+| Classic TCP packets split on A | Original TCP packets for which all smaller segments were written. A shows the count after the first completed split. |
+| Local relay on A | Bytes written to the Termux socket and duration of a write currently blocked there. A separate peer write measures sending over the wireless link. |
+| VPN on B | Time since the last successful VPN delivery, TCP packets initially refused, recovered packets and final TCP drops. Only final drops contribute to the VPN drop total. |
+| Kept the relay connection during the switch | The new transfer reused the previous gnirehtet client. Verify individual TCP connections separately. |
+
+`QUEUE_STALL`, `WRITE_STALL` and `RELAY_WRITE_STALL` distinguish waits for Bluetooth queue space, a peer write and a local relay write. They use the existing five-second threshold on Aware and Classic and ten seconds on Long Range. Old peaks and time since an idle VPN’s last delivery cannot trigger these warnings. A warning alone does not switch radios.
+
+**Debug builds only.** After a final VPN drop of TCP data, B watches for a cumulative ACK pointing at the first missing byte. If the ACK fails to advance for five seconds after that match, B can report a stalled flow. B keeps only the endpoints, sequence numbers and timing in memory for up to 128 flows with four gaps each. Observations expire after 30 seconds or end earlier on ACK progress, a new SYN, FIN, RST or transfer closure. Only the aggregate count reaches diagnostics and logs. The observation never triggers a retransmission.
+
 ## Source
 
 Open the file links in the [source repository](https://github.com/gys0821/wireless_gnirehtet). The release ZIP omits the source tree.
@@ -335,15 +392,18 @@ Open the file links in the [source repository](https://github.com/gys0821/wirele
 | [BluetoothConnector.kt](../android/aware/src/main/java/io/github/gys0821/wgni/BluetoothConnector.kt) · [CodedLink.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedLink.kt) | RFCOMM, extended advertising, PHY checks and LE L2CAP sockets |
 | [CodedPolicy.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedPolicy.kt) · [CodedProviderPhy.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedProviderPhy.kt) | S=8 preferences, connection retries and diagnostic signal readings |
 | [ClassicBatcher.kt](../android/aware/src/main/java/io/github/gys0821/wgni/ClassicBatcher.kt) | Bounded RFCOMM packet queues and grouping in both directions |
+| [ClassicQueueBudget.kt](../android/aware/src/main/java/io/github/gys0821/wgni/ClassicQueueBudget.kt) · [CodedQueueBudget.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedQueueBudget.kt) · [QueueStats.kt](../android/aware/src/main/java/io/github/gys0821/wgni/QueueStats.kt) | Bluetooth queue limits and producer wait statistics |
 | [BluetoothRelay.kt](../android/aware/src/main/java/io/github/gys0821/wgni/BluetoothRelay.kt) | TCP acknowledgement grouping on A |
 | [CodedSender.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedSender.kt) | Long Range ACK priority, per-connection ordering and local send delay on both phones |
 | [CodedDnsQueries.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedDnsQueries.kt) · [CodedTunRetry.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedTunRetry.kt) | Matching short replies on A and retrying TCP delivery on B |
-| [CodedTcp.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedTcp.kt) | TCP segmentation for Long Range downloads |
+| [TcpDropWatch.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TcpDropWatch.kt) | Debug-only observation of ACK progress following a final TUN drop |
+| [CodedTcp.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedTcp.kt) | TCP segmentation for Long Range and slow Classic downloads |
 | [BluetoothProtocol.kt](../android/aware/src/main/java/io/github/gys0821/wgni/BluetoothProtocol.kt) | Bluetooth service UUID, mutual authentication and encrypted records |
 | [LinkService.kt](../android/aware/src/main/java/io/github/gys0821/wgni/LinkService.kt) | Standby, retries, VPN setup and cleanup |
 | [TimerControls.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TimerControls.kt) | Duration, Relay PIN and alarm access |
 | [ShareTimer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/ShareTimer.kt) · [timed_relay.py](../termux/timed_relay.py) | Sharing deadline and relay shutdown |
 | [Transfer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/Transfer.kt) | Sockets, packet checks and bidirectional transfer |
+| [RelaySession.kt](../android/aware/src/main/java/io/github/gys0821/wgni/RelaySession.kt) | Relay ownership and the single reader across a live switch |
 | [PeerWire.kt](../android/aware/src/main/java/io/github/gys0821/wgni/PeerWire.kt) | Idle link checks and stop signals |
 | [TunnelSession.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TunnelSession.kt) | B’s VPN during recovery |
 | [relay.sh](../termux/relay.sh) · [gnirehtet v2.5.1](https://github.com/Genymobile/gnirehtet/tree/67e1fafcc2cb8bbe0f04606ddb2b108dee9bebb6/relay-rust/src/relay) | Termux relay and outbound sockets |
