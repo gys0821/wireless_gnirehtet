@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 from select import select
-from socket import IPPROTO_TCP, SO_RCVBUF, SOL_SOCKET, TCP_NODELAY, create_connection, inet_aton, socket
+from socket import AF_INET, SHUT_WR, SOCK_DGRAM, IPPROTO_TCP, SO_RCVBUF, SOL_SOCKET, TCP_NODELAY, create_connection, inet_aton, socket
 from struct import pack, unpack
 
 if not __debug__:
@@ -50,8 +50,8 @@ def read(sock, size):
     return bytes(data)
 
 
-def reply(tunnel):
-    ip = read(tunnel, 20)
+def reply(tunnel, ip=None):
+    ip = ip or read(tunnel, 20)
     size = int.from_bytes(ip[2:4], "big")
     assert ip[0] == 0x45 and ip[9] == 6 and ip[12:] == DST + SRC and size >= 40
     assert checksum(ip) == 0
@@ -123,13 +123,84 @@ def control_loss(ctx, tunnel):
     # Test after the limiter reopens so it cannot mask an ACK loop.
     tunnel.sendall(tcp(port, start, ack) + tcp(port, end, ack))
     quiet(tunnel, server)
-    # Neither segment is wholly inside the range already sent upstream.
+    # An overlap elicits only the committed ACK. A future segment is silent.
     tunnel.sendall(tcp(port, end - 2, ack, PUSH | ACK, b"overlap")
                    + tcp(port, end + 1, ack, PUSH | ACK, b"future"))
+    assert reply(tunnel) == (port, ack, end, ACK, b"")
+    quiet(tunnel, server, seconds=0.2)
+    tunnel.sendall(tcp(port, end - 1, ack) * 3)
+    assert reply(tunnel) == (port, ack, end, ACK, b"")
+    quiet(tunnel, server, seconds=0.2)
+    tunnel.sendall(tcp(port, end - 1, ack + 1) + tcp(port, end, ack))
     quiet(tunnel, server)
     upload(b"still connected")
     quiet(tunnel, server)
     print("PASS · SYN-ACK and cumulative ACK recovery, no repeated upload or ACK loop")
+
+
+def half_close(ctx, tunnel):
+    port, server, base = open_flow(ctx, tunnel, 0xfffffffb)
+    body = b"question"
+    fin = tcp(port, 0xfffffffc, base, PUSH | ACK | 1, body)
+    tunnel.sendall(fin)
+    assert read(server, len(body)) == body and server.recv(1) == b""
+    first = (port, base, 5, ACK, b"")
+    assert reply(tunnel) == first
+    tunnel.sendall(fin * 3)
+    assert reply(tunnel) == first
+    quiet(tunnel)
+    server.sendall(b"answer")
+    server.shutdown(SHUT_WR)
+    assert reply(tunnel) == (port, base, 5, PUSH | ACK, b"answer")
+    end = (base + 6) & MASK
+    last = (port, end, 5, ACK | 1, b"")
+    assert reply(tunnel) == last
+    time.sleep(0.2)
+    tunnel.sendall(tcp(port, 4, end, ACK | 1) * 3)
+    assert reply(tunnel) == last
+    quiet(tunnel)
+    tunnel.sendall(tcp(port, 5, end + 1))
+    quiet(tunnel)
+    print("PASS · Upload FIN, server EOF and final response, bounded duplicate FIN recovery")
+
+
+def paused_half_close(ctx, tunnel):
+    port, server, base = open_flow(ctx, tunnel)
+    tunnel.sendall(tcp(port, 101, base, ACK | 1, window=0))
+    assert reply(tunnel) == (port, base, 102, ACK, b"")
+    assert server.recv(1) == b""
+    server.sendall(b"answer")
+    server.shutdown(SHUT_WR)
+    quiet(tunnel, seconds=0.15)
+    tunnel.sendall(tcp(port, 102, base, window=32768))
+    assert reply(tunnel) == (port, base, 102, PUSH | ACK, b"answer")
+    assert reply(tunnel) == (port, (base + 6) & MASK, 102, ACK | 1, b"")
+    tunnel.sendall(tcp(port, 102, base + 7))
+    quiet(tunnel)
+    print("PASS · Server EOF while the download window is closed")
+
+
+def gap(ctx, tunnel):
+    port, server, base = open_flow(ctx, tunnel)
+    data = bytes(range(256)) * 16
+    server.sendall(data)
+    assert reply(tunnel) == (port, base, 101, PUSH | ACK, data)
+    # A window update is not a duplicate ACK. Resend only unacknowledged
+    # bytes, respecting the receiver's current advertised window.
+    ack = tcp(port, 101, base + 256, window=901)
+    tunnel.sendall(ack * 3)
+    quiet(tunnel)
+    repeat = (port, (base + 256) & MASK, 101, PUSH | ACK, data[256:1157])
+    for _ in range(2):
+        tunnel.sendall(ack * 3)
+        assert reply(tunnel) == repeat
+        quiet(tunnel, seconds=0.2)
+    tunnel.sendall(ack * 6)
+    quiet(tunnel)
+    tunnel.sendall(tcp(port, 101, base + len(data)))
+    server.sendall(b"tail")
+    assert reply(tunnel) == (port, (base + len(data)) & MASK, 101, PUSH | ACK, b"tail")
+    print("PASS · Bounded duplicate ACK recovery, partial prefix, no extra sequence advance")
 
 
 def downloads(ctx, tunnel):
@@ -187,9 +258,74 @@ def downloads(ctx, tunnel):
     print("PASS · Four 4 KiB first flights, fast/slow/partial ACKs, zero window, exact downloads")
 
 
+def shared_budget(ctx, tunnel):
+    # Saturate the 48 KiB bulk allowance first. Sixteen more idle flows
+    # can each carry a short response before the shared 64 KiB limit.
+    flows = [open_flow(ctx, tunnel) for _ in range(30)]
+    for i, (port, server, base) in enumerate(flows[:28]):
+        body = bytes([i]) * (INITIAL if i < 12 else 1024)
+        server.sendall(body)
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, body)
+
+    # Both are now readable but parked. Releasing just the first KiB must
+    # wake the first waiter even while bulk remains blocked. A reset returns
+    # its outstanding bytes and wakes the next waiter without another ACK.
+    for i in (28, 29):
+        flows[i][1].sendall(bytes([i]) * 1024)
+        quiet(tunnel)
+    for i, flags in ((28, ACK), (29, 4)):
+        donor, _, offset = flows[i - 16]
+        tunnel.sendall(tcp(donor, 101, offset + 1024, flags))
+        port, _, base = flows[i]
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, bytes([i]) * 1024)
+        quiet(tunnel)
+    print("PASS · 48 KiB bulk plus short responses, FIFO wakeup on ACK and reset")
+
+
+def saturation(ctx, tunnel):
+    # With a shared flight cap, TCP alone cannot fill the 1 MiB output
+    # queue. Preload independent UDP datagrams, then overlap an upload ACK
+    # and a blocked download which share the packetizer.
+    port, server, base = open_flow(ctx, tunnel)
+    udp = ctx.enter_context(socket(AF_INET, SOCK_DGRAM))
+    udp.bind((LOOPBACK, 0))
+    udp.settimeout(4)
+    payload = b"x" * 8192
+    header = pack("!BBHHHBBH4s4s", 69, 0, 29, 7, 0, 64, 17, 0, SRC, DST)
+    tunnel.sendall(header[:10] + pack("!H", checksum(header)) + header[12:]
+                   + pack("!HHHH", PORT, udp.getsockname()[1], 9, 0) + b"?")
+    query, peer = udp.recvfrom(100)
+    assert query == b"?"
+    for i in range(1536):
+        udp.sendto(payload, peer)
+        if i % 8 == 7:
+            time.sleep(0.001)
+    time.sleep(0.1)
+    server.sendall(b"d" * INITIAL)
+    time.sleep(0.1)
+    tunnel.sendall(tcp(port, 101, base, PUSH | ACK, b"u", window=0))
+    assert read(server, 1) == b"u"
+    time.sleep(0.05)
+    while select([tunnel], [], [], 0.2)[0]:
+        ip = read(tunnel, 20)
+        if ip[9] == 17:
+            assert read(tunnel, int.from_bytes(ip[2:4], "big") - 20)[8:] == payload
+            continue
+        assert reply(tunnel, ip) == (port, base, 102, ACK, b"")
+    for offset, size in ((0, 1000), (1000, INITIAL - 1000)):
+        tunnel.sendall(tcp(port, 102, base + offset, window=size))
+        assert reply(tunnel) == (port, (base + offset) & MASK, 102, PUSH | ACK, b"d" * size)
+        quiet(tunnel)
+    tunnel.sendall(tcp(port, 102, base + INITIAL))
+    server.sendall(b"tail")
+    assert reply(tunnel) == (port, (base + INITIAL) & MASK, 102, PUSH | ACK, b"tail")
+    quiet(tunnel)
+    print("PASS · Full client buffer, deferred body with refreshed upload ACK and exact tail")
+
+
 def pressure(ctx, tunnel):
     # Warm each flow up separately, then withhold reads while 6 MiB of
-    # replies compete for the client socket and the relay's 1 MiB queue.
+    # replies compete for one shared 64 KiB payload allowance.
     bases, bodies, servers = {}, {}, {}
     for index in range(96):
         port, server, base = open_flow(ctx, tunnel)
@@ -210,7 +346,7 @@ def pressure(ctx, tunnel):
     for p, server in servers.items():
         server.sendall(bodies[p])
     time.sleep(0.2)
-    # An upload ACK on each flow reuses the pending download's packetizer.
+    # Uploads must still work while some downstream flows are parked.
     tunnel.sendall(b"".join(tcp(p, 101, base, PUSH | ACK, b"a", window=65535)
                             for p, base in bases.items()))
     for server in servers.values():
@@ -218,21 +354,30 @@ def pressure(ctx, tunnel):
     received = dict.fromkeys(bases, 0)
     acked = set()
     finished = 0
+    before_resume = 0
     while finished < len(bases):
         p, seq, ack, flags, body = reply(tunnel)
         offset = received[p]
         assert seq == (bases[p] + offset) & MASK and ack in (101, 102)
         if ack == 102:
-            acked.add(p)
+            if p not in acked:
+                acked.add(p)
+                if len(acked) == len(bases):
+                    assert 0 < before_resume <= 65536
+                    tunnel.sendall(b"".join(tcp(q, 102, bases[q] + n, window=65535)
+                                            for q, n in received.items() if n))
         if not body:
             assert flags == ACK
             continue
         assert flags == PUSH | ACK and body == bodies[p][offset:offset + len(body)]
         received[p] += len(body)
-        if received[p] in (65535, len(bodies[p])):
+        if len(acked) < len(bases):
+            before_resume += len(body)
+            assert before_resume <= 65536
+        else:
             tunnel.sendall(tcp(p, 102, bases[p] + received[p], window=65535))
-            if received[p] == len(bodies[p]):
-                finished += 1
+        if received[p] == len(bodies[p]):
+            finished += 1
     assert acked == bases.keys()
     quiet(tunnel)
     print(f"PASS · {len(bases)} full-duplex flows and {sum(received.values())} bytes after warmup")
@@ -270,16 +415,16 @@ def main():
     with socket() as temp:
         temp.bind((LOOPBACK, 0))
         address = temp.getsockname()
-    tests = [control_loss, downloads]
+    tests = [control_loss, downloads, half_close, paused_half_close, gap, shared_budget]
     if os.environ.get("WGNI_TEST_RELAY_PRESSURE") == "1":
-        tests.append(pressure)
+        tests.extend([pressure, saturation])
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen([str(binary), "relay", "-p", str(address[1])],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             for test in tests:
                 with ExitStack() as ctx:
-                    if test is pressure:
+                    if test in (pressure, saturation):
                         tunnel = ctx.enter_context(socket())
                         tunnel.settimeout(4)
                         tunnel.setsockopt(SOL_SOCKET, SO_RCVBUF, 8192)
