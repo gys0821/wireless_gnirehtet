@@ -279,6 +279,20 @@ class CodedSenderTest {
         repeat(2) { expect(first) }
     }
 
+    @Test fun fifoDnsReplyDoesNotRestoreSynAckPromotionCredit() = blocked(true) {
+        val syn = packet(40, 444, 0x12)
+        val replies = listOf(1, 2).map { id ->
+            val query = codedDnsPacket(false, id)
+            observeQuery(query, query.size)
+            codedDnsPacket(true, id, size = 540)
+        }
+        listOf(first, replies[0], replies[1], first, syn).forEach { enqueue(it, it.size) }
+        resume.release()
+        // The first reply uses all 558 bytes. Only the two 100-byte DATA
+        // records earn credit, too little to promote the 58-byte SYN-ACK.
+        listOf(replies[0], first, replies[1], first, syn).forEach { expect(it) }
+    }
+
     @Test fun unmatchedLargeAndRepeatedResponsesAreOrdinaryData() = blocked(true) {
         val query = codedDnsPacket(false)
         observeQuery(query, query.size)
@@ -458,6 +472,25 @@ class CodedSenderTest {
         }
     }
 
+    @Test fun fullSizedBlockedRelayPacketNoLongerHidesTheFollowingAck() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
+        blocked(true, large, parts.first()) {
+            repeat(2) { enqueue(large, large.size) }
+            val ack = packet(40, 444)
+            val left = behindFullQueue(large, ack) {
+                assertEquals(3, pending())
+                resume.release()
+            }
+            assertTrue(left.isEmpty())
+            expect(ack)
+            parts.drop(1).forEach { expect(it) }
+            repeat(3) { parts.forEach { expect(it) } }
+            assertEquals(1L, ackDelay()?.prioritized)
+        }
+    }
+
     private fun barrier(
         ack: ByteArray, queued: ByteArray = packet(100, 444), held: ByteArray = packet(100, 445),
         reserve: Boolean = false
@@ -606,6 +639,21 @@ class CodedSenderTest {
         assertNull(errors.poll())
     }
 
+    @Test fun steadySmallDataAdjustsTheQueueOnBothSidesOfTheOldSizeCutoff() {
+        for (size in listOf(700, 749, 750)) {
+            val data = relayTcpPacket(size)
+            CodedSender(true, { _, n, _ -> now.addAndGet(500); n }, { errors.add(it) }, now::get).use { sender ->
+                repeat(32) { sender.enqueue(data, data.size) }
+                val until = System.nanoTime() + SECONDS.toNanos(3)
+                while (!sender.isDrained() && System.nanoTime() < until) Thread.sleep(1)
+                assertTrue(sender.isDrained())
+                assertEquals(32L, sender.queueStats().packets)
+                assertEquals(4096, sender.queueStats().limit)
+            }
+        }
+        assertNull(errors.poll())
+    }
+
     @Test fun slowWritesLimitAdmissionButStillAllowOneWholeRelayPacketAndDns() {
         val data = relayTcpPacket(1500)
         val large = relayTcpPacket(16_384)
@@ -696,6 +744,30 @@ class CodedSenderTest {
             assertTrue(entered.await(3, SECONDS))
             assertNull(errors.poll(50, MILLISECONDS))
             assertNull(it.ackDelay())
+        }
+    }
+
+    @Test fun latePositiveWriteAfterCloseCannotPublishAckOrWriteStatistics() {
+        val ack = packet(40, 443)
+        val writer = AtomicReference<Thread>()
+        val entered = CountDownLatch(1)
+        CodedSender(true, { _, n, _ ->
+            writer.set(Thread.currentThread())
+            entered.countDown()
+            check(resume.tryAcquire(5, SECONDS))
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            sender.enqueue(ack, ack.size)
+            assertTrue(entered.await(3, SECONDS))
+            sender.close()
+            val before = sender.queueStats()
+            now.set(500)
+            resume.release()
+            writer.get().join(3000)
+            assertFalse(writer.get().isAlive)
+            assertNull(sender.ackDelay())
+            assertEquals(before, sender.queueStats())
+            assertNull(errors.poll())
         }
     }
 

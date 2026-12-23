@@ -7,6 +7,8 @@ internal class CodedQueueBudget {
     private companion object {
         const val MAX = 32 * 1024
         const val MIN = 4 * 1024
+        const val BULK = 768
+        const val IDLE_MS = 5_000L
     }
 
     @Volatile var limit = MAX
@@ -15,13 +17,38 @@ internal class CodedQueueBudget {
     private var busyMs = 0L
     private var writes = 0
     private var fastWindows = 0
+    private var lastEnd = Long.MIN_VALUE
+    private var smallBytes = 0
+    private var smallMs = 0L
+    private var smallWrites = 0
 
-    fun wrote(bytes: Int, elapsedMs: Long) {
-        // Short, infrequent ACKs and DNS packets are poor bulk-rate samples.
-        if (bytes < 768) return
-        volume += bytes
-        busyMs += elapsedMs.coerceIn(0L, 60_000L)
-        writes++
+    fun wrote(bytes: Int, elapsedMs: Long, data: Boolean = true, startMs: Long = 0L) {
+        if (lastEnd != Long.MIN_VALUE && startMs - lastEnd >= IDLE_MS) {
+            clearSmall()
+            volume = 0
+            busyMs = 0
+            writes = 0
+            fastWindows = 0
+        }
+        lastEnd = startMs + elapsedMs
+        val elapsed = elapsedMs.coerceIn(0L, 60_000L)
+        // A short DATA burst counts only after consecutive writes have
+        // carried a full sample. ACK, DNS and SYN-ACK never contribute.
+        if (data && bytes < BULK) {
+            smallBytes += bytes
+            smallMs += elapsed
+            smallWrites++
+            if (smallBytes < BULK) return
+            volume += smallBytes
+            busyMs += smallMs
+            writes += smallWrites
+        } else if (data) {
+            volume += bytes
+            busyMs += elapsed
+            writes++
+        }
+        clearSmall()
+        if (!data) return
         // A single long write may just be a scheduling pause. Cap the
         // sample volume too, since buffered writes can finish in < 1 ms.
         if (writes < 2 || (busyMs < 1_000 && volume < MAX)) return
@@ -41,5 +68,11 @@ internal class CodedQueueBudget {
         volume = 0
         busyMs = 0
         writes = 0
+    }
+
+    private fun clearSmall() {
+        smallBytes = 0
+        smallMs = 0
+        smallWrites = 0
     }
 }

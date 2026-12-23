@@ -15,6 +15,9 @@ import org.junit.Test
 
 class ClassicBatcherFlowTest {
     private val ack = relayTcpPacket(40, flags = 0x10)
+    private fun other(size: Int) = sealRelayPacket(
+        relayTcpPacket(size, flags = 0x10).apply { ByteBuffer.wrap(this).putShort(20, 444) }
+    )
 
     // Advance the sender clock only with the writer blocked. An observed
     // write has started and cannot finish until the test explicitly allows it.
@@ -79,6 +82,150 @@ class ClassicBatcherFlowTest {
         expect(packet)
         finish(elapsed)
         awaitDrain()
+    }
+
+    @Test fun singleIndependentAckPassesTheTailAtTheFirstActualSplitBoundary() {
+        Sender(true).use { sender ->
+            val batcher = sender.batcher
+            val large = relayTcpPacket(16_384)
+            val parts = segments(large)
+            val otherAck = other(40)
+            batcher.enqueue(large, large.size)
+            sender.expect(large)
+            repeat(3) { batcher.enqueue(large, large.size) }
+            batcher.enqueue(otherAck, otherAck.size)
+            // The two initial slow records are still whole and FIFO.
+            sender.finish(1000)
+            sender.expect(large)
+            sender.finish(1000)
+            sender.expect(parts.first())
+            sender.finish(91)
+            sender.expect(otherAck)
+            val remaining = 2 * large.size - (parts.first().size - 40)
+            assertEquals(remaining + otherAck.size, batcher.outstandingBytes())
+            assertNull(batcher.ackDelay())
+            sender.finish(2)
+            for (part in parts.drop(1) + parts) {
+                sender.expect(part)
+                sender.finish(1)
+            }
+            sender.awaitDrain()
+            assertEquals(AckDelay(1, 1, 2093, 2093, 2093), batcher.ackDelay())
+            assertEquals(5L, batcher.queueStats().packets)
+            assertEquals(2L, batcher.splitPackets)
+            assertEquals(0, batcher.outstandingBytes())
+        }
+    }
+
+    @Test fun newAcksInStagingKeepAdmissionTimesAndAllowOnePerSegment() {
+        Sender(true).use { sender ->
+            val batcher = sender.batcher
+            val large = relayTcpPacket(6000)
+            val parts = segments(large)
+            val prefix = relayTcpPacket(101)
+            val tail = relayTcpPacket(99)
+            val otherAck = other(40)
+            repeat(2) { sender.whole(large, 1000) }
+            batcher.enqueue(large, large.size)
+            sender.expect(parts.first())
+            listOf(prefix, otherAck, tail).forEach { batcher.enqueue(it, it.size) }
+            sender.now.addAndGet(10)
+            batcher.enqueue(otherAck, otherAck.size)
+            sender.finish(10)
+            sender.expect(otherAck)
+            assertEquals(240, batcher.queueStats().queuedBytes)
+            assertEquals(6000 - 1460 + 40, batcher.queueStats().inFlightBytes)
+            assertFalse(batcher.isDrained())
+            sender.finish(1)
+            sender.expect(parts[1])
+            assertEquals(AckDelay(1, 1, 21, 21, 21), batcher.ackDelay())
+            sender.finish(20)
+            sender.expect(otherAck)
+            assertEquals(200, batcher.queueStats().queuedBytes)
+            sender.finish(1)
+            for (part in parts.drop(2)) {
+                sender.expect(part)
+                sender.finish(1)
+            }
+            sender.expect(prefix + tail)
+            sender.finish(1)
+            sender.awaitDrain()
+            assertEquals(AckDelay(2, 2, 32, 32, 32), batcher.ackDelay())
+            assertEquals(7L, batcher.queueStats().packets)
+            assertEquals(0, batcher.outstandingBytes())
+        }
+    }
+
+    @Test fun sameFlowFragmentsBrokenHeadersAndMixedAckGroupsStayInOrderAcrossBuffers() {
+        val large = relayTcpPacket(6000)
+        val parts = segments(large)
+        val otherAck = other(40)
+        val fragment = relayTcpPacket(100).apply { this[6] = 0x20 }
+        val invalid = relayTcpPacket(41).apply { this[32] = 0x60 }
+        val corruptAck = otherAck.clone().apply { this[35] = (this[35] + 1).toByte() }
+        for (barrier in listOf(other(100), fragment, invalid, otherAck, corruptAck)) {
+            Sender(true).use { sender ->
+                val batcher = sender.batcher
+                sender.whole(large, 1000)
+                batcher.enqueue(large, large.size)
+                sender.expect(large)
+                batcher.enqueue(large, large.size)
+                batcher.enqueue(barrier, barrier.size)
+                sender.finish(1000)
+                sender.expect(parts.first())
+                // If the first buffer ends in an ACK the second continues
+                // that run. Otherwise the active buffer fences the new ACK.
+                val next = if (barrier === otherAck) ack else otherAck
+                if (barrier !== corruptAck) batcher.enqueue(next, next.size)
+                sender.finish(1)
+                for (part in parts.drop(1)) {
+                    sender.expect(part)
+                    sender.finish(1)
+                }
+                sender.expect(barrier)
+                sender.finish(1)
+                if (barrier !== corruptAck) {
+                    sender.expect(next)
+                    sender.finish(1)
+                }
+                sender.awaitDrain()
+                assertEquals(0L, batcher.ackDelay()?.prioritized)
+            }
+        }
+    }
+
+    @Test fun groupedRelayAcksCannotBeSeparatedAndFailureCannotRetryAPromotedAck() {
+        val large = relayTcpPacket(6000)
+        val parts = segments(large)
+        val otherAck = other(40)
+        Sender(true).use { sender ->
+            repeat(2) { sender.whole(large, 1000) }
+            val batcher = sender.batcher
+            batcher.enqueue(large, large.size)
+            sender.expect(parts.first())
+            val relay = BluetoothRelay((otherAck + ack).inputStream(), Transport.CLASSIC)
+            val buf = ByteArray(80)
+            batcher.enqueue(buf, Frames.read(DataInputStream(relay), buf), relay)
+            sender.finish(1)
+            for (part in parts.drop(1)) {
+                sender.expect(part)
+                sender.finish(1)
+            }
+            sender.expect(otherAck + ack)
+            sender.finish(1)
+            sender.awaitDrain()
+            assertEquals(0L, batcher.ackDelay()?.prioritized)
+            val before = batcher.ackDelay()
+            batcher.enqueue(large, large.size)
+            sender.expect(parts.first())
+            batcher.enqueue(otherAck, otherAck.size)
+            sender.finish(1)
+            sender.expect(otherAck)
+            sender.failWrite()
+            assertEquals(before, batcher.ackDelay())
+            assertEquals(1L, batcher.splitPackets)
+            assertEquals(0, batcher.outstandingBytes())
+        }
     }
 
     @Test fun splitsOnlyAfterRepeatedSlowLargeDownloadsAndResumesWholePacketsOnRecovery() {

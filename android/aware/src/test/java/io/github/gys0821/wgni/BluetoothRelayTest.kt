@@ -111,6 +111,32 @@ class BluetoothRelayTest {
         }
     }
 
+    @Test fun readAheadLeavesBoundedRoomForAnAckAfterAFullRelayDownload() {
+        val large = relayTcpPacket(16_384)
+        for (preceding in listOf(0, 40, 160, 540, 1500, 1501, 1540, 16_384, 16_385, 16_424)) {
+            val prefix = if (preceding == 0) byteArrayOf() else relayTcpPacket(preceding)
+            val source = (prefix + large + ack).inputStream()
+            val relay = BluetoothRelay(source, Transport.CODED)
+            val input = DataInputStream(relay)
+            if (preceding > 0) assertEquals(preceding, Frames.read(input, buf))
+            assertEquals(large.size, Frames.read(input, buf))
+            val left = source.available()
+            var taken = false
+            relay.takeBufferedAck { bytes, offset ->
+                assertArrayEquals(ack, bytes.copyOfRange(offset, offset + ack.size))
+                taken = true
+                true
+            }
+            assertEquals(preceding <= 16_384, taken)
+            assertEquals(left, source.available()) // No refill for a partial or absent ACK.
+            if (!taken) {
+                assertEquals(ack.size, Frames.read(input, buf))
+                assertArrayEquals(ack, buf.copyOf(ack.size))
+            }
+            assertEquals(-1, input.read())
+        }
+    }
+
     @Test fun transportChangesKeepUnreadPacketsAndApplyNewBatchLimitsImmediately() {
         val data = relayTcpPacket(100)
         val bytes = data + List(14) { ack }.reduce(ByteArray::plus) + data

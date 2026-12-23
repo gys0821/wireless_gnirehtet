@@ -176,7 +176,7 @@ internal class CodedSender(
     // Under lock. Intern the five-tuple within the bounded queue so scheduling
     // can compare flow identities even if the current packet has been split.
     private fun flowFor(bytes: ByteArray): Flow? {
-        if (!canIdentify(bytes)) return null
+        if (!BluetoothRelay.canIdentify(bytes)) return null
         fun matches(p: Packet) = p.flow != null && BluetoothRelay.sameFlow(p.bytes, bytes)
         return active?.takeIf(::matches)?.flow ?: promoted?.takeIf(::matches)?.flow
             ?: queue.firstOrNull(::matches)?.flow ?: Flow()
@@ -185,7 +185,7 @@ internal class CodedSender(
     // Called under lock with a nonempty queue. Only the existing reserved
     // ACK slot may be used. No socket I/O or retained reference to relay.buf.
     private fun lookAhead(relay: BluetoothRelay, blocked: ByteArray, size: Int) {
-        if (!canIdentify(blocked, size) || queue.any { it.reserved && it.kind == Kind.ACK }) return
+        if (!BluetoothRelay.canIdentify(blocked, size) || queue.any { it.reserved && it.kind == Kind.ACK }) return
         relay.takeBufferedAck { bytes, offset ->
             fun barrier(earlier: Packet) =
                 earlier.flow == null || BluetoothRelay.sameFlow(earlier.bytes, bytes, offset)
@@ -242,13 +242,15 @@ internal class CodedSender(
             val count = download.forward(data, data.size, { prioritize(next) }) { part, n ->
                 writeData(next, part, n)
             }
-            if (count > 1) splitPackets++
+            if (count > 1) synchronized(lock) { if (!closed) splitPackets++ }
         } else writeData(next, data, data.size)
     }
 
     private fun writeData(original: Packet, packet: ByteArray, n: Int) {
         write(original, packet, n)
-        if (original.kind == Kind.DATA) original.flow?.let { it.served += n }
+        // FIFO DNS and SYN-ACK records must not finance later promotions.
+        if (original.kind != Kind.DATA) return
+        original.flow?.let { it.served += n }
         val earned = (n + BluetoothProtocol.RECORD_OVERHEAD) / 8
         credit = minOf(MAX_CREDIT, credit + earned)
         synCredit = minOf(MAX_SYN_CREDIT, synCredit + earned)
@@ -311,22 +313,15 @@ internal class CodedSender(
         return best
     }
 
-    private fun canIdentify(b: ByteArray, size: Int = b.size): Boolean {
-        if (b[0].toInt() != 0x45 || b[6].toInt() and 0xbf != 0 || b[7].toInt() != 0) return false
-        return when (b[9].toInt()) {
-            6 -> size >= 40 && ((b[32].toInt() and 0xf0) shr 2) in 20..(size - 20)
-            17 -> size >= 28 && ((b[24].toInt() and 255) * 256 + (b[25].toInt() and 255)) == size - 20
-            else -> false
-        }
-    }
-
     private fun writeAcks(packet: Packet, priority: Boolean) {
         val count = packet.bytes.size / BluetoothRelay.ACK_SIZE
-        write(packet, packets = count)
-        delays.record((clock() - packet.ready).coerceAtLeast(0), count, priority)
+        write(packet, packets = count, priority = priority)
     }
 
-    private fun write(original: Packet, packet: ByteArray = original.bytes, n: Int = packet.size, packets: Int = 1) {
+    private fun write(
+        original: Packet, packet: ByteArray = original.bytes, n: Int = packet.size,
+        packets: Int = 1, priority: Boolean = false
+    ) {
         val start = synchronized(lock) {
             if (closed) throw IOException("Closed")
             val now = clock()
@@ -343,15 +338,18 @@ internal class CodedSender(
             close()
             throw IOException("Closed")
         }
-        val elapsed = clock() - start
+        val finish = clock()
+        val elapsed = finish - start
         synchronized(lock) {
+            if (closed) throw IOException("Closed")
+            if (original.kind == Kind.ACK) delays.record(finish - original.ready, packets, priority)
             metrics.wrote(n, elapsed)
             if (original === active) {
                 // A non-final split repeats the original 20 + 20 byte headers.
                 activeRemaining = if (n < activeRemaining) activeRemaining - n + 40 else 0
             } else promoted = null
             val previous = budget.limit
-            budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed)
+            budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed, original.kind == Kind.DATA, start)
             if (budget.limit > previous && metrics.waiting) lock.notifyAll()
         }
     }

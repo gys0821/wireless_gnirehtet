@@ -6,7 +6,10 @@ import java.io.InputStream
 // Only the relay reader uses this buffer, after the four-byte client ID.
 // Reading the IPv4 header can also fetch the body and subsequent packets
 // from the loopback socket. Never wait for another ACK to fill a record.
-internal class BluetoothRelay(input: InputStream, transport: Transport) : BufferedInputStream(input, 16_384) {
+// A single read can hold two full gnirehtet frames followed by an ACK.
+// A short read or a different alignment can still put the ACK outside.
+internal class BluetoothRelay(input: InputStream, transport: Transport) :
+    BufferedInputStream(input, 2 * 16_384 + ACK_SIZE) {
     private var coded = false
     private var maxBytes = ACK_SIZE
 
@@ -58,6 +61,19 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) : Buffer
     companion object {
         const val ACK_SIZE = 40
         const val CLASSIC_ACK_LIMIT = 8 * ACK_SIZE
+
+        // The caller has validated the complete IPv4 frame. Options on the
+        // IPv4 header, fragments and malformed transport headers fence FIFO.
+        fun canIdentify(b: ByteArray, size: Int = b.size, offset: Int = 0): Boolean {
+            if (b[offset].toInt() != 0x45 || b[offset + 6].toInt() and 0xbf != 0 ||
+                b[offset + 7].toInt() != 0) return false
+            return when (b[offset + 9].toInt()) {
+                6 -> size >= 40 && ((b[offset + 32].toInt() and 0xf0) shr 2) in 20..(size - 20)
+                17 -> size >= 28 && ((b[offset + 24].toInt() and 255) * 256 +
+                    (b[offset + 25].toInt() and 255)) == size - 20
+                else -> false
+            }
+        }
 
         // Both packets are TCP or UDP over ordinary IPv4. Compare protocol,
         // addresses and both ports without hashing or allocation.

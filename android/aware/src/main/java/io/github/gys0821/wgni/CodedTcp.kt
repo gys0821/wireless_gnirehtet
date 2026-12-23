@@ -132,6 +132,11 @@ internal class CodedTcp(
         return count
     }
 
+    // Classic may advance only an intact, option-free relay ACK past a
+    // split download. A damaged packet stays in its original FIFO position.
+    fun validAck(packet: ByteArray) =
+        packet.size == HEADERS && packet[33].toInt() == ACK && eligible(packet, packet.size)
+
     private fun eligible(packet: ByteArray, size: Int): Boolean {
         if (packet[0].toInt() != 0x45 || packet.word(2) != size || packet[9].toInt() != TCP) return false
         val fragment = packet.word(6)
