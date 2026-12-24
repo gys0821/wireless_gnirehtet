@@ -20,7 +20,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -43,16 +47,208 @@
+@@ -43,16 +47,289 @@
  // 20 bytes for IP headers, 20 bytes for TCP headers
  const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20 as u16;
 
@@ -29,6 +29,11 @@
 +const INITIAL_LIMIT: u16 = 4096;
 +// One 1500-byte IPv4/TCP packet before the first positive payload ACK.
 +const DNS_FIRST_FLIGHT: u16 = 1460;
++// While a DNS burst starts, allow two unproven flights across this client.
++// A progressing ACK admits another starter. No ACK is required after 600 ms.
++const START_SLOTS: usize = 2;
++const START_WAIT: Duration = Duration::from_millis(600);
++const FIN_ACK: u16 = tcp_header::FLAG_FIN | tcp_header::FLAG_ACK;
 +const RETRY_INTERVAL: Duration = Duration::from_millis(150);
 +
 +const FLOW_LIMIT: u16 = 32 * 1024;
@@ -46,6 +51,10 @@
 +pub struct ReadBudget {
 +    recent_queries: [Option<Instant>; 2],
 +    dns_until: Option<Instant>,
++    starts_until: Option<Instant>,
++    starts_used: usize,
++    starters: VecDeque<Weak<RefCell<TcpConnection>>>,
++    pub controls: Vec<Weak<RefCell<TcpConnection>>>,
 +    used: usize,
 +    full_since: Option<Instant>,
 +    pub blocked: Vec<Weak<RefCell<TcpConnection>>>,
@@ -59,6 +68,12 @@
 +    // extend the hint. This state belongs to just one relay client.
 +    pub(super) fn dns_query(&mut self, now: Instant) {
 +        if self.recent_queries[0].map_or(false, |old| now.duration_since(old) <= Duration::from_secs(1)) {
++            // Repeated queries may extend the per-flow hint but can never
++            // postpone the deadline of an existing FIFO.
++            if !self.dns_busy(now) && self.starters.is_empty() {
++                self.starts_until = Some(now + START_WAIT);
++                self.starts_used = 0;
++            }
 +            self.dns_until = Some(now + Duration::from_secs(2));
 +        }
 +        self.recent_queries = [self.recent_queries[1], Some(now)];
@@ -66,6 +81,27 @@
 +
 +    fn dns_busy(&self, now: Instant) -> bool {
 +        self.dns_until.map_or(false, |end| now < end)
++    }
++
++    fn start_deadline(&self, now: Instant) -> Option<Instant> {
++        self.starts_until.filter(|&until| now < until)
++    }
++
++    pub fn resume_starts(&mut self, selector: &mut Selector, now: Instant) {
++        if self.start_deadline(now).is_some() {
++            return;
++        }
++        self.starts_until = None;
++        self.starts_used = 0;
++        while let Some(weak) = self.starters.pop_front() {
++            if let Some(rc) = weak.upgrade() {
++                let mut flow = rc.borrow_mut();
++                flow.parked = false;
++                if !flow.closed {
++                    flow.update_interests(selector);
++                }
++            }
++        }
 +    }
 +
 +    fn take(&mut self, window: usize, idle: bool, progressing: bool) -> usize {
@@ -208,6 +244,45 @@
 +    }
 +}
 +
++// Store intent, never a stale packet. An ACK of newly committed upload
++// bytes is independent of a FIN waiting for receive-window sequence space.
++#[derive(Default)]
++struct PendingControl {
++    ack: bool,
++    fin: bool,
++    queued: bool,
++    since: Option<Instant>,
++}
++
++impl PendingControl {
++    fn request(&mut self, flags: u16, now: Instant) {
++        self.ack |= flags == tcp_header::FLAG_ACK;
++        self.fin |= flags == FIN_ACK;
++        self.since.get_or_insert(now);
++    }
++
++    fn next(&self, tcb: &Tcb) -> Option<u16> {
++        if self.fin && tcb.client_window > 0 &&
++            (tcb.fin_sequence_number.is_some() || tcb.remaining_client_window() > 0) {
++            Some(FIN_ACK)
++        } else if self.ack {
++            Some(tcp_header::FLAG_ACK)
++        } else {
++            None
++        }
++    }
++
++    fn accepted(&mut self, flags: u16) {
++        self.ack = false;
++        if flags == FIN_ACK {
++            self.fin = false;
++        }
++        if !self.fin {
++            self.since = None;
++        }
++    }
++}
++
  pub struct TcpConnection {
      self_weak: Weak<RefCell<TcpConnection>>,
      id: ConnectionId,
@@ -223,6 +298,12 @@
 +    budget: Rc<RefCell<ReadBudget>>,
 +    waiting: bool,
 +    credit: usize,
++    parked: bool,
++    start_slot: Option<Instant>,
++    control: PendingControl,
++    close_after_ack: bool,
++    fin_repeats: u8,
++    fin_until: Option<Instant>,
 +    // Only bytes sent on this connection, starting at the cumulative ACK.
 +    unacked: VecDeque<u8>,
 +    retry_timer: Option<Instant>,
@@ -230,7 +311,7 @@
      closed: bool,
      tcb: Tcb,
  }
-@@ -67,6 +263,17 @@
+@@ -67,6 +344,17 @@
      fin_sequence_number: Option<u32>,
      fin_received: bool,
      client_window: u16,
@@ -248,7 +329,7 @@
  }
 
  // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
-@@ -107,19 +314,153 @@
+@@ -107,21 +395,168 @@
              fin_sequence_number: None,
              fin_received: false,
              client_window: 0,
@@ -309,6 +390,20 @@
 +        }
 +    }
 +
++    // The sequence space advances only after actual local admission.
++    fn commit_fin(&mut self, now: Instant) {
++        debug_assert!(self.fin_sequence_number.is_none());
++        self.last_progress = now;
++        self.fin_sequence_number = Some(self.sequence_number.0);
++        self.sequence_number += Wrapping(1);
++        self.state = if self.state == TcpState::CloseWait {
++            TcpState::LastAck
+         } else {
+-            0
++            TcpState::FinWait1
++        };
++    }
++
 +    fn sent_payload(&mut self, bytes: u16, now: Instant) {
 +        if self.in_flight() == 0 {
 +            self.last_progress = now;
@@ -318,17 +413,16 @@
 +        self.sequence_number += Wrapping(u32::from(bytes));
 +        if self.probe.is_none() && self.in_flight() >= u32::from(self.download_limit / 2) {
 +            self.probe = Some((self.sequence_number.0, self.their_acknowledgement_number, now));
-+        }
-+    }
-+
+         }
+     }
+
 +    fn client_ack(&mut self, ack: u32, window: u16, now: Instant) -> bool {
 +        if self.state == TcpState::SynReceived {
 +            if ack != self.sequence_number.0 {
 +                return false;
 +            }
 +            self.last_reply = None;
-         } else {
--            0
++        } else {
 +            // Accept window updates, including reopening at the same ACK.
 +            // Never move the left edge backwards or beyond sent data.
 +            let advance = ack.wrapping_sub(self.their_acknowledgement_number);
@@ -403,13 +497,15 @@
 +            if now.duration_since(last) < RETRY_INTERVAL {
 +                return false;
 +            }
-         }
++        }
 +        self.last_reply = Some(now);
 +        true
-     }
-
++    }
++
      fn numbers(&self) -> String {
-@@ -136,6 +477,7 @@
+         format!(
+             "(seq={}, ack={})",
+@@ -136,6 +571,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
@@ -417,7 +513,7 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
-@@ -169,11 +511,18 @@
+@@ -169,11 +605,24 @@
              id,
              client,
              stream,
@@ -431,13 +527,19 @@
 +            budget,
 +            waiting: false,
 +            credit: 0,
++            parked: false,
++            start_slot: None,
++            control: PendingControl::default(),
++            close_after_ack: false,
++            fin_repeats: 0,
++            fin_until: None,
 +            unacked: VecDeque::new(),
 +            retry_timer: None,
 +            retry_blocked: false,
              closed: false,
              tcb: Tcb::new(),
          }));
-@@ -218,7 +567,7 @@
+@@ -218,7 +667,7 @@
      }
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
@@ -446,7 +548,7 @@
              let ready = event.readiness();
              if ready.is_readable() || ready.is_writable() {
                  if ready.is_writable() {
-@@ -229,7 +578,7 @@
+@@ -229,7 +678,7 @@
                          self.process_send(selector)?;
                      }
                  }
@@ -455,7 +557,7 @@
                      self.process_receive(selector)?;
                  }
                  if !self.closed {
-@@ -253,7 +602,7 @@
+@@ -253,7 +702,7 @@
          match self.client_to_network.write_to(&mut self.stream) {
              Ok(w) => {
                  if w != 0 {
@@ -464,7 +566,59 @@
 
                      if self.tcb.fin_received && self.client_to_network.is_empty() {
                          let client_rc = self.client.upgrade().expect("Expected client not found");
-@@ -299,25 +648,40 @@
+@@ -296,28 +745,97 @@
+         Ok(())
+     }
+
++    fn admit_start(&mut self, selector: &mut Selector, now: Instant) -> bool {
++        let mut budget = self.budget.borrow_mut();
++        let until = match budget.start_deadline(now) {
++            Some(at) if self.start_slot != Some(at) => at,
++            _ => return true,
++        };
++        if budget.starts_used < START_SLOTS {
++            budget.starts_used += 1;
++            self.start_slot = Some(until);
++            return true;
++        }
++        self.parked = true;
++        if budget.starters.is_empty() {
++            selector.wake_starts(&self.budget, until);
++        }
++        budget.starters.push_back(self.self_weak.clone());
++        false
++    }
++
++    // Slot identity includes the original deadline, so a delayed ACK cannot
++    // release a slot from a subsequent burst. No payload credit stays parked.
++    fn release_start(&mut self, selector: &mut Selector) {
++        if !self.parked && self.start_slot.is_none() {
++            return;
++        }
++        let mut budget = self.budget.borrow_mut();
++        if self.parked {
++            budget.starters.retain(|w| !w.ptr_eq(&self.self_weak));
++            self.parked = false;
++        }
++        let until = match self.start_slot.take() {
++            Some(at) if Some(at) == budget.start_deadline(Instant::now()) => at,
++            _ => return,
++        };
++        budget.starts_used -= 1;
++        while let Some(weak) = budget.starters.pop_front() {
++            if let Some(rc) = weak.upgrade() {
++                let mut next = rc.borrow_mut();
++                next.parked = false;
++                if !next.closed && next.may_read() {
++                    next.start_slot = Some(until);
++                    budget.starts_used += 1;
++                    next.update_interests(selector);
++                    break;
++                }
++            }
++        }
++    }
++
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process_receive(&mut self, selector: &mut Selector) -> io::Result<()> {
          assert!(
@@ -488,8 +642,13 @@
 +            self.budget.borrow_mut().take(window, self.unacked.is_empty(), self.tcb.fast_acks >= 2)
 +        };
 +        if reserved == 0 {
++            self.release_start(selector);
 +            self.waiting = true;
 +            self.budget.borrow_mut().waiters.push_back(self.self_weak.clone());
++            return Ok(());
++        }
++        if first && !self.admit_start(selector, now) {
++            self.budget.borrow_mut().release(selector, reserved);
 +            return Ok(());
 +        }
 +        let max_payload_length = Some(reserved.min(window));
@@ -513,7 +672,7 @@
              Ok(Some(ipv4_packet)) => {
                  match Self::send_to_client(&self.client, selector, &ipv4_packet) {
                      Ok(_) => {
-@@ -329,7 +693,8 @@
+@@ -329,7 +847,8 @@
                              len,
                              self.tcb.numbers()
                          );
@@ -523,7 +682,7 @@
                      }
                      Err(_) => {
                          // ask to the client to pull when its buffer is not full
-@@ -337,7 +702,10 @@
+@@ -337,7 +856,10 @@
                          let mut client = client_rc.borrow_mut();
                          let self_rc = self.self_weak.upgrade().unwrap();
                          client.register_pending_packet_source(self_rc);
@@ -535,7 +694,17 @@
                      }
                  };
              }
-@@ -367,8 +735,8 @@
+@@ -345,8 +867,8 @@
+                 self.eof(selector);
+             }
+             Err(err) => {
++                self.release_start(selector);
+                 if err.kind() == io::ErrorKind::WouldBlock {
+-                    // rethrow
+                     return Err(err);
+                 }
+                 cx_error!(
+@@ -367,8 +889,8 @@
          assert_eq!(self.tcb.state, TcpState::SynSent);
          self.tcb.state = TcpState::SynReceived;
          cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -545,15 +714,117 @@
      }
 
      fn send_to_client(
-@@ -419,6 +787,7 @@
+@@ -400,33 +922,88 @@
+         client_channel: &mut ClientChannel,
+         flags: u16,
+     ) {
+-        let ipv4_packet = Self::create_empty_response_packet(
+-            &self.id,
+-            &mut self.network_to_client,
+-            &self.tcb,
+-            flags,
+-        );
+-        if let Err(err) = client_channel.send_to_client(selector, &ipv4_packet) {
+-            // losing such an empty packet will not break the TCP connection
+-            cx_warn!(
+-                target: TAG,
+-                self.id,
+-                "Cannot send packet to client: {}",
+-                err
++        if flags == FIN_ACK || flags == tcp_header::FLAG_ACK {
++            self.control.request(flags, Instant::now());
++            if !self.control.queued {
++                self.flush_control(selector, client_channel);
++            }
++        } else {
++            let packet = Self::create_empty_response_packet(
++                &self.id, &mut self.network_to_client, &self.tcb, flags,
+             );
++            let _ = client_channel.send_to_client(selector, &packet);
+         }
+     }
 
-     fn eof(&mut self, selector: &mut Selector) {
-         self.send_empty_packet_to_client(selector, tcp_header::FLAG_FIN | tcp_header::FLAG_ACK);
-+        self.tcb.last_progress = Instant::now();
-         self.tcb.fin_sequence_number = Some(self.tcb.sequence_number.0);
-         self.tcb.sequence_number += Wrapping(1); // FIN counts for 1 byte
-         self.tcb.state = if self.tcb.state == TcpState::CloseWait {
-@@ -458,11 +827,130 @@
+-    fn eof(&mut self, selector: &mut Selector) {
+-        self.send_empty_packet_to_client(selector, tcp_header::FLAG_FIN | tcp_header::FLAG_ACK);
+-        self.tcb.fin_sequence_number = Some(self.tcb.sequence_number.0);
+-        self.tcb.sequence_number += Wrapping(1); // FIN counts for 1 byte
+-        self.tcb.state = if self.tcb.state == TcpState::CloseWait {
+-            TcpState::LastAck
++    fn flush_control(&mut self, selector: &mut Selector, channel: &mut ClientChannel) {
++        let flags = match self.control.next(&self.tcb) {
++            Some(flags) => flags,
++            None => return,
++        };
++        let now = Instant::now();
++        let flags = if flags == FIN_ACK && self.tcb.fin_sequence_number.is_some()
++            && !self.fin_live(now) {
++            self.control.fin = false;
++            self.control.ack = true;
++            tcp_header::FLAG_ACK
+         } else {
+-            TcpState::FinWait1
++            flags
+         };
+-        cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
++        let packet = Self::create_empty_response_packet(
++            &self.id, &mut self.network_to_client, &self.tcb, flags,
++        );
++        if channel.send_to_client(selector, &packet).is_err() {
++            self.control.queued = true;
++            self.budget.borrow_mut().controls.push(self.self_weak.clone());
++            return;
++        }
++        self.control.accepted(flags);
++        if flags == FIN_ACK {
++            if self.tcb.fin_sequence_number.is_none() {
++                self.tcb.commit_fin(now);
++            } else {
++                self.fin_repeats += 1;
++            }
++            self.arm_fin(selector, now);
++        }
++    }
++
++    pub fn retry_control(&mut self, selector: &mut Selector, channel: &mut ClientChannel) {
++        if !self.closed {
++            self.control.queued = false;
++            self.flush_control(selector, channel);
++            if self.close_after_ack && self.control.since.is_none() {
++                self.close(selector);
++            } else {
++                self.update_interests(selector);
++            }
++        }
++    }
++
++    fn eof(&mut self, selector: &mut Selector) {
++        if self.unacked.is_empty() {
++            self.release_start(selector);
++        }
++        self.send_empty_packet_to_client(selector, FIN_ACK);
++    }
++
++    fn fin_live(&self, now: Instant) -> bool {
++        matches!(self.tcb.state, TcpState::FinWait1 | TcpState::LastAck | TcpState::Closing)
++            && self.fin_repeats < 2 && self.tcb.client_window > 0
++            && self.fin_until.map_or(true, |end| now < end)
++    }
++
++    fn arm_fin(&mut self, selector: &mut Selector, now: Instant) {
++        // The existing payload timer owns recovery until the left edge
++        // reaches FIN. Neither a zero window nor a local refusal spends a try.
++        if self.unacked.is_empty() && self.fin_live(now)
++            && self.tcb.fin_sequence_number == Some(self.tcb.their_acknowledgement_number)
++            && !self.control.fin
++        {
++            let end = *self.fin_until.get_or_insert(now + RETRY_LIFETIME);
++            let when = now + self.tcb.delivery.timeout() * (1 << self.fin_repeats);
++            self.set_timer(selector, if when < end { Some(when) } else { None });
++        }
+     }
+
+     #[inline]
+@@ -458,11 +1035,139 @@
 
      fn update_headers(packetizer: &mut Packetizer, tcb: &Tcb, flags: u16) {
          let mut tcp_header = Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -600,7 +871,9 @@
 +    }
 +
 +    fn arm_retry(&mut self, selector: &mut Selector, now: Instant) {
-+        if self.may_retry(now) {
++        if self.unacked.is_empty() {
++            self.arm_fin(selector, now);
++        } else if self.may_retry(now) {
 +            let delay = self.tcb.delivery.timeout() * (1 << self.tcb.repeats);
 +            let when = now + delay;
 +            if when < self.tcb.gap_since.unwrap() + RETRY_LIFETIME {
@@ -611,6 +884,13 @@
 +
 +    pub fn on_retry_timer(&mut self, selector: &mut Selector, now: Instant) {
 +        self.retry_timer = None;
++        if self.unacked.is_empty() {
++            if self.fin_live(now) &&
++                self.tcb.fin_sequence_number == Some(self.tcb.their_acknowledgement_number) {
++                self.send_empty_packet_to_client(selector, FIN_ACK);
++            }
++            return;
++        }
 +        if let Some(client) = self.client.upgrade() {
 +            self.repeat_prefix(selector, &mut client.borrow_mut().channel(), now);
 +        }
@@ -685,7 +965,7 @@
      fn handle_packet(
          &mut self,
          selector: &mut Selector,
-@@ -483,8 +971,30 @@
+@@ -483,8 +1188,30 @@
          let expected_packet =
              (self.tcb.acknowledgement_number + Wrapping(self.client_to_network.size() as u32)).0;
          if tcp_header.sequence_number() != expected_packet {
@@ -718,7 +998,7 @@
              cx_warn!(
                  target: TAG,
                  self.id,
-@@ -497,9 +1007,6 @@
+@@ -497,9 +1224,6 @@
              return;
          }
 
@@ -728,7 +1008,7 @@
          cx_debug!(
              target: TAG,
              self.id,
-@@ -514,6 +1021,41 @@
+@@ -514,6 +1238,58 @@
          }
 
          if tcp_header.is_ack() {
@@ -744,6 +1024,9 @@
 +                return;
 +            }
 +            let advance = (ack.wrapping_sub(previous) as usize).min(self.unacked.len());
++            if advance != 0 || self.tcb.client_window == 0 && self.unacked.is_empty() {
++                self.release_start(selector);
++            }
 +            if advance != 0 {
 +                self.unacked.drain(..advance);
 +                if self.unacked.capacity() > 4096.max(self.unacked.len() * 4) {
@@ -756,6 +1039,20 @@
 +            }
 +            if advance != 0 || (self.credit != 0 && self.tcb.remaining_client_window() == 0) {
 +                self.release(selector, advance);
++            }
++            // A delayed FIN ACK and window reopening may coincide. Discard
++            // the refused retry before it can consume another sequence.
++            if self.control.fin && self.tcb.fin_sequence_number == Some(ack.wrapping_sub(1)) {
++                self.control.fin = false;
++                if !self.control.ack {
++                    self.control.since = None;
++                    if self.control.queued {
++                        self.budget.borrow_mut().controls.retain(|w| !w.ptr_eq(&self.self_weak));
++                        self.control.queued = false;
++                    }
++                }
++            } else if self.control.fin && !self.control.queued && self.tcb.client_window > 0 {
++                self.flush_control(selector, client_channel);
 +            }
 +            let len = ipv4_packet.payload().unwrap().len();
 +            if ack == previous && same_window && tcp_header.flags() == tcp_header::FLAG_ACK && len == 0 {
@@ -770,7 +1067,7 @@
              cx_debug!(
                  target: TAG,
                  self.id,
-@@ -524,12 +1066,15 @@
+@@ -524,12 +1300,15 @@
              self.handle_ack(selector, client_channel, ipv4_packet);
          }
 
@@ -788,7 +1085,7 @@
                  cx_debug!(target: TAG, self.id, "Received ACK of FIN");
                  self.handle_fin_ack(selector);
              }
-@@ -593,6 +1138,13 @@
+@@ -593,6 +1372,13 @@
              // duplicate SYN with different sequence number
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
              self.close(selector);
@@ -802,7 +1099,7 @@
          }
      }
 
-@@ -605,6 +1157,7 @@
+@@ -605,6 +1391,7 @@
          );
 
          self.tcb.fin_received = true;
@@ -810,7 +1107,7 @@
          if self.client_to_network.is_empty() {
              cx_debug!(
                  target: TAG,
-@@ -620,17 +1173,16 @@
+@@ -620,24 +1407,23 @@
          self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
          if self.tcb.state == TcpState::Established {
@@ -838,7 +1135,36 @@
          } else if self.tcb.state == TcpState::FinWait1 {
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
              self.tcb.state = TcpState::Closing;
-@@ -674,7 +1226,7 @@
+             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
+         } else if self.tcb.state == TcpState::FinWait2 {
+             self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
+-            self.close(selector);
++            self.finish_after_ack(selector);
+         } else {
+             cx_warn!(
+                 target: TAG,
+@@ -648,9 +1434,19 @@
+         }
+     }
+
++    fn finish_after_ack(&mut self, selector: &mut Selector) {
++        if self.control.since.is_some() {
++            self.close_after_ack = true;
++            self.tcb.state = TcpState::Closing;
++        } else {
++            self.close(selector);
++        }
++    }
++
+     fn handle_fin_ack(&mut self, selector: &mut Selector) {
++        self.cancel_retry(selector);
+         if self.tcb.state == TcpState::LastAck || self.tcb.state == TcpState::Closing {
+-            self.close(selector);
++            self.finish_after_ack(selector);
+         } else if self.tcb.state == TcpState::FinWait1 {
+             self.tcb.state = TcpState::FinWait2;
+             cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
+@@ -674,7 +1470,7 @@
          if self.tcb.state == TcpState::SynReceived {
              self.tcb.state = TcpState::Established;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -847,7 +1173,7 @@
          }
 
          if log_enabled!(target: TAG, Level::Trace) {
-@@ -730,7 +1282,41 @@
+@@ -730,7 +1526,41 @@
          ipv4_packet
      }
 
@@ -889,14 +1215,15 @@
          assert!(!self.closed);
          let mut ready = Ready::empty();
          if self.tcb.state == TcpState::SynSent {
-@@ -745,7 +1331,19 @@
+@@ -745,7 +1575,20 @@
              }
          }
          cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
 -        if self.interests != ready {
 +        // EPOLLHUP ignores the interest mask after a half-close. Do not
 +        // discard a server response when the peer's window is still zero.
-+        if self.tcb.state == TcpState::CloseWait && ready.is_empty() {
++        if ready.is_empty() && (self.tcb.state == TcpState::CloseWait ||
++            self.control.fin || self.tcb.state.is_closed()) {
 +            self.stop_polling(selector);
 +        } else if !self.registered {
 +            let rc = self.self_weak.upgrade().unwrap();
@@ -910,16 +1237,17 @@
              // interests must be changed
              self.interests = ready;
              selector
-@@ -758,7 +1356,7 @@
+@@ -758,7 +1601,8 @@
          if !self.tcb.state.is_connected() || self.tcb.state.is_closed() {
              return false;
          }
 -        if self.packet_for_client_length.is_some() {
-+        if self.waiting || !self.pending_payload.is_empty() {
++        if self.parked || self.control.fin ||
++            self.waiting || !self.pending_payload.is_empty() {
              // a packet is already pending
              return false;
          }
-@@ -790,22 +1388,18 @@
+@@ -790,22 +1634,23 @@
      fn close(&mut self, selector: &mut Selector) {
          cx_info!(target: TAG, self.id, "Close");
          self.closed = true;
@@ -934,6 +1262,10 @@
 -            );
 -        }
 +        self.cancel_retry(selector);
++        self.release_start(selector);
++        if self.control.queued {
++            self.budget.borrow_mut().controls.retain(|w| !w.ptr_eq(&self.self_weak));
++        }
 +        let held = self.unacked.len() + self.pending_payload.len();
 +        self.pending_payload = VecDeque::new();
 +        self.release(selector, held);
@@ -946,11 +1278,12 @@
 -        // no external timeout expiration
 -        false
 +        self.tcb.stalled(Instant::now())
++            || self.control.since.map_or(false, |since| since.elapsed() >= IDLE_CLOSE)
 +            || (!self.pending_payload.is_empty() && self.tcb.last_progress.elapsed() >= IDLE_CLOSE)
      }
 
      fn is_closed(&self) -> bool {
-@@ -814,27 +1408,279 @@
+@@ -814,27 +1659,348 @@
  }
 
  impl PacketSource for TcpConnection {
@@ -1012,6 +1345,75 @@
 +        assert!(tcb.client_ack(seq, u16::MAX, Instant::now()));
 +        tcb.state = TcpState::Established;
 +        tcb
++    }
++
++    #[test]
++    fn deferred_fin_cannot_block_upload_acks_or_reset_its_deadline() {
++        let mut tcb = established(41);
++        let mut control = PendingControl::default();
++        let now = Instant::now();
++        tcb.last_progress = now - IDLE_CLOSE;
++        control.request(FIN_ACK, now);
++        assert_eq!(control.next(&tcb), Some(FIN_ACK));
++        // Refuse local admission, then close the download window. The
++        // server can still receive uploads and must ACK them immediately.
++        assert!(tcb.client_ack(41, 0, now));
++        assert_eq!(control.next(&tcb), None);
++        for i in 1..=3 {
++            control.request(tcp_header::FLAG_ACK, now + Duration::from_secs(i));
++            assert_eq!(control.next(&tcb), Some(tcp_header::FLAG_ACK));
++            control.accepted(tcp_header::FLAG_ACK);
++            assert_eq!(control.next(&tcb), None);
++            assert_eq!(control.since, Some(now));
++        }
++        assert!(tcb.client_ack(41, 1, now));
++        assert_eq!(control.next(&tcb), Some(FIN_ACK));
++        control.accepted(FIN_ACK);
++        assert_eq!(control.next(&tcb), None);
++        assert_eq!(control.since, None);
++    }
++
++    #[test]
++    fn only_accepted_fin_consumes_the_wrapping_sequence() {
++        for &passive in &[false, true] {
++            let mut tcb = established(u32::MAX);
++            let now = Instant::now();
++            if passive {
++                tcb.state = TcpState::CloseWait;
++            }
++            // A locally refused FIN cannot be ACKed ahead of the wire.
++            assert!(!tcb.client_ack(0, 1024, now));
++            assert_eq!(tcb.fin_sequence_number, None);
++            tcb.commit_fin(now);
++            assert_eq!(tcb.state, if passive { TcpState::LastAck } else { TcpState::FinWait1 });
++            assert_eq!(tcb.fin_sequence_number, Some(u32::MAX));
++            assert_eq!(tcb.in_flight(), 1);
++            assert!(tcb.client_ack(u32::MAX, 0, now));
++            assert_eq!(tcb.in_flight(), 1);
++            assert!(tcb.client_ack(0, 1024, now));
++            assert_eq!(tcb.in_flight(), 0);
++            assert!(!tcb.client_ack(u32::MAX, 1024, now));
++            assert!(!tcb.client_ack(1, 1024, now));
++        }
++    }
++
++    #[test]
++    fn dns_start_gate_is_shorter_than_the_hint_and_cannot_slide() {
++        let mut budget = ReadBudget::default();
++        let now = Instant::now();
++        for i in 0..10 {
++            budget.dns_query(now + Duration::from_millis(i * 100));
++        }
++        let until = now + Duration::from_millis(800);
++        assert_eq!(budget.start_deadline(until - Duration::from_millis(1)), Some(until));
++        assert_eq!(budget.start_deadline(until), None);
++        assert!(budget.dns_busy(until));
++        assert_eq!(ReadBudget::default().start_deadline(now), None);
++        let later = now + Duration::from_secs(4);
++        for _ in 0..3 {
++            budget.dns_query(later);
++        }
++        assert_eq!(budget.start_deadline(later), Some(later + START_WAIT));
 +    }
 +
 +    #[test]
@@ -1312,7 +1714,20 @@
  use log::*;
  use mio::net::TcpStream;
  use mio::{Event, PollOpt, Ready, Token};
-@@ -31,9 +32,23 @@
+@@ -21,7 +22,11 @@
+ use std::io::{self, Write};
+ use std::mem;
+ use std::net::Shutdown;
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
++use std::collections::VecDeque;
++use std::time::{Duration, Instant};
++use super::connection::Connection;
++use super::udp_connection::UdpConnection;
+
+ use super::binary;
+ use super::close_listener::CloseListener;
+@@ -31,10 +36,38 @@
  use super::router::Router;
  use super::selector::Selector;
  use super::stream_buffer::StreamBuffer;
@@ -1333,10 +1748,25 @@
 +    }
 +}
 +
++const UDP_WAIT: Duration = Duration::from_secs(1);
++const UDP_BYTES: usize = 16 * 1024;
++const UDP_COUNT: usize = 16;
++const UDP_SMALL: usize = 1500;
++
++struct DeferredUdp {
++    flow: Weak<RefCell<UdpConnection>>,
++    packet: Vec<u8>,
++    expires: Instant,
++}
++
  pub struct Client {
++    self_weak: Weak<RefCell<Client>>,
++    udp: VecDeque<DeferredUdp>,
++    udp_bytes: usize,
      id: u32,
      stream: TcpStream,
-@@ -79,12 +94,15 @@
+     interests: Ready,
+@@ -79,12 +112,15 @@
          selector: &mut Selector,
          ipv4_packet: &Ipv4Packet,
      ) -> io::Result<()> {
@@ -1347,14 +1777,44 @@
              Ok(())
          } else {
 -            warn!(target: TAG, "Client buffer full");
-+            // UDP refusals are final drops, reported in aggregate by the relay.
++            // UDP refusals are accounted separately from TCP deferrals.
 +            if !matches!(ipv4_packet.transport_header(), Some(TransportHeader::Udp(_))) {
 +                warn!(target: TAG, "Client buffer full");
 +            }
              Err(io::Error::new(
                  io::ErrorKind::WouldBlock,
                  "Client buffer full",
-@@ -196,7 +214,8 @@
+@@ -119,6 +155,9 @@
+         let interests = Ready::writable();
+         let rc = Rc::new(RefCell::new(Self {
+             id,
++            self_weak: Weak::new(),
++            udp: VecDeque::new(),
++            udp_bytes: 0,
+             stream,
+             interests,
+             token: Token(0), // default value, will be set afterwards
+@@ -133,6 +172,7 @@
+
+         {
+             let mut self_ref = rc.borrow_mut();
++            self_ref.self_weak = Rc::downgrade(&rc);
+             // set client as router owner
+             self_ref.router.set_client(Rc::downgrade(&rc));
+
+@@ -166,6 +206,11 @@
+
+     fn close(&mut self, selector: &mut Selector) {
+         self.closed = true;
++        selector.set_udp(&self.self_weak, self.udp.front().map(|p| p.expires), None);
++        for _ in self.udp.drain(..) {
++            selector.udp.retired(false, false);
++        }
++        self.udp_bytes = 0;
+         selector.deregister(&self.stream, self.token).unwrap();
+         // shutdown only (there is no close), the socket will be closed on drop
+         if self.stream.shutdown(Shutdown::Both).is_err() {
+@@ -196,7 +241,8 @@
              if !self.closed && ready.is_readable() {
                  self.process_receive(selector)?;
              }
@@ -1364,12 +1824,25 @@
                  self.update_interests(selector);
              }
          }
-@@ -223,7 +242,17 @@
+@@ -222,8 +268,29 @@
+                 }
              }
          } else {
-             match self.write() {
+-            match self.write() {
 -                Ok(_) => self.process_pending(selector),
++            match self.network_to_client.write_to(&mut self.stream) {
++                Ok(0) => (),
 +                Ok(_) => {
++                    for weak in self.router.take_controls() {
++                        if let Some(flow) = weak.upgrade() {
++                            let mut flow = flow.borrow_mut();
++                            flow.retry_control(selector, &mut self.channel());
++                            if flow.is_closed() {
++                                self.router.remove(&*flow);
++                            }
++                        }
++                    }
++                    self.drain_udp(selector, Instant::now(), true);
 +                    // Only a successful drain can make room for a refused
 +                    // retransmission. Rebuild from current ACK/window state.
 +                    for weak in self.router.take_blocked_retries() {
@@ -1383,7 +1856,7 @@
                  Err(err) => {
                      error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
                      self.close(selector);
-@@ -258,17 +287,7 @@
+@@ -258,17 +325,7 @@
          selector: &mut Selector,
          ipv4_packet: &Ipv4Packet,
      ) -> io::Result<()> {
@@ -1402,7 +1875,66 @@
      }
 
      pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
-@@ -300,6 +319,11 @@
+@@ -291,15 +348,67 @@
+         self.client_to_network.read_from(&mut self.stream)
+     }
+
+-    fn write(&mut self) -> io::Result<()> {
+-        self.network_to_client.write_to(&mut self.stream)?;
+-        Ok(())
++    // At most one complete response per paused socket. The only owner is
++    // this authenticated relay client, so another session cannot inherit it.
++    pub(super) fn defer_udp(&mut self, selector: &mut Selector,
++                            flow: Weak<RefCell<UdpConnection>>, bytes: &[u8]) -> bool {
++        if self.closed || bytes.len() > UDP_SMALL || self.udp.len() >= UDP_COUNT ||
++            self.udp_bytes + bytes.len() > UDP_BYTES {
++            return false;
++        }
++        let expires = Instant::now() + UDP_WAIT;
++        if self.udp.is_empty() {
++            selector.set_udp(&self.self_weak, None, Some(expires));
++        }
++        self.udp_bytes += bytes.len();
++        self.udp.push_back(DeferredUdp { flow, packet: bytes.to_vec(), expires });
++        selector.udp.deferred();
++        true
++    }
++
++    pub(super) fn expire_udp(&mut self, selector: &mut Selector, now: Instant) {
++        self.drain_udp(selector, now, false);
++    }
++
++    fn drain_udp(&mut self, selector: &mut Selector, now: Instant, writable: bool) {
++        let old = match self.udp.front() {
++            Some(p) => p.expires,
++            None => return,
++        };
++        let mut sent = 0;
++        while let Some(front) = self.udp.front() {
++            let expired = now >= front.expires;
++            let flow = front.flow.upgrade().filter(|f| !f.borrow().is_closed());
++            let deliver = flow.is_some() && !expired;
++            if deliver {
++                // Only a positive stream write may release queued packets.
++                // Yield to TCP after four datagrams, even on a large drain.
++                if !writable || sent == 4 ||
++                    self.network_to_client.remaining() < front.packet.len() {
++                    break;
++                }
++                self.network_to_client.read_from(&front.packet);
++                sent += 1;
++            }
++            self.udp_bytes -= front.packet.len();
++            self.udp.pop_front();
++            selector.udp.retired(deliver, expired);
++            if let Some(flow) = flow {
++                flow.borrow_mut().resume(selector);
++            }
++        }
++        selector.set_udp(&self.self_weak, Some(old), self.udp.front().map(|p| p.expires));
+     }
+
+     fn push_to_network(&mut self, selector: &mut Selector) {
          while self.push_one_packet_to_network(selector) {
              self.client_to_network.next();
          }
@@ -1414,7 +1946,7 @@
      }
 
      fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> bool {
-@@ -323,27 +347,18 @@
+@@ -323,27 +432,18 @@
          let mut vec = Vec::new();
          mem::swap(&mut self.pending_packet_sources, &mut vec);
          for pending in vec.into_iter() {
@@ -1529,10 +2061,14 @@
          }
      }
 
-@@ -49,6 +72,10 @@
+@@ -49,6 +72,14 @@
          self.client = client;
      }
 
++    pub fn take_controls(&self) -> Vec<Weak<RefCell<TcpConnection>>> {
++        std::mem::take(&mut self.budget.borrow_mut().controls)
++    }
++
 +    pub fn take_blocked_retries(&self) -> Vec<Weak<RefCell<TcpConnection>>> {
 +        std::mem::take(&mut self.budget.borrow_mut().blocked)
 +    }
@@ -1540,7 +2076,7 @@
      pub fn send_to_network(
          &mut self,
          selector: &mut Selector,
-@@ -58,6 +85,9 @@
+@@ -58,6 +89,9 @@
          if ipv4_packet.is_valid() {
              match self.connection(selector, ipv4_packet) {
                  Ok(index) => {
@@ -1550,7 +2086,7 @@
                      let closed = {
                          let connection_ref = &self.connections[index];
                          let mut connection = connection_ref.borrow_mut();
-@@ -104,7 +134,7 @@
+@@ -104,7 +138,7 @@
              Some(index) => index,
              None => {
                  let connection =
@@ -1559,7 +2095,7 @@
                  let index = self.connections.len();
                  self.connections.push(connection);
                  index
-@@ -114,6 +144,7 @@
+@@ -114,6 +148,7 @@
      }
 
      fn create_connection(
@@ -1567,7 +2103,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
-@@ -126,6 +157,7 @@
+@@ -126,6 +161,7 @@
                  selector,
                  id,
                  client,
@@ -1575,7 +2111,7 @@
                  ipv4_header,
                  transport_header,
              )?),
-@@ -196,3 +228,42 @@
+@@ -196,3 +232,42 @@
          }
      }
  }
@@ -1620,12 +2156,13 @@
 +}
 --- a/relay-rust/src/relay/selector.rs
 +++ b/relay-rust/src/relay/selector.rs
-@@ -14,12 +14,17 @@
+@@ -14,12 +14,18 @@
   * limitations under the License.
   */
 
 +// Modified by WGNI for monotonic, cancellable download deadlines.
-+use super::tcp_connection::TcpConnection;
++use super::client::Client;
++use super::tcp_connection::{ReadBudget, TcpConnection};
 +use super::udp_connection::UdpStats;
 +use std::cell::RefCell;
 +use std::collections::BTreeMap;
@@ -1640,27 +2177,41 @@
 
  const TAG: &str = "Selector";
 
-@@ -38,6 +43,10 @@
+@@ -36,8 +42,18 @@
+     }
+ }
 
++enum Wake {
++    Retry(Weak<RefCell<TcpConnection>>),
++    Udp(Weak<RefCell<Client>>),
++    Starts(Weak<RefCell<ReadBudget>>),
++}
++
  pub struct Selector {
      poll: Poll,
 +    pub(super) udp: UdpStats,
-+    // Each live download owns at most one entry. Its weak address is stable
-+    // across deregistration/re-registration of half-closed upstream sockets.
-+    retries: BTreeMap<(Instant, usize), Weak<RefCell<TcpConnection>>>,
++    // One monotonic deadline per owner. Weak addresses remain unique and
++    // stable across socket deregistration, cancellation and reconnection.
++    retries: BTreeMap<(Instant, usize), Wake>,
      handlers: Slab<Rc<dyn EventHandler>>,
      // tokens to be removed after all the current poll events are executed
      tokens_to_remove: Vec<Token>,
-@@ -47,6 +56,8 @@
+@@ -45,8 +61,14 @@
+
+ impl Selector {
      pub fn create() -> io::Result<Self> {
++        let udp = UdpStats::default();
++        if std::env::var("WGNI_UDP_STATS").as_deref() == Ok("1") {
++            udp.print();
++        }
          Ok(Self {
              poll: Poll::new()?,
-+            udp: UdpStats::default(),
++            udp,
 +            retries: BTreeMap::new(),
              handlers: Slab::with_capacity(1024),
              tokens_to_remove: Vec::new(),
          })
-@@ -103,7 +114,30 @@
+@@ -103,7 +125,45 @@
          self.tokens_to_remove.clear();
      }
 
@@ -1671,8 +2222,23 @@
 +            self.retries.remove(&(at, id));
 +        }
 +        if let Some(at) = new {
-+            self.retries.insert((at, id), owner.clone());
++            self.retries.insert((at, id), Wake::Retry(owner.clone()));
 +        }
++    }
++
++    pub fn set_udp(&mut self, owner: &Weak<RefCell<Client>>,
++                   old: Option<Instant>, new: Option<Instant>) {
++        let id = owner.as_ptr() as usize;
++        if let Some(at) = old {
++            self.retries.remove(&(at, id));
++        }
++        if let Some(at) = new {
++            self.retries.insert((at, id), Wake::Udp(owner.clone()));
++        }
++    }
++
++    pub fn wake_starts(&mut self, owner: &Rc<RefCell<ReadBudget>>, at: Instant) {
++        self.retries.insert((at, owner.as_ptr() as usize), Wake::Starts(Rc::downgrade(owner)));
 +    }
 +
      pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
@@ -1691,7 +2257,7 @@
          self.poll.poll(events, timeout)
      }
 
-@@ -118,6 +152,21 @@
+@@ -118,6 +178,29 @@
              handler.on_ready(self, event);
          }
 
@@ -1703,8 +2269,16 @@
 +                Some(&k) if k.0 <= now => k,
 +                _ => break,
 +            };
-+            if let Some(flow) = self.retries.remove(&key).and_then(|w| w.upgrade()) {
-+                flow.borrow_mut().on_retry_timer(self, now);
++            match self.retries.remove(&key).unwrap() {
++                Wake::Retry(w) => if let Some(flow) = w.upgrade() {
++                    flow.borrow_mut().on_retry_timer(self, now);
++                },
++                Wake::Udp(w) => if let Some(client) = w.upgrade() {
++                    client.borrow_mut().expire_udp(self, now);
++                },
++                Wake::Starts(w) => if let Some(budget) = w.upgrade() {
++                    budget.borrow_mut().resume_starts(self, now);
++                },
 +            }
 +        }
 +
@@ -1851,7 +2425,7 @@
  use super::client::{Client, ClientChannel};
  use super::connection::{Connection, ConnectionId};
  use super::datagram_buffer::DatagramBuffer;
-@@ -33,7 +34,87 @@
+@@ -33,17 +34,123 @@
  use super::selector::Selector;
  use super::transport_header::TransportHeader;
 
@@ -1867,6 +2441,9 @@
 +    read_errors: u64,
 +    queue_drops: u64,
 +    client_drops: u64,
++    client_deferred: u64,
++    client_recovered: u64,
++    client_expired: u64,
 +    dirty: bool,
 +    next_report: Option<Instant>,
 +}
@@ -1918,6 +2495,21 @@
 +        }
 +    }
 +
++    pub(super) fn deferred(&mut self) {
++        self.dirty = true;
++        self.client_deferred += 1;
++    }
++
++    pub(super) fn retired(&mut self, sent: bool, expired: bool) {
++        self.dirty = true;
++        if sent {
++            self.client_recovered += 1;
++        } else {
++            self.client_drops += 1;
++            self.client_expired += u64::from(expired);
++        }
++    }
++
 +    pub(super) fn report_after(&self, now: Instant) -> Option<Duration> {
 +        if !self.dirty {
 +            return None;
@@ -1929,18 +2521,28 @@
 +        if self.report_after(now) != Some(Duration::ZERO) {
 +            return;
 +        }
-+        info!(target: "UdpStats",
-+            "send_would_block={} send_retries={} send_recovered={} send_errors={} read_errors={} queue_drops={} client_drops={}",
-+            self.send_would_block, self.send_retries, self.send_recovered, self.send_errors,
-+            self.read_errors, self.queue_drops, self.client_drops);
++        self.print();
 +        self.next_report = Some(now + Duration::from_secs(30));
 +        self.dirty = false;
++    }
++
++    pub(super) fn print(&self) {
++        info!(target: "UdpStats",
++            "send_would_block={} send_retries={} send_recovered={} send_errors={} read_errors={} queue_drops={} client_drops={} client_deferred={} client_recovered={} client_expired={}",
++            self.send_would_block, self.send_retries, self.send_recovered, self.send_errors,
++            self.read_errors, self.queue_drops, self.client_drops,
++            self.client_deferred, self.client_recovered, self.client_expired);
 +    }
 +}
 
  pub const IDLE_TIMEOUT_SECONDS: u64 = 2 * 60;
 
-@@ -44,6 +125,7 @@
+ pub struct UdpConnection {
++    self_weak: Weak<RefCell<UdpConnection>>,
++    paused: bool,
+     id: ConnectionId,
+     client: Weak<RefCell<Client>>,
+     socket: UdpSocket,
      interests: Ready,
      token: Token,
      client_to_network: DatagramBuffer,
@@ -1948,7 +2550,7 @@
      network_to_client: Packetizer,
      closed: bool,
      idle_since: Instant,
-@@ -58,7 +140,6 @@
+@@ -58,17 +165,19 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
@@ -1956,7 +2558,12 @@
          let socket = Self::create_socket(&id)?;
          let packetizer = Packetizer::new(&ipv4_header, &transport_header);
          let interests = Ready::readable();
-@@ -69,6 +150,7 @@
+         let rc = Rc::new(RefCell::new(Self {
+             id,
++            self_weak: Weak::new(),
++            paused: false,
+             client,
+             socket,
              interests,
              token: Token(0), // default value, will be set afterwards
              client_to_network: DatagramBuffer::new(4 * MAX_PACKET_LENGTH),
@@ -1964,7 +2571,15 @@
              network_to_client: packetizer,
              closed: false,
              idle_since: Instant::now(),
-@@ -103,121 +185,42 @@
+@@ -77,6 +186,7 @@
+         {
+             let mut self_ref = rc.borrow_mut();
+
++            self_ref.self_weak = Rc::downgrade(&rc);
+             let rc2 = rc.clone();
+             // must anotate selector type: https://stackoverflow.com/a/44004103/1987178
+             let handler =
+@@ -103,130 +213,62 @@
      }
 
      fn on_ready(&mut self, selector: &mut Selector, event: Event) {
@@ -1997,8 +2612,16 @@
 -                }
 -            } else {
 -                // error or hup
--                self.close(selector);
--            }
++        self.touch();
++        let ready = event.readiness();
++        if !ready.is_readable() && !ready.is_writable() {
++            self.close(selector);
++        } else {
++            if ready.is_writable() && selector.udp.send(
++                &mut self.client_to_network, &mut self.socket, &mut self.retrying
++            ).is_err() {
+                 self.close(selector);
+             }
 -            if self.closed {
 -                // on_ready is not called from the router, so the connection must remove itself
 -                self.remove_from_router();
@@ -2018,42 +2641,18 @@
 -                if err.kind() == io::ErrorKind::WouldBlock {
 -                    // rethrow
 -                    return Err(err);
--                }
--                cx_error!(
--                    target: TAG,
--                    self.id,
--                    "Cannot write: [{:?}] {}",
--                    err.kind(),
--                    err
--                );
-+        self.touch();
-+        let ready = event.readiness();
-+        if !ready.is_readable() && !ready.is_writable() {
-+            self.close(selector);
-+        } else {
-+            if ready.is_writable() && selector.udp.send(
-+                &mut self.client_to_network, &mut self.socket, &mut self.retrying
-+            ).is_err() {
-                 self.close(selector);
-             }
--        }
--        Ok(())
--    }
--
--    // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
--    fn process_receive(&mut self, selector: &mut Selector) -> io::Result<()> {
--        match self.read(selector) {
--            Ok(_) => (),
--            Err(err) => {
--                if err.kind() == io::ErrorKind::WouldBlock {
--                    // rethrow
--                    return Err(err);
-+            if !self.closed && ready.is_readable() {
++            if !self.closed && !self.paused && ready.is_readable() {
 +                match self.network_to_client.packetize(&mut self.socket) {
 +                    Ok(packet) => {
 +                        let client = self.client.upgrade().expect("Expected client not found");
-+                        let sent = client.borrow_mut().send_to_client(selector, &packet);
-+                        selector.udp.delivered(sent);
++                        let mut client = client.borrow_mut();
++                        let sent = client.send_to_client(selector, &packet);
++                        if sent.as_ref().err().map(|e| e.kind()) == Some(io::ErrorKind::WouldBlock)
++                            && client.defer_udp(selector, self.self_weak.clone(), packet.raw()) {
++                            self.paused = true;
++                        } else {
++                            selector.udp.delivered(sent);
++                        }
 +                    }
 +                    Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => (),
 +                    Err(_) => {
@@ -2065,7 +2664,7 @@
 -                cx_error!(
 -                    target: TAG,
 -                    self.id,
--                    "Cannot read: [{:?}] {}",
+-                    "Cannot write: [{:?}] {}",
 -                    err.kind(),
 -                    err
 -                );
@@ -2075,6 +2674,34 @@
 -        Ok(())
 -    }
 -
+-    // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
+-    fn process_receive(&mut self, selector: &mut Selector) -> io::Result<()> {
+-        match self.read(selector) {
+-            Ok(_) => (),
+-            Err(err) => {
+-                if err.kind() == io::ErrorKind::WouldBlock {
+-                    // rethrow
+-                    return Err(err);
+-                }
+-                cx_error!(
+-                    target: TAG,
+-                    self.id,
+-                    "Cannot read: [{:?}] {}",
+-                    err.kind(),
+-                    err
+-                );
+-                self.close(selector);
+-            }
++        if self.closed {
++            self.remove_from_router();
++        } else {
++            // Recompute even when readable and writable arrived together
++            // and the read was spurious. Never leave an empty queue writable.
++            self.update_interests(selector);
+         }
+-        Ok(())
+     }
+
 -    fn read(&mut self, selector: &mut Selector) -> io::Result<()> {
 -        let ipv4_packet = self.network_to_client.packetize(&mut self.socket)?;
 -        let client_rc = self.client.upgrade().expect("Expected client not found");
@@ -2099,11 +2726,9 @@
 -                }
 -            }
 -            Err(_) => cx_warn!(target: TAG, self.id, "Cannot send to client, drop packet"),
-+        if self.closed {
-+            self.remove_from_router();
-+        } else {
-+            // Recompute even when readable and writable arrived together
-+            // and the read was spurious. Never leave an empty queue writable.
++    pub(super) fn resume(&mut self, selector: &mut Selector) {
++        if !self.closed {
++            self.paused = false;
 +            self.update_interests(selector);
          }
 -        Ok(())
@@ -2115,15 +2740,20 @@
      }
 
      fn update_interests(&mut self, selector: &mut Selector) {
-@@ -226,7 +229,6 @@
-         } else {
-             Ready::readable() | Ready::writable()
-         };
+-        let ready = if self.client_to_network.is_empty() {
+-            Ready::readable()
+-        } else {
+-            Ready::readable() | Ready::writable()
+-        };
 -        cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
++        let mut ready = if self.paused { Ready::empty() } else { Ready::readable() };
++        if !self.client_to_network.is_empty() {
++            ready |= Ready::writable();
++        }
          if self.interests != ready {
              // interests must be changed
              self.interests = ready;
-@@ -259,27 +261,19 @@
+@@ -259,27 +301,19 @@
              Ok(_) => {
                  self.update_interests(selector);
              }
@@ -2156,7 +2786,7 @@
          }
          // socket will be closed by RAII
      }
-@@ -292,3 +286,113 @@
+@@ -292,3 +326,128 @@
          self.closed
      }
  }
@@ -2248,6 +2878,21 @@
 +    }
 +
 +    #[test]
++    fn deferred_is_not_a_drop_until_expiry_or_close() {
++        let mut stats = UdpStats::default();
++        for _ in 0..3 { stats.deferred(); }
++        assert_eq!(stats.client_drops, 0);
++        stats.retired(true, false);
++        stats.retired(false, true);
++        stats.retired(false, false);
++        assert_eq!(stats.client_deferred, 3);
++        assert_eq!(stats.client_recovered, 1);
++        assert_eq!(stats.client_expired, 1);
++        assert_eq!(stats.client_drops, 2);
++        assert_eq!(stats.send_retries + stats.send_would_block + stats.queue_drops, 0);
++    }
++
++    #[test]
 +    fn inbound_drops_are_separate_and_reports_are_bounded() {
 +        let mut stats = UdpStats::default();
 +        let now = Instant::now();
@@ -2270,3 +2915,25 @@
 +        assert_eq!(stats.client_drops, 101);
 +    }
 +}
+--- a/relay-rust/src/logger.rs
++++ b/relay-rust/src/logger.rs
+@@ -14,6 +14,8 @@
+  * limitations under the License.
+  */
+
++// Modified by WGNI to expose aggregate-only diagnostics on request.
++use std::sync::OnceLock;
+ use chrono::prelude::Local;
+ use log::*;
+ use std::io::{self, Write};
+@@ -25,7 +27,9 @@
+
+ impl Log for SimpleLogger {
+     fn enabled(&self, metadata: &Metadata) -> bool {
+-        metadata.level() <= THRESHOLD
++        static TOTALS_ONLY: OnceLock<bool> = OnceLock::new();
++        metadata.level() <= THRESHOLD && (metadata.target() == "UdpStats" ||
++            !*TOTALS_ONLY.get_or_init(|| std::env::var("WGNI_UDP_STATS").as_deref() == Ok("1")))
+     }
+
+     fn log(&self, record: &Record) {

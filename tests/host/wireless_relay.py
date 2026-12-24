@@ -165,6 +165,29 @@ def half_close(ctx, tunnel):
     print("PASS · Upload FIN, server EOF and final response, bounded duplicate FIN recovery")
 
 
+def server_fin_loss(ctx, tunnel):
+    port, server, base = open_flow(ctx, tunnel)
+    server.sendall(b"done")
+    server.shutdown(SHUT_WR)
+    assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"done")
+    end = (base + 4) & MASK
+    fin = port, end, 101, ACK | 1, b""
+    assert reply(tunnel) == fin
+    # ACK only the body. A closed receive window postpones the FIN timer.
+    tunnel.sendall(tcp(port, 101, end, window=0))
+    quiet(tunnel, seconds=.15)
+    tunnel.sendall(tcp(port, 101, end))
+    quiet(tunnel, seconds=1.25)
+    assert reply(tunnel) == fin
+    tunnel.sendall(tcp(port, 101, end + 1))
+    # Server half-close keeps the upload open and consumes one sequence only.
+    tunnel.sendall(tcp(port, 101, end + 1, PUSH | ACK | 1, b"ok"))
+    assert read(server, 2) == b"ok" and server.recv(1) == b""
+    assert reply(tunnel) == (port, (end + 1) & MASK, 104, ACK, b"")
+    quiet(tunnel)
+    print("PASS · Lost server FIN recovered at same sequence after window reopen")
+
+
 def paused_half_close(ctx, tunnel):
     port, server, base = open_flow(ctx, tunnel)
     tunnel.sendall(tcp(port, 101, base, ACK | 1, window=0))
@@ -369,6 +392,88 @@ def shared_progress(ctx, tunnel):
     print("PASS · Healthy flow advances 1/1/2/2/2 KiB at 180 ms while two stalled flows hold 48 KiB")
 
 
+def udp_route(ctx, tunnel):
+    udp = ctx.enter_context(socket(AF_INET, SOCK_DGRAM))
+    udp.bind((LOOPBACK, 0))
+    udp.settimeout(4)
+    header = pack("!BBHHHBBH4s4s", 69, 0, 29, 7, 0, 64, 17, 0, SRC, DST)
+    tunnel.sendall(header[:10] + pack("!H", checksum(header)) + header[12:]
+                   + pack("!HHHH", PORT, udp.getsockname()[1], 9, 0) + b"?")
+    query, peer = udp.recvfrom(100)
+    assert query == b"?"
+    return udp, peer
+
+
+def fill_udp(udp, peer):
+    for i in range(1536):
+        udp.sendto(b"x" * 8192, peer)
+        if i % 8 == 7:
+            time.sleep(0.001)
+    time.sleep(0.1)
+
+
+def dns_starters(ctx, tunnel):
+    flows = [open_flow(ctx, tunnel) for _ in range(6)]
+    bases = {port: base for port, _, base in flows}
+    # Non-recursive root questions sent only to a loopback address. No DNS
+    # service needed. Use separate ports to tolerate asynchronous ICMP errors.
+    target = inet_aton("127.29.44.53")
+    ip = pack("!BBHHHBBH4s4s", 69, 0, 45, 7, 0, 64, 17, 0, SRC, target)
+    ip = ip[:10] + pack("!H", checksum(ip)) + ip[12:]
+    question = pack("!HHHHHHBHH", 1, 0, 1, 0, 0, 0, 0, 1, 1)
+    start = time.monotonic()
+    tunnel.sendall(b"".join(ip + pack("!HHHH", PORT + i, 53, 25, 0) + question
+                            for i in range(3)))
+    quiet(tunnel)
+    for _, server, _ in flows:
+        server.sendall(b"d" * INITIAL)
+
+    def starter():
+        port, seq, ack, flags, data = reply(tunnel)
+        assert (seq, ack, flags, data) == (bases.pop(port), 101, PUSH | ACK, b"d" * 1460)
+        return port, seq
+
+    first, seq = starter()
+    starter()
+    quiet(tunnel, seconds=.08)
+    # A duplicate is not progress. One byte of progress releases one slot.
+    tunnel.sendall(tcp(first, 101, seq))
+    quiet(tunnel)
+    tunnel.sendall(tcp(first, 101, seq + 1, window=0))
+    starter()
+    quiet(tunnel)
+    # No more input. The selector itself must unpark every remaining flow.
+    for _ in range(3):
+        starter()
+    assert .5 <= time.monotonic() - start < 2
+    assert not bases
+    quiet(tunnel)
+    print("PASS · DNS burst limits six fresh flows to two starts, wakes on ACK and deadline")
+
+
+def udp_expiry(ctx, tunnel):
+    udp, peer = udp_route(ctx, tunnel)
+    fill_udp(udp, peer)
+    markers = [bytes([i]) * 1100 for i in range(14)]
+    for marker in markers:
+        udp.sendto(marker, peer)
+    # The first refused marker expires without any stream writes. Reading
+    # resumes before a second one can expire, retaining the rest in order.
+    time.sleep(1.25)
+    received = []
+    while select([tunnel], [], [], .15)[0]:
+        ip = read(tunnel, 20)
+        assert ip[9] == 17
+        payload = read(tunnel, int.from_bytes(ip[2:4], "big") - 20)[8:]
+        if payload != b"x" * 8192:
+            received.append(payload)
+    assert any(received == markers[:i] + markers[i + 1:] for i in range(len(markers)))
+    udp.sendto(b"fresh", peer)
+    assert read(tunnel, 33)[28:] == b"fresh"
+    quiet(tunnel)
+    print("PASS · Persistent saturation expires one blocked response, resumes its socket")
+
+
 def saturation(ctx, tunnel):
     # With a shared flight cap, TCP alone cannot fill the 1 MiB output
     # queue. Preload independent UDP datagrams, then overlap an upload ACK
@@ -379,20 +484,27 @@ def saturation(ctx, tunnel):
     peer_socket.sendall(prefix)
     replay = (stalled, start, 101, PUSH | ACK, prefix)
     assert reply(tunnel) == replay
-    udp = ctx.enter_context(socket(AF_INET, SOCK_DGRAM))
-    udp.bind((LOOPBACK, 0))
-    udp.settimeout(4)
+    udp, peer = udp_route(ctx, tunnel)
+    tiny, destination = udp_route(ctx, tunnel)
+    closing, remote, end = open_flow(ctx, tunnel)
+    paused, closed, fin = open_flow(ctx, tunnel)
     payload = b"x" * 8192
-    header = pack("!BBHHHBBH4s4s", 69, 0, 29, 7, 0, 64, 17, 0, SRC, DST)
-    tunnel.sendall(header[:10] + pack("!H", checksum(header)) + header[12:]
-                   + pack("!HHHH", PORT, udp.getsockname()[1], 9, 0) + b"?")
-    query, peer = udp.recvfrom(100)
-    assert query == b"?"
-    for i in range(1536):
-        udp.sendto(payload, peer)
-        if i % 8 == 7:
-            time.sleep(0.001)
-    time.sleep(0.1)
+    fill_udp(udp, peer)
+    # Small packets on one socket must retain FIFO order across a full
+    # client buffer. More than one full-size datagram worth forces a refusal.
+    markers = [bytes([i]) * 1100 for i in range(14)]
+    for marker in markers:
+        udp.sendto(marker, peer)
+    time.sleep(.05)
+    # A second socket uses the <1128 B remainder down to <32 B. Even
+    # ACK/FIN (40 B) cannot be enqueued. Stop the server half first.
+    for _ in range(48):
+        tiny.sendto(b"tiny", destination)
+    time.sleep(.05)
+    remote.shutdown(SHUT_WR)
+    closed.shutdown(SHUT_WR)
+    time.sleep(.05)
+    tunnel.sendall(tcp(paused, 101, fin, window=0))
     # The pending first send and the requested repeat must both wait for
     # the writable event. Only a successful repeat may use an attempt.
     dup = tcp(stalled, 101, start)
@@ -402,17 +514,37 @@ def saturation(ctx, tunnel):
     tunnel.sendall(tcp(port, 101, base, PUSH | ACK, b"u", window=0))
     assert read(server, 1) == b"u"
     time.sleep(0.05)
+    tunnel.sendall(tcp(port, 102, base, PUSH | ACK, b"v", window=0))
+    assert read(server, 1) == b"v"
+    time.sleep(.05)
     repeated = 0
+    controls = []
+    received = []
     while select([tunnel], [], [], 0.2)[0]:
         ip = read(tunnel, 20)
         if ip[9] == 17:
-            assert read(tunnel, int.from_bytes(ip[2:4], "big") - 20)[8:] == payload
+            datagram = read(tunnel, int.from_bytes(ip[2:4], "big") - 20)[8:]
+            if datagram not in (payload, b"tiny"):
+                received.append(datagram)
             continue
         packet = reply(tunnel, ip)
         if packet == replay:
             repeated += 1
         else:
-            assert packet == (port, base, 102, ACK, b"")
+            controls.append(packet)
+    assert sorted(controls) == sorted([(port, base, 103, ACK, b""),
+                                       (closing, end, 101, ACK | 1, b"")]), controls
+    tunnel.sendall(tcp(closing, 101, end + 1, ACK | 1))
+    assert reply(tunnel) == (closing, (end + 1) & MASK, 102, ACK, b"")
+    # A FIN held behind a zero window cannot block the opposite-direction
+    # ACK. Only reopening releases the original FIN, at the original sequence.
+    tunnel.sendall(tcp(paused, 101, fin, PUSH | ACK, b"a", window=0))
+    assert read(closed, 1) == b"a"
+    assert reply(tunnel) == (paused, fin, 102, ACK, b"")
+    tunnel.sendall(tcp(paused, 102, fin))
+    assert reply(tunnel) == (paused, fin, 102, ACK | 1, b"")
+    tunnel.sendall(tcp(paused, 102, fin + 1))
+    assert received == markers, "UDP response lost, duplicated or reordered"
     assert repeated == 1
     tunnel.sendall(dup * 3)
     assert reply(tunnel) == replay
@@ -421,14 +553,14 @@ def saturation(ctx, tunnel):
     quiet(tunnel)
     tunnel.sendall(tcp(stalled, 101, start + len(prefix)))
     for offset, size in ((0, 1000), (1000, INITIAL - 1000)):
-        tunnel.sendall(tcp(port, 102, base + offset, window=size))
-        assert reply(tunnel) == (port, (base + offset) & MASK, 102, PUSH | ACK, b"d" * size)
+        tunnel.sendall(tcp(port, 103, base + offset, window=size))
+        assert reply(tunnel) == (port, (base + offset) & MASK, 103, PUSH | ACK, b"d" * size)
         quiet(tunnel)
-    tunnel.sendall(tcp(port, 102, base + INITIAL))
+    tunnel.sendall(tcp(port, 103, base + INITIAL))
     server.sendall(b"tail")
-    assert reply(tunnel) == (port, (base + INITIAL) & MASK, 102, PUSH | ACK, b"tail")
+    assert reply(tunnel) == (port, (base + INITIAL) & MASK, 103, PUSH | ACK, b"tail")
     quiet(tunnel)
-    print("PASS · Full buffer, writable retry, two accepted repeats, deferred body and refreshed ACK")
+    print("PASS · Full buffer, ordered UDP resume, TCP writable retry, deferred body and refreshed ACK")
 
 
 def pressure(ctx, tunnel):
@@ -518,22 +650,63 @@ def queued_reconnects(proc, address):
     print("PASS · All queued reconnects received their four-byte IDs")
 
 
+def stats_only(binary):
+    with socket() as temp:
+        temp.bind((LOOPBACK, 0))
+        address = temp.getsockname()
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen([str(binary), "relay", "-p", str(address[1])],
+                                env=dict(os.environ, WGNI_UDP_STATS="1"),
+                                stdout=log, stderr=subprocess.STDOUT)
+        try:
+            with ExitStack() as ctx:
+                tunnel = ctx.enter_context(connect(proc, address))
+                tunnel.setsockopt(SOL_SOCKET, SO_RCVBUF, 8192)
+                read(tunnel, 4)
+                udp, peer = udp_route(ctx, tunnel)
+                fill_udp(udp, peer)
+                for _ in range(16):
+                    udp.sendto(b"old" * 400, peer)
+                time.sleep(.05)
+            # Disconnect while a response is parked. The old deadline must
+            # neither terminate the selector nor leak data to the next client.
+            with connect(proc, address) as replacement:
+                read(replacement, 4)
+                quiet(replacement, seconds=1.1)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+        log.seek(0)
+        lines = log.read().splitlines()
+    # An initial zero snapshot does not consume the 30-second interval.
+    # No other logger targets, addresses or query contents may appear.
+    names = (b"send_would_block send_retries send_recovered send_errors read_errors "
+             b"queue_drops client_drops client_deferred client_recovered client_expired").split()
+    pattern = rb"[0-9:. -]+ INFO UdpStats: " + b" ".join(k + rb"=(\d+)" for k in names)
+    assert len(lines) == 2
+    snapshots = [re.fullmatch(pattern, line).groups() for line in lines]
+    assert all(n == b"0" for n in snapshots[0])
+    assert int(snapshots[1][names.index(b"client_drops")]) > 0
+    print("PASS · Clean reconnect with pending UDP and numeric-only zero and changed counters")
+
+
 def main():
     binary = Path(os.environ["GNIREHTET_LINUX"]) / "gnirehtet"
     with socket() as temp:
         temp.bind((LOOPBACK, 0))
         address = temp.getsockname()
-    tests = [control_loss, downloads, half_close, paused_half_close, gap, shared_budget,
+    tests = [control_loss, downloads, half_close, paused_half_close, server_fin_loss, gap, shared_budget,
              timer_recovery, partial_gap, shared_progress]
     if os.environ.get("WGNI_TEST_RELAY_PRESSURE") == "1":
-        tests.extend([pressure, saturation])
+        tests.extend([pressure, saturation, udp_expiry])
+    tests.append(dns_starters)
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen([str(binary), "relay", "-p", str(address[1])],
                                 stdout=log, stderr=subprocess.STDOUT)
         try:
             for test in tests:
                 with ExitStack() as ctx:
-                    if test in (pressure, saturation):
+                    if test in (pressure, saturation, udp_expiry):
                         tunnel = ctx.enter_context(socket())
                         tunnel.settimeout(4)
                         tunnel.setsockopt(SOL_SOCKET, SO_RCVBUF, 8192)
@@ -557,6 +730,7 @@ def main():
             reports = re.findall(rb"UdpStats.*client_drops=(\d+)", output)
             assert reports and int(reports[-1]) > 0, "Missing UDP client saturation counter"
             print(f"PASS · {count} TCP deferrals and at least {int(reports[-1])} UDP drops reported")
+            stats_only(binary)
 
 
 if __name__ == "__main__":
