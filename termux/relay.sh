@@ -12,17 +12,21 @@ fi
 cd "$dir/arm64"
 sha256sum -c SHA256SUMS
 chmod 700 gnirehtet
-if [[ $# -eq 1 && ( $1 == --timer || $1 == --set-pin ) ]]; then
-    if ! command -v python3 >/dev/null; then
-        echo 'For timed sharing, install Python in Termux.' >&2
-        echo 'pkg install python' >&2
+case "$*" in
+    '') [[ $# == 0 ]] || exit 1 ;;
+    --timer|--set-pin|--stats|'--timer --stats'|'--stats --timer')
+        if ! command -v python3 >/dev/null; then
+            echo 'For timed sharing or statistics, install Python in Termux.' >&2
+            echo 'pkg install python' >&2
+            exit 1
+        fi
+        exec python3 -I "$dir/timed_relay.py" "$@"
+        ;;
+    *)
+        echo 'Usage · bash relay.sh [--timer] [--stats] | bash relay.sh --set-pin' >&2
         exit 1
-    fi
-    exec python3 -I "$dir/timed_relay.py" "$1"
-elif [[ $# -gt 0 ]]; then
-    echo 'Usage · bash relay.sh [--timer | --set-pin]' >&2
-    exit 1
-fi
+        ;;
+esac
 echo 'Starting relay. In WGNI Aware, tap Allow connections. Press Ctrl+C to stop the relay.'
 # The upstream process logs every destination at info level. Do not record that traffic.
 ./gnirehtet relay >/dev/null 2>&1 || {

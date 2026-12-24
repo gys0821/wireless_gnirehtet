@@ -63,9 +63,9 @@ class TimedRelayTest(unittest.TestCase):
             timeout=4,
         )
 
-    def start(self):
+    def start(self, *options):
         self.process = subprocess.Popen(
-            ["bash", "relay.sh", "--timer"],
+            ["bash", "relay.sh", "--timer", *options],
             cwd=self.home,
             env=self.env,
             stdin=subprocess.PIPE,
@@ -173,6 +173,93 @@ class TimedRelayTest(unittest.TestCase):
         self.assertIn(b"Starting relay.", normal.stdout)
         self.assertNotRegex(normal.stdout.decode(), r"[\u3400-\u9fff]")
         self.assertFalse(normal.stderr)
+
+    def test_only_complete_stats_are_printed_and_only_on_request(self):
+        # Simulate both the original verbose logger and malformed records.
+        prefix = b"2026-02-07 01:02:03.004 INFO UdpStats: "
+        counters = (
+            b"send_would_block=1 send_retries=2 send_recovered=3 send_errors=4 "
+            b"read_errors=5 queue_drops=6 client_drops=7 client_deferred=8 "
+            b"client_recovered=9 client_expired=10"
+        )
+        line = prefix + counters + b"\n"
+        private = b"client.example.invalid:31416"
+        output = b"".join([
+            private + b"\n", private + line, line.replace(b"=10", b"=" + private),
+            line[:-1] + b" " + private + b"\n", b"X" * 512 + line,
+            line.replace(b"=10", b"=" + b"3" * 21), line,
+        ])
+        arm = self.home / "arm64"
+        relay = arm / "gnirehtet"
+        relay.write_text(
+            "#!/usr/bin/env python3\nimport os\n"
+            f"os.write(1, {output!r})\nos.write(2, {private!r})\n"
+        )
+        digest = hashlib.sha256(relay.read_bytes()).hexdigest()
+        (arm / "SHA256SUMS").write_text(f"{digest}  gnirehtet\n")
+        for opts in ([], ["--stats"]):
+            run = subprocess.run(
+                ["bash", "relay.sh", *opts], cwd=self.home, env=self.env,
+                capture_output=True, timeout=4,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stderr, b"")
+            self.assertNotIn(private, run.stdout)
+            self.assertEqual(run.stdout.splitlines()[2:], [b"UdpStats " + counters] if opts else [])
+            self.assertFalse(self.pin_file.exists())
+
+    def test_rejects_invalid_option_combinations(self):
+        for options in (["--set-pin", "--stats"], ["--stats", "--stats"], ["--bogus"]):
+            run = subprocess.run(
+                ["bash", "relay.sh", *options], cwd=self.home, env=self.env,
+                capture_output=True, timeout=3,
+            )
+            self.assertNotEqual(run.returncode, 0)
+            self.assertFalse(self.pin_file.exists())
+
+    def test_stats_preserve_timer_and_suppress_normal_logs(self):
+        self.shorten_minimum()
+        self.start("--stats")
+        with self.connect(0) as control:
+            self.change(control, now_ms() + 400)
+            self.assertEqual(control.recv(1), b"")
+        self.assert_stopped()
+        self.assertEqual(self.process.returncode, 0)
+        output = self.process.stdout.read()
+        self.assertNotIn(self.pin.encode(), output)
+        self.assertNotIn(b"127.0.0.1", output)
+        lines = output.splitlines()
+        self.assertIn(b"Relay running. Press Ctrl+C to stop.", lines)
+        if os.environ.get("WGNI_TEST_WIRELESS_RELAY") == "1":
+            self.assertTrue(any(line.startswith(b"UdpStats send_would_block=0 ") for line in lines))
+        else:
+            self.assertNotIn(b"UdpStats ", output)
+
+    def test_plain_stats_can_be_stopped_without_pin(self):
+        self.process = subprocess.Popen(
+            ["bash", "relay.sh", "--stats"], cwd=self.home, env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        self.addCleanup(self.stop)
+        until = time.monotonic() + 4
+        while True:
+            try:
+                with socket.create_connection(RELAY, timeout=1) as data:
+                    self.assertEqual(len(data.recv(4)), 4)
+                break
+            except ConnectionRefusedError:
+                if time.monotonic() >= until:
+                    self.fail("Regular relay did not start")
+                time.sleep(0.02)
+        self.assertFalse(self.pin_file.exists())
+        self.process.send_signal(signal.SIGINT)
+        self.assert_stopped()
+        self.assertEqual(self.process.returncode, 0)
+        output = self.process.stdout.read()
+        self.assertNotIn(b"127.0.0.1", output)
+        self.assertNotIn(b"TunnelServer", output)
+        if os.environ.get("WGNI_TEST_WIRELESS_RELAY") == "1":
+            self.assertIn(b"UdpStats send_would_block=0 ", output)
 
     def test_requires_valid_pin_and_deadline_then_stops_on_eof(self):
         self.start()

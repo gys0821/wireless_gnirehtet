@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LIBC = ctypes.CDLL(None, use_errno=True)
@@ -160,45 +161,90 @@ def ready(child):
     return False
 
 
-def supervise(conn, wake, deadline):
-    with socket.socket() as check:
-        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        check.bind(RELAY)
+# Match the complete, fixed Rust logger schema. Even an older binary that
+# ignores WGNI_UDP_STATS must never expose traffic logs to the terminal.
+_COUNTERS = (
+    b"send_would_block send_retries send_recovered send_errors read_errors "
+    b"queue_drops client_drops client_deferred client_recovered client_expired"
+).split()
+_STATS = re.compile(
+    rb"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} INFO UdpStats: "
+    + b" ".join(key + rb"=([0-9]{1,20})" for key in _COUNTERS)
+    + rb"\n"
+)
 
-    # Give the app one second to send STOP to B before the independent cutoff.
-    with alarm(deadline + 1000 if deadline else 0) as cutoff:
-        parent = os.getpid()
 
-        # If Android kills this supervisor, the kernel must stop its child too.
-        # Check for a parent death between fork and prctl in this single-threaded script.
-        def follow_parent():
-            if (
-                LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
-                or os.getppid() != parent
-            ):
-                os._exit(1)
+def show_stats(stream):
+    # Bound memory even for a malformed line. A suffix after an oversized
+    # line is not an independent record. Never print the raw input.
+    with stream:
+        partial = False
+        output = True
+        while chunk := stream.readline(512):
+            match = None if partial else _STATS.fullmatch(chunk)
+            partial = not chunk.endswith(b"\n")
+            if match and output:
+                fields = [k + b"=" + v for k, v in zip(_COUNTERS, match.groups())]
+                try:
+                    os.write(1, b"UdpStats " + b" ".join(fields) + b"\n")
+                except OSError:
+                    output = False  # continue draining even if the terminal closes
 
-        child = subprocess.Popen(
-            [BINARY, "relay"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            preexec_fn=follow_parent,
-        )
-        try:
-            if not ready(child) or (deadline and now_ms() >= deadline):
-                sys.exit("Relay failed to start.")
-            manage(conn, wake, cutoff, deadline)
-        finally:
+
+@contextmanager
+def relay_process(stats):
+    parent = os.getpid()
+
+    # If Android kills this supervisor, the kernel must stop its child too.
+    # Check for a parent death between fork and prctl in this single-threaded script.
+    def follow_parent():
+        if (
+            LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+            or os.getppid() != parent
+        ):
+            os._exit(1)
+
+    child = subprocess.Popen(
+        [BINARY, "relay"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if stats else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=dict(os.environ, WGNI_UDP_STATS="1" if stats else "0"),
+        preexec_fn=follow_parent,
+    )
+    reader = None
+    try:
+        # The timer and control socket must remain responsive even if output
+        # is slow. Start the only worker after the child has been spawned.
+        if stats:
+            reader = threading.Thread(target=show_stats, args=(child.stdout,), daemon=True)
+            reader.start()
+        yield child
+    finally:
+        if child.poll() is None:
             child.terminate()
             try:
                 child.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        if reader is not None:
+            reader.join(timeout=0.5)
 
 
-def pair(wake, credentials):
+def supervise(conn, wake, deadline, stats):
+    with socket.socket() as check:
+        check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        check.bind(RELAY)
+
+    # Give the app one second to send STOP to B before the independent cutoff.
+    with alarm(deadline + 1000 if deadline else 0) as cutoff, relay_process(stats) as child:
+        if not ready(child) or (deadline and now_ms() >= deadline):
+            sys.exit("Relay failed to start.")
+        manage(conn, wake, cutoff, deadline)
+
+
+def pair(wake, credentials, stats):
     expires = now_ms() + 300_000
     with socket.create_server(CONTROL, backlog=1) as server, alarm(expires) as timeout:
         print("Waiting for WGNI Aware (5 min).", flush=True)
@@ -220,13 +266,28 @@ def pair(wake, credentials):
                     continue
                 if deadline is not None:
                     server.close()
-                    supervise(conn, wake, deadline)
+                    supervise(conn, wake, deadline, stats)
                     return
         sys.exit("Pairing expired. Run the script again.")
 
 
 def main():
-    reset = sys.argv[1:] == ["--set-pin"]
+    args = sys.argv[1:]
+    if args == ["--stats"]:
+        print("Starting relay. Press Ctrl+C to stop.", flush=True)
+        try:
+            with relay_process(True) as child:
+                status = child.wait()
+        except KeyboardInterrupt:
+            return
+        except OSError:
+            sys.exit("Relay failed to start.")
+        if status not in (0, -signal.SIGINT):
+            sys.exit("Relay failed. Check that port 31416 is free.")
+        return
+    reset = args == ["--set-pin"]
+    if not reset and args not in (["--timer"], ["--timer", "--stats"], ["--stats", "--timer"]):
+        sys.exit("Invalid relay options.")
     try:
         saved = credentials(reset)
     except (OSError, KeyboardInterrupt, EOFError):
@@ -242,7 +303,7 @@ def main():
         try:
             for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGCHLD):
                 signal.signal(sig, lambda *_: None)
-            pair(wake, saved)
+            pair(wake, saved, "--stats" in args)
         except OSError as exc:
             sys.exit(f"Timed relay failed. Check ports 31416 and 31418. ({exc.errno})")
         finally:
