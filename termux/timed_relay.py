@@ -163,14 +163,26 @@ def ready(child):
 
 # Match the complete, fixed Rust logger schema. Even an older binary that
 # ignores WGNI_UDP_STATS must never expose traffic logs to the terminal.
-_COUNTERS = (
-    b"send_would_block send_retries send_recovered send_errors read_errors "
-    b"queue_drops client_drops client_deferred client_recovered client_expired"
-).split()
-_STATS = re.compile(
-    rb"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} INFO UdpStats: "
-    + b" ".join(key + rb"=([0-9]{1,20})" for key in _COUNTERS)
-    + rb"\n"
+def stats_schema(name, fields):
+    keys = fields.split()
+    pattern = re.compile(
+        rb"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} INFO "
+        + name + b": " + b" ".join(key + rb"=([0-9]{1,20})" for key in keys) + rb"\n"
+    )
+    return name, keys, pattern
+
+
+_STATS = (
+    stats_schema(
+        b"UdpStats",
+        b"send_would_block send_retries send_recovered send_errors read_errors "
+        b"queue_drops client_drops client_deferred client_recovered client_expired",
+    ),
+    stats_schema(
+        b"TcpStats",
+        b"unacked_bytes peak_unacked_bytes limit_hits ack_samples last_ack_ms "
+        b"max_ack_ms fast_clients fast_entries fast_exits",
+    ),
 )
 
 
@@ -181,14 +193,20 @@ def show_stats(stream):
         partial = False
         output = True
         while chunk := stream.readline(512):
-            match = None if partial else _STATS.fullmatch(chunk)
+            skip = partial or not output
             partial = not chunk.endswith(b"\n")
-            if match and output:
-                fields = [k + b"=" + v for k, v in zip(_COUNTERS, match.groups())]
+            if skip:
+                continue
+            for name, keys, pattern in _STATS:
+                match = pattern.fullmatch(chunk)
+                if match is None:
+                    continue
+                fields = [k + b"=" + v for k, v in zip(keys, match.groups())]
                 try:
-                    os.write(1, b"UdpStats " + b" ".join(fields) + b"\n")
+                    os.write(1, name + b" " + b" ".join(fields) + b"\n")
                 except OSError:
                     output = False  # continue draining even if the terminal closes
+                break
 
 
 @contextmanager

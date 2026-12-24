@@ -183,11 +183,20 @@ class TimedRelayTest(unittest.TestCase):
             b"client_recovered=9 client_expired=10"
         )
         line = prefix + counters + b"\n"
+        tcp = (
+            b"unacked_bytes=4096 peak_unacked_bytes=65535 limit_hits=8 ack_samples=5 "
+            b"last_ack_ms=20 max_ack_ms=55 fast_clients=1 fast_entries=3 fast_exits=2"
+        )
+        tcp_line = prefix.replace(b"UdpStats", b"TcpStats") + tcp + b"\n"
         private = b"client.example.invalid:31416"
         output = b"".join([
             private + b"\n", private + line, line.replace(b"=10", b"=" + private),
             line[:-1] + b" " + private + b"\n", b"X" * 512 + line,
             line.replace(b"=10", b"=" + b"3" * 21), line,
+            tcp_line.replace(b"=20 ", b"=" + private + b" "),
+            tcp_line.replace(b"=20 ", b"=-20 "), tcp_line.replace(b"=20 ", b"=20.0 "),
+            b"Y" * 512 + tcp_line, tcp_line[:-1] + b" " + private + b"\n",
+            prefix + tcp + b"\n", tcp_line, tcp_line[:-1],
         ])
         arm = self.home / "arm64"
         relay = arm / "gnirehtet"
@@ -205,7 +214,7 @@ class TimedRelayTest(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(run.stderr, b"")
             self.assertNotIn(private, run.stdout)
-            self.assertEqual(run.stdout.splitlines()[2:], [b"UdpStats " + counters] if opts else [])
+            self.assertEqual(run.stdout.splitlines()[2:], [b"UdpStats " + counters, b"TcpStats " + tcp] if opts else [])
             self.assertFalse(self.pin_file.exists())
 
     def test_rejects_invalid_option_combinations(self):
@@ -232,8 +241,10 @@ class TimedRelayTest(unittest.TestCase):
         self.assertIn(b"Relay running. Press Ctrl+C to stop.", lines)
         if os.environ.get("WGNI_TEST_WIRELESS_RELAY") == "1":
             self.assertTrue(any(line.startswith(b"UdpStats send_would_block=0 ") for line in lines))
+            self.assertIn(b"TcpStats unacked_bytes=0 ", output)
         else:
             self.assertNotIn(b"UdpStats ", output)
+            self.assertNotIn(b"TcpStats ", output)
 
     def test_plain_stats_can_be_stopped_without_pin(self):
         self.process = subprocess.Popen(
@@ -260,6 +271,7 @@ class TimedRelayTest(unittest.TestCase):
         self.assertNotIn(b"TunnelServer", output)
         if os.environ.get("WGNI_TEST_WIRELESS_RELAY") == "1":
             self.assertIn(b"UdpStats send_would_block=0 ", output)
+            self.assertIn(b"TcpStats unacked_bytes=0 ", output)
 
     def test_requires_valid_pin_and_deadline_then_stops_on_eof(self):
         self.start()
