@@ -6,7 +6,7 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 **Unreleased transfer changes.** This branch retries brief VPN queue refusals for TCP on all three methods, adjusts Bluetooth queues under load and retries missed Wi-Fi Aware discovery messages. Two phones running the branch can also try to keep existing TCP connections during a [manual switch](#switch-while-connected). The downloads and setup instructions below cover the published 0.6.2 release. To try the changes, [build from source](#build) and follow the [comparison checklist](docs/aware-test.md#12-test-unreleased-transfer-changes). Keep the existing Termux relay.
 
-Long Range adjusts queue limits for small data packets. Classic can send an independent ACK between segments of a slow download. A manual switch keeps pending DNS replies with the same VPN and relay, and rejects expired route changes. To test earlier TCP replies and a smaller initial download backlog on A, use the [optional experimental relay](upstream/README.md#optional-wireless-relay). It uses the same client protocol. The default build still uses upstream v2.5.1.
+Long Range briefly limits new bulk admissions during DNS bursts. It can schedule a matching DNS reply already in the relay buffer and gives delayed short queries a turn after TCP acknowledgments. Classic can send an independent ACK between segments of a slow download. A manual switch keeps pending DNS replies with the same VPN and relay, and rejects expired route changes. To test UDP send recovery and a smaller initial download backlog on A, use the [optional experimental relay](upstream/README.md#optional-wireless-relay). It uses the same client protocol. The default build still uses upstream v2.5.1.
 
 [전송 안정성 개선과 검증 (한국어)](docs/transfer-stability.ko.md)
 
@@ -174,7 +174,7 @@ Before connecting on B, open **Settings → DNS settings** or tap **DNS settings
 
 On **LE Long Range**, WGNI keeps a [DNS cache](docs/how-it-works.md#dns-server-selection-and-response-checks) in memory on B. It separates resolvers and drops the cache when the connection ends or switches.
 
-If B shows **DNS response delayed**, a tracked UDP DNS query has waited at least eight seconds for a matching reply. Check internet access from Termux on A, B’s DNS selection and the wireless link. On Long Range, **Diagnostics** separates the latest DNS queue and write time on B from the remaining time to delivery. The warning clears after a valid answer and five seconds without overdue queries. [Test DNS under load](docs/bluetooth-test.md#장거리-le에서-dns-지연-확인). These checks cover plain UDP port 53 only. WGNI keeps the VPN open. Disconnect B to change the settings.
+If B shows **DNS response delayed**, a tracked UDP DNS query has waited at least eight seconds for a matching reply. Check internet access from Termux on A, B’s DNS selection and the wireless link. On Long Range, **Diagnostics** shows how many queries are waiting for a local write or a reply and the oldest wait in each group. The last completed reply has its own timing breakdown. If tracking expires or the VPN drops a response, B can show that recovery still needs confirmation. The warning clears after a valid answer and five seconds without overdue queries. [Test DNS under load](docs/bluetooth-test.md#장거리-le에서-dns-지연-확인). These checks cover plain UDP port 53 only. WGNI keeps the VPN open. Disconnect B to change the settings.
 
 ## Stop and reconnect
 
