@@ -282,11 +282,102 @@ def shared_budget(ctx, tunnel):
     print("PASS · 48 KiB bulk plus short responses, FIFO wakeup on ACK and reset")
 
 
+def timer_recovery(ctx, tunnel):
+    # Warm the timing estimate, then withhold ACKs on three unrelated
+    # flows. Repeats must use the right prefix and respect a closed window.
+    flows = [open_flow(ctx, tunnel) for _ in range(3)]
+    expected = {}
+    for i, (port, server, base) in enumerate(flows):
+        server.sendall(b"warm")
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"warm")
+        base = (base + 4) & MASK
+        tunnel.sendall(tcp(port, 101, base))
+        data = bytes((i,)) * (4096 if i == 0 else 99)
+        server.sendall(data)
+        packet = (port, base, 101, PUSH | ACK, data)
+        assert reply(tunnel) == packet
+        if i == 0:
+            tunnel.sendall(tcp(port, 101, base) * 2)
+        elif i == 2:
+            tunnel.sendall(tcp(port, 101, base, window=0))
+            paused = packet
+            continue
+        expected[port] = packet
+    quiet(tunnel, seconds=1.25)
+    for _ in range(2):
+        packet = reply(tunnel)
+        assert packet == expected.pop(packet[0])
+        tunnel.sendall(tcp(packet[0], 101, packet[1] + len(packet[4])))
+    quiet(tunnel, seconds=.2)
+    # Reopening a zero window rearms the deadline at the same ACK.
+    tunnel.sendall(tcp(paused[0], 101, paused[1], window=51))
+    quiet(tunnel, seconds=.2)
+    assert reply(tunnel) == paused[:4] + (paused[4][:51],)
+    tunnel.sendall(tcp(paused[0], 101, paused[1] + 99))
+    quiet(tunnel)
+    print("PASS · Timer recovery with zero or two duplicate ACKs, closed and reopened window")
+
+
+def partial_gap(ctx, tunnel):
+    port, server, base = open_flow(ctx, tunnel)
+    server.sendall(b"w" * INITIAL)
+    assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"w" * INITIAL)
+    base = (base + INITIAL) & MASK
+    tunnel.sendall(tcp(port, 101, base))
+    body = b"a" * INITIAL + b"b" * INITIAL
+    server.sendall(body + b"tail")
+    assert reply(tunnel) == (port, base, 101, PUSH | ACK, body)
+    tunnel.sendall(tcp(port, 101, base) * 3)
+    assert reply(tunnel) == (port, base, 101, PUSH | ACK, body[:INITIAL])
+    # The second half has no three duplicates. Acknowledge the repeat only.
+    tunnel.sendall(tcp(port, 101, base + INITIAL))
+    quiet(tunnel, seconds=1.2)
+    assert reply(tunnel) == (port, (base + INITIAL) & MASK, 101, PUSH | ACK, body[INITIAL:])
+    tunnel.sendall(tcp(port, 101, base + len(body)))
+    assert reply(tunnel) == (port, (base + len(body)) & MASK, 101, PUSH | ACK, b"tail")
+    tunnel.sendall(tcp(port, 101, base + len(body) + 4))
+    print("PASS · Missing 8 KiB recovered in two exact prefixes before releasing new data")
+
+
+def shared_progress(ctx, tunnel):
+    flows = [open_flow(ctx, tunnel) for _ in range(3)]
+    held = []
+    for (port, server, base), limit in zip(flows, (32768, 16384)):
+        for size in ((4096, 8192, 16384, 32768) if limit == 32768 else (4096, 8192, 16384)):
+            server.sendall(b"d" * size)
+            remaining = size
+            while remaining:
+                p, seq, ack, flags, data = reply(tunnel)
+                assert (p, seq, ack, flags) == (port, base, 101, PUSH | ACK)
+                assert data == b"d" * len(data) and 0 < len(data) <= remaining
+                remaining -= len(data)
+                base = (base + len(data)) & MASK
+            if size == limit:
+                break
+            tunnel.sendall(tcp(port, 101, base))
+        held.append(tcp(port, 101, base))
+    port, server, base = flows[-1]
+    server.sendall(b"x" * 8192)
+    for size in (1024, 1024, 2048, 2048, 2048):
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"x" * size)
+        quiet(tunnel, seconds=.18)
+        base = (base + size) & MASK
+        tunnel.sendall(tcp(port, 101, base))
+    tunnel.sendall(b"".join(held))
+    quiet(tunnel)
+    print("PASS · Healthy flow advances 1/1/2/2/2 KiB at 180 ms while two stalled flows hold 48 KiB")
+
+
 def saturation(ctx, tunnel):
     # With a shared flight cap, TCP alone cannot fill the 1 MiB output
     # queue. Preload independent UDP datagrams, then overlap an upload ACK
     # and a blocked download which share the packetizer.
     port, server, base = open_flow(ctx, tunnel)
+    stalled, peer_socket, start = open_flow(ctx, tunnel)
+    prefix = bytes(range(256)) * 16
+    peer_socket.sendall(prefix)
+    replay = (stalled, start, 101, PUSH | ACK, prefix)
+    assert reply(tunnel) == replay
     udp = ctx.enter_context(socket(AF_INET, SOCK_DGRAM))
     udp.bind((LOOPBACK, 0))
     udp.settimeout(4)
@@ -301,17 +392,33 @@ def saturation(ctx, tunnel):
         if i % 8 == 7:
             time.sleep(0.001)
     time.sleep(0.1)
+    # The pending first send and the requested repeat must both wait for
+    # the writable event. Only a successful repeat may use an attempt.
+    dup = tcp(stalled, 101, start)
+    tunnel.sendall(dup * 3)
     server.sendall(b"d" * INITIAL)
     time.sleep(0.1)
     tunnel.sendall(tcp(port, 101, base, PUSH | ACK, b"u", window=0))
     assert read(server, 1) == b"u"
     time.sleep(0.05)
+    repeated = 0
     while select([tunnel], [], [], 0.2)[0]:
         ip = read(tunnel, 20)
         if ip[9] == 17:
             assert read(tunnel, int.from_bytes(ip[2:4], "big") - 20)[8:] == payload
             continue
-        assert reply(tunnel, ip) == (port, base, 102, ACK, b"")
+        packet = reply(tunnel, ip)
+        if packet == replay:
+            repeated += 1
+        else:
+            assert packet == (port, base, 102, ACK, b"")
+    assert repeated == 1
+    tunnel.sendall(dup * 3)
+    assert reply(tunnel) == replay
+    quiet(tunnel, seconds=.2)
+    tunnel.sendall(dup * 3)
+    quiet(tunnel)
+    tunnel.sendall(tcp(stalled, 101, start + len(prefix)))
     for offset, size in ((0, 1000), (1000, INITIAL - 1000)):
         tunnel.sendall(tcp(port, 102, base + offset, window=size))
         assert reply(tunnel) == (port, (base + offset) & MASK, 102, PUSH | ACK, b"d" * size)
@@ -320,7 +427,7 @@ def saturation(ctx, tunnel):
     server.sendall(b"tail")
     assert reply(tunnel) == (port, (base + INITIAL) & MASK, 102, PUSH | ACK, b"tail")
     quiet(tunnel)
-    print("PASS · Full client buffer, deferred body with refreshed upload ACK and exact tail")
+    print("PASS · Full buffer, writable retry, two accepted repeats, deferred body and refreshed ACK")
 
 
 def pressure(ctx, tunnel):
@@ -415,7 +522,8 @@ def main():
     with socket() as temp:
         temp.bind((LOOPBACK, 0))
         address = temp.getsockname()
-    tests = [control_loss, downloads, half_close, paused_half_close, gap, shared_budget]
+    tests = [control_loss, downloads, half_close, paused_half_close, gap, shared_budget,
+             timer_recovery, partial_gap, shared_progress]
     if os.environ.get("WGNI_TEST_RELAY_PRESSURE") == "1":
         tests.extend([pressure, saturation])
     with tempfile.TemporaryFile() as log:

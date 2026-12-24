@@ -20,7 +20,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -43,16 +47,113 @@
+@@ -43,16 +47,177 @@
  // 20 bytes for IP headers, 20 bytes for TCP headers
  const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20 as u16;
 
@@ -33,28 +33,62 @@
 +const BULK_LIMIT: usize = 48 * 1024;
 +const CLIENT_LIMIT: usize = 64 * 1024;
 +const IDLE_CLOSE: Duration = Duration::from_secs(180);
++const RETRY_LIFETIME: Duration = Duration::from_secs(30);
++const RETRY_BYTES: usize = 8192;
++const RESERVE_DELAY: Duration = Duration::from_millis(150);
++const RESTART_IDLE: Duration = Duration::from_secs(2);
 +
 +// Single-threaded selector. Charge payload before reading, including an
 +// unsent deferred packet. The final 16 KiB admits a first KiB on idle flows.
 +#[derive(Default)]
 +pub struct ReadBudget {
 +    used: usize,
++    full_since: Option<Instant>,
++    pub blocked: Vec<Weak<RefCell<TcpConnection>>>,
++    repeat_epoch: Option<Instant>,
++    repeated: usize,
 +    waiters: VecDeque<Weak<RefCell<TcpConnection>>>,
 +}
 +
 +impl ReadBudget {
-+    fn take(&mut self, window: usize, idle: bool) -> usize {
++    fn take(&mut self, window: usize, idle: bool, progressing: bool) -> usize {
 +        let bulk = BULK_LIMIT.saturating_sub(self.used);
-+        let first = if idle { (CLIENT_LIMIT - self.used).min(1024) } else { 0 };
++        // Short bursts should leave the reserve to new responses. Offer a
++        // second KiB only if the bulk budget has stayed full, no other
++        // socket is waiting, and eight first KiB grants will remain.
++        let grant = if progressing && self.waiters.is_empty() && self.used <= CLIENT_LIMIT - 10 * 1024
++            && self.full_since.map_or(false, |since| since.elapsed() >= RESERVE_DELAY) {
++            2048
++        } else {
++            1024
++        };
++        let first = if idle { (CLIENT_LIMIT - self.used).min(grant) } else { 0 };
 +        let bytes = window.min(bulk.max(first));
 +        self.used += bytes;
++        if self.used >= BULK_LIMIT && self.full_since.is_none() {
++            self.full_since = Some(Instant::now());
++        }
 +        bytes
++    }
++
++    // Duplicate ACKs and timers share this per-client repeat allowance.
++    // A rejected enqueue never consumes it.
++    fn retry_after(&mut self, now: Instant, bytes: usize) -> Option<Instant> {
++        let end = *self.repeat_epoch.get_or_insert(now) + Duration::from_secs(1);
++        if now >= end {
++            self.repeat_epoch = Some(now);
++            self.repeated = 0;
++        }
++        if self.repeated + bytes > RETRY_BYTES { Some(end) } else { None }
 +    }
 +
 +    // Reserve a turn for each previously readable socket in FIFO order.
 +    // Newly readable sockets cannot race the waiter for the same bytes.
 +    fn release(&mut self, selector: &mut Selector, bytes: usize) {
 +        self.used -= bytes;
++        if self.used < BULK_LIMIT {
++            self.full_since = None;
++        }
 +        // At most one pass over sockets that were already parked. A
 +        // released first-byte reservation must also wake another idle flow.
 +        for _ in 0..self.waiters.len() {
@@ -70,7 +104,7 @@
 +                next.waiting = false;
 +                if !next.closed && next.may_read() {
 +                    let window = next.tcb.remaining_client_window().min(INITIAL_LIMIT);
-+                    next.credit = self.take(window as usize, next.unacked.is_empty());
++                    next.credit = self.take(window as usize, next.unacked.is_empty(), next.tcb.fast_acks >= 2);
 +                    if next.credit > 0 {
 +                        next.update_interests(selector);
 +                    } else {
@@ -115,6 +149,34 @@
 +    }
 +}
 +
++// The local split TCP endpoint sees delivery feedback including wireless
++// queueing. Sample only unambiguous flights and allow slow links extra time.
++#[derive(Default)]
++struct Delivery {
++    timing: Option<(Duration, Duration)>,
++    start: Option<Instant>,
++    slow_small: bool,
++}
++
++impl Delivery {
++    fn observe(&mut self, delay: Duration) {
++        self.timing = Some(match self.timing {
++            None => (delay, delay / 2),
++            Some((mean, deviation)) => {
++                let error = mean.max(delay) - mean.min(delay);
++                ((mean * 7 + delay) / 8, (deviation * 3 + error) / 4)
++            }
++        });
++    }
++
++    fn timeout(&self) -> Duration {
++        self.timing.map_or(Duration::from_secs(5), |(mean, deviation)| {
++            (mean + deviation * 4 + Duration::from_millis(500))
++                .max(Duration::from_secs(2)).min(Duration::from_secs(12))
++        })
++    }
++}
++
  pub struct TcpConnection {
      self_weak: Weak<RefCell<TcpConnection>>,
      id: ConnectionId,
@@ -132,16 +194,21 @@
 +    credit: usize,
 +    // Only bytes sent on this connection, starting at the cumulative ACK.
 +    unacked: VecDeque<u8>,
++    retry_timer: Option<Instant>,
++    retry_blocked: bool,
      closed: bool,
      tcb: Tcb,
  }
-@@ -67,6 +168,14 @@
+@@ -67,6 +232,17 @@
      fin_sequence_number: Option<u32>,
      fin_received: bool,
      client_window: u16,
 +    download_limit: u16,
 +    probe: Option<(u32, u32, Instant)>,
 +    pace: AckPace,
++    delivery: Delivery,
++    fast_acks: u8,
++    gap_since: Option<Instant>,
 +    last_progress: Instant,
 +    duplicate_acks: u8,
 +    repeats: u8,
@@ -150,13 +217,16 @@
  }
 
  // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
-@@ -107,19 +216,98 @@
+@@ -107,19 +283,131 @@
              fin_sequence_number: None,
              fin_received: false,
              client_window: 0,
 +            download_limit: INITIAL_LIMIT,
 +            probe: None,
 +            pace: AckPace::default(),
++            delivery: Delivery::default(),
++            fast_acks: 0,
++            gap_since: None,
 +            last_progress: Instant::now(),
 +            duplicate_acks: 0,
 +            repeats: 0,
@@ -180,9 +250,20 @@
 +        self.sequence_number.0.wrapping_sub(self.their_acknowledgement_number)
 +    }
 +
++    fn restart_if_idle(&mut self, now: Instant) {
++        if self.in_flight() == 0 && now.duration_since(self.last_progress) >= RESTART_IDLE {
++            self.download_limit = self.download_limit.min(INITIAL_LIMIT * 2);
++            self.fast_acks = 0;
++            self.pace = AckPace::default();
++            self.delivery = Delivery::default();
++        }
++    }
++
 +    fn sent_payload(&mut self, bytes: u16, now: Instant) {
 +        if self.in_flight() == 0 {
 +            self.last_progress = now;
++            self.gap_since = Some(now);
++            self.delivery.start = Some(now);
 +        }
 +        self.sequence_number += Wrapping(u32::from(bytes));
 +        if self.probe.is_none() && self.in_flight() >= u32::from(self.download_limit / 2) {
@@ -198,7 +279,6 @@
 +            self.last_reply = None;
          } else {
 -            0
--        }
 +            // Accept window updates, including reopening at the same ACK.
 +            // Never move the left edge backwards or beyond sent data.
 +            let advance = ack.wrapping_sub(self.their_acknowledgement_number);
@@ -206,6 +286,25 @@
 +                return false;
 +            }
 +            if advance > 0 {
++                let complete = advance == self.in_flight();
++                self.gap_since = if complete { None } else { Some(now) };
++                if let Some(start) = self.delivery.start.take() {
++                    let delay = now.duration_since(start);
++                    self.delivery.observe(delay);
++                    self.fast_acks = if delay <= Duration::from_millis(500) && advance >= 1024 {
++                        self.fast_acks.saturating_add(1)
++                    } else {
++                        0
++                    };
++                    // A warmed 32 KiB flow previously ignored every 8 KiB
++                    // reply. Require two slow short flights before shrinking.
++                    let slow = complete && self.probe.is_none() && delay >= Duration::from_secs(1);
++                    if slow && self.delivery.slow_small {
++                        self.download_limit = INITIAL_LIMIT.max(self.download_limit / 2);
++                        self.pace = AckPace::default();
++                    }
++                    self.delivery.slow_small = slow;
++                }
 +                self.last_progress = now;
 +                self.duplicate_acks = 0;
 +                self.repeats = 0;
@@ -220,7 +319,7 @@
 +                    self.probe = None;
 +                }
 +            }
-+        }
+         }
 +        self.client_window = window;
 +        self.their_acknowledgement_number = ack;
 +        true
@@ -257,7 +356,7 @@
      }
 
      fn numbers(&self) -> String {
-@@ -136,6 +324,7 @@
+@@ -136,6 +424,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
@@ -265,7 +364,7 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
-@@ -169,11 +358,16 @@
+@@ -169,11 +458,18 @@
              id,
              client,
              stream,
@@ -280,10 +379,12 @@
 +            waiting: false,
 +            credit: 0,
 +            unacked: VecDeque::new(),
++            retry_timer: None,
++            retry_blocked: false,
              closed: false,
              tcb: Tcb::new(),
          }));
-@@ -218,7 +412,7 @@
+@@ -218,7 +514,7 @@
      }
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
@@ -292,7 +393,7 @@
              let ready = event.readiness();
              if ready.is_readable() || ready.is_writable() {
                  if ready.is_writable() {
-@@ -229,7 +423,7 @@
+@@ -229,7 +525,7 @@
                          self.process_send(selector)?;
                      }
                  }
@@ -301,7 +402,7 @@
                      self.process_receive(selector)?;
                  }
                  if !self.closed {
-@@ -253,7 +447,7 @@
+@@ -253,7 +549,7 @@
          match self.client_to_network.write_to(&mut self.stream) {
              Ok(w) => {
                  if w != 0 {
@@ -310,7 +411,7 @@
 
                      if self.tcb.fin_received && self.client_to_network.is_empty() {
                          let client_rc = self.client.upgrade().expect("Expected client not found");
-@@ -299,7 +493,7 @@
+@@ -299,25 +595,39 @@
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process_receive(&mut self, selector: &mut Selector) -> io::Result<()> {
          assert!(
@@ -318,8 +419,9 @@
 +            self.pending_payload.is_empty(),
              "A pending packet was not sent"
          );
++        self.tcb.restart_if_idle(Instant::now());
          let remaining_client_window = self.tcb.remaining_client_window();
-@@ -307,17 +501,30 @@
+         assert!(
              remaining_client_window > 0,
              "process_received() must not be called when window == 0"
          );
@@ -329,7 +431,7 @@
 +        let reserved = if self.credit > 0 {
 +            std::mem::take(&mut self.credit)
 +        } else {
-+            self.budget.borrow_mut().take(window, self.unacked.is_empty())
++            self.budget.borrow_mut().take(window, self.unacked.is_empty(), self.tcb.fast_acks >= 2)
 +        };
 +        if reserved == 0 {
 +            self.waiting = true;
@@ -356,17 +458,17 @@
              Ok(Some(ipv4_packet)) => {
                  match Self::send_to_client(&self.client, selector, &ipv4_packet) {
                      Ok(_) => {
-@@ -329,7 +536,8 @@
+@@ -329,7 +639,8 @@
                              len,
                              self.tcb.numbers()
                          );
 -                        self.tcb.sequence_number += Wrapping(len as u32);
 +                        self.unacked.extend(ipv4_packet.payload().unwrap());
-+                        self.tcb.sent_payload(len as u16, Instant::now());
++                        self.sent_payload(selector, len);
                      }
                      Err(_) => {
                          // ask to the client to pull when its buffer is not full
-@@ -337,7 +545,10 @@
+@@ -337,7 +648,10 @@
                          let mut client = client_rc.borrow_mut();
                          let self_rc = self.self_weak.upgrade().unwrap();
                          client.register_pending_packet_source(self_rc);
@@ -378,7 +480,7 @@
                      }
                  };
              }
-@@ -367,8 +578,8 @@
+@@ -367,8 +681,8 @@
          assert_eq!(self.tcb.state, TcpState::SynSent);
          self.tcb.state = TcpState::SynReceived;
          cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -388,7 +490,7 @@
      }
 
      fn send_to_client(
-@@ -419,6 +630,7 @@
+@@ -419,6 +733,7 @@
 
      fn eof(&mut self, selector: &mut Selector) {
          self.send_empty_packet_to_client(selector, tcp_header::FLAG_FIN | tcp_header::FLAG_ACK);
@@ -396,7 +498,7 @@
          self.tcb.fin_sequence_number = Some(self.tcb.sequence_number.0);
          self.tcb.sequence_number += Wrapping(1); // FIN counts for 1 byte
          self.tcb.state = if self.tcb.state == TcpState::CloseWait {
-@@ -458,9 +670,44 @@
+@@ -458,11 +773,130 @@
 
      fn update_headers(packetizer: &mut Packetizer, tcb: &Tcb, flags: u16) {
          let mut tcp_header = Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -410,39 +512,125 @@
 +        tcp_header.set_sequence_number(seq);
          tcp_header.set_acknowledgement_number(tcb.acknowledgement_number.0);
          tcp_header.set_flags(flags);
+     }
+
++    fn sent_payload(&mut self, selector: &mut Selector, len: usize) {
++        let now = Instant::now();
++        self.tcb.sent_payload(len as u16, now);
++        // Sending more data cannot postpone recovery of the oldest byte.
++        if self.unacked.len() == len {
++            self.arm_retry(selector, now);
++        }
 +    }
 +
-+    // A burst of duplicate cumulative ACKs can identify a packet rejected
-+    // by TUN. Repeat only the oldest missing prefix. Never advance SND.NXT
-+    // or overwrite data waiting for admission.
++    fn set_timer(&mut self, selector: &mut Selector, when: Option<Instant>) {
++        if self.retry_timer != when {
++            selector.set_retry(&self.self_weak, self.retry_timer, when);
++            self.retry_timer = when;
++        }
++    }
++
++    fn cancel_retry(&mut self, selector: &mut Selector) {
++        self.set_timer(selector, None);
++        if self.retry_blocked {
++            self.budget.borrow_mut().blocked.retain(|w| !w.ptr_eq(&self.self_weak));
++            self.retry_blocked = false;
++        }
++    }
++
++    fn may_retry(&self, now: Instant) -> bool {
++        !self.closed && !self.unacked.is_empty() && self.tcb.client_window > 0
++            && self.tcb.repeats < 2 && !self.retry_blocked
++            && self.tcb.gap_since.map_or(false, |start| now < start + RETRY_LIFETIME)
++    }
++
++    fn arm_retry(&mut self, selector: &mut Selector, now: Instant) {
++        if self.may_retry(now) {
++            let delay = self.tcb.delivery.timeout() * (1 << self.tcb.repeats);
++            let when = now + delay;
++            if when < self.tcb.gap_since.unwrap() + RETRY_LIFETIME {
++                self.set_timer(selector, Some(when));
++            }
++        }
++    }
++
++    pub fn on_retry_timer(&mut self, selector: &mut Selector, now: Instant) {
++        self.retry_timer = None;
++        if let Some(client) = self.client.upgrade() {
++            self.repeat_prefix(selector, &mut client.borrow_mut().channel(), now);
++        }
++    }
++
++    pub fn retry_writable(&mut self, selector: &mut Selector, channel: &mut ClientChannel) {
++        if self.retry_blocked {
++            self.retry_blocked = false;
++            self.repeat_prefix(selector, channel, Instant::now());
++        }
++    }
++
 +    fn repeat_gap(&mut self, selector: &mut Selector, channel: &mut ClientChannel, now: Instant) {
-+        if self.unacked.is_empty()
-+            || self.tcb.client_window == 0 || self.tcb.repeats >= 2
-+            || now.duration_since(self.tcb.last_progress) >= Duration::from_secs(30)
-+        {
++        if !self.may_retry(now) {
 +            return;
 +        }
 +        self.tcb.duplicate_acks = self.tcb.duplicate_acks.saturating_add(1);
-+        if self.tcb.duplicate_acks < 3 || !self.tcb.allow_reply(now) {
++        if self.tcb.duplicate_acks >= 3 {
++            self.repeat_prefix(selector, channel, now);
++        }
++    }
++
++    // Fast recovery and the no-progress timer share the same byte, time
++    // and attempt limits. Recheck the left edge after every deferred wake.
++    fn repeat_prefix(&mut self, selector: &mut Selector, channel: &mut ClientChannel, now: Instant) {
++        if !self.may_retry(now) {
 +            return;
 +        }
-+        self.tcb.duplicate_acks = 0;
-+        self.tcb.repeats += 1;
-+        self.tcb.probe = None; // ACK after retransmission is not a timing sample
-+        let len = INITIAL_LIMIT.min(self.tcb.client_window) as usize;
-+        let len = len.min(self.unacked.len());
++        if let Some(last) = self.tcb.last_reply {
++            if now < last + RETRY_INTERVAL {
++                if self.retry_timer.is_none() {
++                    self.set_timer(selector, Some(last + RETRY_INTERVAL));
++                }
++                return;
++            }
++        }
++        let len = (INITIAL_LIMIT.min(self.tcb.client_window) as usize).min(self.unacked.len());
++        let later = self.budget.borrow_mut().retry_after(now, len);
++        if let Some(at) = later {
++            self.set_timer(selector, Some(at));
++            return;
++        }
 +        Self::update_headers(&mut self.network_to_client, &self.tcb,
 +                             tcp_header::FLAG_ACK | tcp_header::FLAG_PSH);
 +        Self::tcp_header_of_transport_mut(self.network_to_client.transport_header_mut())
 +            .set_sequence_number(self.tcb.their_acknowledgement_number);
 +        let mut bytes = &self.unacked.make_contiguous()[..len];
-+        if let Ok(Some(packet)) = self.network_to_client.packetize_read(&mut bytes, Some(len)) {
-+            let _ = channel.send_to_client(selector, &packet);
++        let sent = match self.network_to_client.packetize_read(&mut bytes, Some(len)) {
++            Ok(Some(packet)) => channel.send_to_client(selector, &packet).is_ok(),
++            _ => false,
++        };
++        self.set_timer(selector, None);
++        if !sent {
++            // Do not spend a repeat or poll a full socket. Client::process_send
++            // will wake us after actually making space in the output buffer.
++            self.retry_blocked = true;
++            self.budget.borrow_mut().blocked.push(self.self_weak.clone());
++            return;
 +        }
-     }
-
++        self.budget.borrow_mut().repeated += len;
++        self.tcb.last_reply = Some(now);
++        self.tcb.duplicate_acks = 0;
++        self.tcb.repeats += 1;
++        self.tcb.probe = None;
++        self.tcb.delivery.start = None;
++        self.tcb.fast_acks = 0;
++        self.tcb.download_limit = INITIAL_LIMIT.max(self.tcb.download_limit / 2);
++        self.arm_retry(selector, now);
++        self.update_interests(selector);
++    }
++
      fn handle_packet(
-@@ -483,8 +730,30 @@
+         &mut self,
+         selector: &mut Selector,
+@@ -483,8 +917,30 @@
          let expected_packet =
              (self.tcb.acknowledgement_number + Wrapping(self.client_to_network.size() as u32)).0;
          if tcp_header.sequence_number() != expected_packet {
@@ -475,7 +663,7 @@
              cx_warn!(
                  target: TAG,
                  self.id,
-@@ -497,9 +766,6 @@
+@@ -497,9 +953,6 @@
              return;
          }
 
@@ -485,7 +673,7 @@
          cx_debug!(
              target: TAG,
              self.id,
-@@ -514,6 +780,36 @@
+@@ -514,6 +967,41 @@
          }
 
          if tcp_header.is_ack() {
@@ -495,7 +683,8 @@
 +            let now = Instant::now();
 +            let ack = tcp_header.acknowledgement_number();
 +            let previous = self.tcb.their_acknowledgement_number;
-+            let same_window = tcp_header.window() == self.tcb.client_window;
++            let before_window = self.tcb.client_window;
++            let same_window = tcp_header.window() == before_window;
 +            if !self.tcb.client_ack(ack, tcp_header.window(), now) {
 +                return;
 +            }
@@ -505,6 +694,10 @@
 +                if self.unacked.capacity() > 4096.max(self.unacked.len() * 4) {
 +                    self.unacked.shrink_to_fit();
 +                }
++            }
++            if advance != 0 || (before_window == 0) != (self.tcb.client_window == 0) {
++                self.cancel_retry(selector);
++                self.arm_retry(selector, now);
 +            }
 +            if advance != 0 || (self.credit != 0 && self.tcb.remaining_client_window() == 0) {
 +                self.release(selector, advance);
@@ -522,7 +715,7 @@
              cx_debug!(
                  target: TAG,
                  self.id,
-@@ -524,12 +820,15 @@
+@@ -524,12 +1012,15 @@
              self.handle_ack(selector, client_channel, ipv4_packet);
          }
 
@@ -540,7 +733,7 @@
                  cx_debug!(target: TAG, self.id, "Received ACK of FIN");
                  self.handle_fin_ack(selector);
              }
-@@ -593,6 +892,13 @@
+@@ -593,6 +1084,13 @@
              // duplicate SYN with different sequence number
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
              self.close(selector);
@@ -554,7 +747,7 @@
          }
      }
 
-@@ -605,6 +911,7 @@
+@@ -605,6 +1103,7 @@
          );
 
          self.tcb.fin_received = true;
@@ -562,7 +755,7 @@
          if self.client_to_network.is_empty() {
              cx_debug!(
                  target: TAG,
-@@ -620,17 +927,16 @@
+@@ -620,17 +1119,16 @@
          self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
          if self.tcb.state == TcpState::Established {
@@ -590,7 +783,7 @@
          } else if self.tcb.state == TcpState::FinWait1 {
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_ACK);
              self.tcb.state = TcpState::Closing;
-@@ -674,7 +980,7 @@
+@@ -674,7 +1172,7 @@
          if self.tcb.state == TcpState::SynReceived {
              self.tcb.state = TcpState::Established;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -599,7 +792,7 @@
          }
 
          if log_enabled!(target: TAG, Level::Trace) {
-@@ -730,7 +1036,41 @@
+@@ -730,7 +1228,41 @@
          ipv4_packet
      }
 
@@ -641,7 +834,7 @@
          assert!(!self.closed);
          let mut ready = Ready::empty();
          if self.tcb.state == TcpState::SynSent {
-@@ -745,7 +1085,19 @@
+@@ -745,7 +1277,19 @@
              }
          }
          cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
@@ -662,7 +855,7 @@
              // interests must be changed
              self.interests = ready;
              selector
-@@ -758,7 +1110,7 @@
+@@ -758,7 +1302,7 @@
          if !self.tcb.state.is_connected() || self.tcb.state.is_closed() {
              return false;
          }
@@ -671,7 +864,7 @@
              // a packet is already pending
              return false;
          }
-@@ -790,22 +1142,17 @@
+@@ -790,22 +1334,18 @@
      fn close(&mut self, selector: &mut Selector) {
          cx_info!(target: TAG, self.id, "Close");
          self.closed = true;
@@ -685,6 +878,7 @@
 -                err
 -            );
 -        }
++        self.cancel_retry(selector);
 +        let held = self.unacked.len() + self.pending_payload.len();
 +        self.pending_payload = VecDeque::new();
 +        self.release(selector, held);
@@ -701,7 +895,7 @@
      }
 
      fn is_closed(&self) -> bool {
-@@ -814,27 +1161,137 @@
+@@ -814,27 +1354,203 @@
  }
 
  impl PacketSource for TcpConnection {
@@ -746,7 +940,7 @@
 +        if self.pending_payload.is_empty() {
 +            self.pending_payload = VecDeque::new();
 +        }
-+        self.tcb.sent_payload(len as u16, Instant::now());
++        self.sent_payload(selector, len);
          self.update_interests(selector);
      }
  }
@@ -812,13 +1006,13 @@
 +    fn first_byte_reserve_and_client_limit_are_independent_of_flow_count() {
 +        let mut budget = ReadBudget::default();
 +        for _ in 0..12 {
-+            assert_eq!(budget.take(4096, true), 4096);
++            assert_eq!(budget.take(4096, true, false), 4096);
 +        }
-+        assert_eq!(budget.take(4096, false), 0);
++        assert_eq!(budget.take(4096, false, false), 0);
 +        for _ in 0..16 {
-+            assert_eq!(budget.take(4096, true), 1024);
++            assert_eq!(budget.take(4096, true, false), 1024);
 +        }
-+        assert_eq!(budget.take(4096, true), 0);
++        assert_eq!(budget.take(4096, true, false), 0);
 +        assert_eq!(budget.used, CLIENT_LIMIT);
 +    }
 +
@@ -854,6 +1048,72 @@
 +        assert!(tcb.allow_reply(now + Duration::from_millis(150)));
 +        tcb.state = TcpState::LastAck;
 +        assert!(!tcb.duplicate_upload(0, 1));
++    }
++
++    #[test]
++    fn short_bursts_cannot_consume_the_extra_reserve() {
++        let mut budget = ReadBudget::default();
++        let mut selector = Selector::create().unwrap();
++        assert_eq!(budget.take(BULK_LIMIT, true, false), BULK_LIMIT);
++        assert!(budget.full_since.is_some());
++        assert_eq!(budget.take(4096, true, true), 1024);
++        budget.release(&mut selector, 1025);
++        assert!(budget.full_since.is_none());
++        assert_eq!(budget.take(1, false, false), 1);
++        budget.full_since = Some(Instant::now() - RESERVE_DELAY);
++        assert_eq!(budget.take(4096, true, true), 2048);
++        budget.release(&mut selector, 2048);
++        assert!(budget.full_since.is_some());
++    }
++
++    #[test]
++    fn reserve_preserves_first_responses_and_caps_repeat_bytes() {
++        let mut budget = ReadBudget::default();
++        budget.used = BULK_LIMIT;
++        budget.full_since = Some(Instant::now() - RESERVE_DELAY);
++        for _ in 0..4 {
++            assert_eq!(budget.take(4096, true, true), 2048);
++        }
++        assert_eq!(budget.take(4096, true, true), 1024);
++        let now = Instant::now();
++        assert_eq!(budget.retry_after(now, 4096), None);
++        budget.repeated = 8192;
++        assert_eq!(budget.retry_after(now, 1), Some(now + Duration::from_secs(1)));
++        assert_eq!(budget.retry_after(now + Duration::from_secs(1), 4096), None);
++        assert_eq!(budget.repeated, 0);
++        budget.used = BULK_LIMIT;
++        budget.waiters.push_back(Weak::new());
++        assert_eq!(budget.take(4096, true, true), 1024);
++    }
++
++    #[test]
++    fn restart_and_small_flights_relearn_a_slower_path() {
++        let mut tcb = established(100);
++        let now = Instant::now();
++        tcb.download_limit = FLOW_LIMIT;
++        for i in 0..2 {
++            let start = now + Duration::from_secs(i);
++            tcb.sent_payload(8192, start);
++            assert!(tcb.client_ack(tcb.sequence_number.0, 65535, start + Duration::from_secs(1)));
++            assert_eq!(tcb.download_limit, if i == 0 { 32768 } else { 16384 });
++        }
++        tcb.restart_if_idle(now + Duration::from_secs(4));
++        assert_eq!(tcb.remaining_client_window(), 8192);
++        tcb.sent_payload(8192, now + Duration::from_secs(4));
++        assert!(tcb.client_ack(tcb.sequence_number.0, 65535, now + Duration::from_millis(4050)));
++        assert_eq!(tcb.download_limit, 16384);
++    }
++
++    #[test]
++    fn retry_delay_tracks_mean_and_variance_with_bounds() {
++        let mut delivery = Delivery::default();
++        assert_eq!(delivery.timeout(), Duration::from_secs(5));
++        delivery.observe(Duration::from_millis(50));
++        assert_eq!(delivery.timeout(), Duration::from_secs(2));
++        delivery.observe(Duration::from_secs(4));
++        assert!(delivery.timeout() > Duration::from_secs(4));
++        delivery.observe(Duration::from_secs(60));
++        assert_eq!(delivery.timeout(), Duration::from_secs(12));
 +    }
 +}
 --- a/relay-rust/src/relay/packetizer.rs
@@ -921,14 +1181,14 @@
  use log::*;
  use mio::net::TcpStream;
  use mio::{Event, PollOpt, Ready, Token};
-@@ -31,8 +32,22 @@
+@@ -31,9 +32,23 @@
  use super::router::Router;
  use super::selector::Selector;
  use super::stream_buffer::StreamBuffer;
 +use super::transport_header::TransportHeader;
 
  const TAG: &str = "Client";
-+
+
 +// Keep space for empty TCP responses and UDP, even during many downloads.
 +// The same admission rule applies to initial and deferred sends.
 +fn required_space(packet: &Ipv4Packet) -> usize {
@@ -941,9 +1201,10 @@
 +        bytes
 +    }
 +}
-
++
  pub struct Client {
      id: u32,
+     stream: TcpStream,
 @@ -79,7 +94,7 @@
          selector: &mut Selector,
          ipv4_packet: &Ipv4Packet,
@@ -963,15 +1224,26 @@
                  self.update_interests(selector);
              }
          }
-@@ -224,6 +240,7 @@
+@@ -223,7 +239,17 @@
+             }
          } else {
              match self.write() {
-                 Ok(_) => self.process_pending(selector),
+-                Ok(_) => self.process_pending(selector),
++                Ok(_) => {
++                    // Only a successful drain can make room for a refused
++                    // retransmission. Rebuild from current ACK/window state.
++                    for weak in self.router.take_blocked_retries() {
++                        if let Some(flow) = weak.upgrade() {
++                            flow.borrow_mut().retry_writable(selector, &mut self.channel());
++                        }
++                    }
++                    self.process_pending(selector);
++                }
 +                Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => (),
                  Err(err) => {
                      error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
                      self.close(selector);
-@@ -258,17 +275,7 @@
+@@ -258,17 +284,7 @@
          selector: &mut Selector,
          ipv4_packet: &Ipv4Packet,
      ) -> io::Result<()> {
@@ -990,19 +1262,19 @@
      }
 
      pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
-@@ -299,6 +306,11 @@
-     fn push_to_network(&mut self, selector: &mut Selector) {
+@@ -300,6 +316,11 @@
          while self.push_one_packet_to_network(selector) {
              self.client_to_network.next();
-+        }
+         }
 +        // A peer window update can unblock a deferred packet even when
 +        // the local output buffer has already been drained completely.
 +        if !self.pending_packet_sources.is_empty() {
 +            self.process_pending(selector);
-         }
++        }
      }
 
-@@ -323,27 +335,18 @@
+     fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> bool {
+@@ -323,27 +344,18 @@
          let mut vec = Vec::new();
          mem::swap(&mut self.pending_packet_sources, &mut vec);
          for pending in vec.into_iter() {
@@ -1028,10 +1300,9 @@
 -                    Err(_) => {
 -                        panic!("Cannot send packet to client for unknown reason");
 -                    }
--                }
 +                if sent {
 +                    source.next(selector);
-+                }
+                 }
 +                source.has_pending()
              };
 -            if !consumed {
@@ -1094,7 +1365,18 @@
          }
      }
 
-@@ -104,7 +107,7 @@
+@@ -49,6 +52,10 @@
+         self.client = client;
+     }
+
++    pub fn take_blocked_retries(&self) -> Vec<Weak<RefCell<TcpConnection>>> {
++        std::mem::take(&mut self.budget.borrow_mut().blocked)
++    }
++
+     pub fn send_to_network(
+         &mut self,
+         selector: &mut Selector,
+@@ -104,7 +111,7 @@
              Some(index) => index,
              None => {
                  let connection =
@@ -1103,7 +1385,7 @@
                  let index = self.connections.len();
                  self.connections.push(connection);
                  index
-@@ -114,6 +117,7 @@
+@@ -114,6 +121,7 @@
      }
 
      fn create_connection(
@@ -1111,7 +1393,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
-@@ -126,6 +130,7 @@
+@@ -126,6 +134,7 @@
                  selector,
                  id,
                  client,
@@ -1119,3 +1401,111 @@
                  ipv4_header,
                  transport_header,
              )?),
+--- a/relay-rust/src/relay/selector.rs
++++ b/relay-rust/src/relay/selector.rs
+@@ -14,12 +14,16 @@
+  * limitations under the License.
+  */
+
++// Modified by WGNI for monotonic, cancellable download deadlines.
++use super::tcp_connection::TcpConnection;
++use std::cell::RefCell;
++use std::collections::BTreeMap;
+ use log::*;
+ use mio::{Event, Evented, Events, Poll, PollOpt, Ready, Token};
+ use slab::Slab;
+ use std::io;
+-use std::rc::Rc;
+-use std::time::Duration;
++use std::rc::{Rc, Weak};
++use std::time::{Duration, Instant};
+
+ const TAG: &str = "Selector";
+
+@@ -38,6 +42,9 @@
+
+ pub struct Selector {
+     poll: Poll,
++    // Each live download owns at most one entry. Its weak address is stable
++    // across deregistration/re-registration of half-closed upstream sockets.
++    retries: BTreeMap<(Instant, usize), Weak<RefCell<TcpConnection>>>,
+     handlers: Slab<Rc<dyn EventHandler>>,
+     // tokens to be removed after all the current poll events are executed
+     tokens_to_remove: Vec<Token>,
+@@ -47,6 +54,7 @@
+     pub fn create() -> io::Result<Self> {
+         Ok(Self {
+             poll: Poll::new()?,
++            retries: BTreeMap::new(),
+             handlers: Slab::with_capacity(1024),
+             tokens_to_remove: Vec::new(),
+         })
+@@ -103,7 +111,25 @@
+         self.tokens_to_remove.clear();
+     }
+
++    pub fn set_retry(&mut self, owner: &Weak<RefCell<TcpConnection>>,
++                     old: Option<Instant>, new: Option<Instant>) {
++        let id = owner.as_ptr() as usize;
++        if let Some(at) = old {
++            self.retries.remove(&(at, id));
++        }
++        if let Some(at) = new {
++            self.retries.insert((at, id), owner.clone());
++        }
++    }
++
+     pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
++        let timeout = match self.retries.keys().next() {
++            Some((at, _)) => {
++                let wait = at.saturating_duration_since(Instant::now());
++                Some(timeout.map_or(wait, |t| t.min(wait)))
++            }
++            None => timeout,
++        };
+         self.poll.poll(events, timeout)
+     }
+
+@@ -118,6 +144,19 @@
+             handler.on_ready(self, event);
+         }
+
++        // Process readable ACKs before timeouts, even under continuous I/O.
++        // Bound work per poll so expired flows cannot starve new packets.
++        let now = Instant::now();
++        for _ in 0..64 {
++            let key = match self.retries.keys().next() {
++                Some(&k) if k.0 <= now => k,
++                _ => break,
++            };
++            if let Some(flow) = self.retries.remove(&key).and_then(|w| w.upgrade()) {
++                flow.borrow_mut().on_retry_timer(self, now);
++            }
++        }
++
+         // remove the tokens marked as removed
+         self.clean_removed_tokens();
+     }
+--- a/relay-rust/src/relay/relay.rs
++++ b/relay-rust/src/relay/relay.rs
+@@ -14,6 +14,7 @@
+  * limitations under the License.
+  */
+
++// Modified by WGNI to process TCP timers on an empty poll as well.
+ use chrono::Local;
+ use log::*;
+ use mio::Events;
+@@ -65,12 +66,6 @@
+             if now >= next_cleaning_deadline {
+                 tunnel_server.borrow_mut().clean_up(selector);
+                 next_cleaning_deadline = now + CLEANING_INTERVAL_SECONDS;
+-            } else if events.is_empty() {
+-                debug!(
+-                    target: TAG,
+-                    "Spurious wakeup: poll() returned without any event"
+-                );
+-                continue;
+             }
+
+             selector.run_handlers(&events);
