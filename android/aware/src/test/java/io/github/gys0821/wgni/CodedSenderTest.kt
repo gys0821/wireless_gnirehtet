@@ -106,6 +106,46 @@ class CodedSenderTest {
         ByteBuffer.wrap(this).putShort(20, 443)
     }
 
+    private fun partsOf(packet: ByteArray) = buildList {
+        CodedTcp().forward(packet, packet.size) { part, n -> add(part.copyOf(n)) }
+    }
+
+    @Test fun aSplitDownloadYieldsOnlyOneLargeFirstSegmentUntilItsOwnTail() {
+        val a = relayTcpPacket(16_384)
+        val b = packet(4096, 444, 0x18)
+        val c = packet(4096, 445, 0x18)
+        val (parts, second, third) = listOf(a, b, c).map(::partsOf)
+        blocked(true, a, parts.first()) {
+            enqueue(b, b.size)
+            enqueue(c, c.size)
+            resume.release()
+            // Only B can start during A. C cannot start before B takes
+            // over the pinned slot, even if B's remaining tail is small.
+            expect(second[0])
+            parts.drop(1).forEach { expect(it) }
+            expect(third[0])
+            second.drop(1).forEach { expect(it) }
+            third.drop(1).forEach { expect(it) }
+            awaitDrain()
+            assertEquals(3L, splitPackets)
+            assertEquals(3L, queueStats().packets)
+        }
+    }
+
+    @Test fun largeTurnPreservesFlowOrderAndRejectsInvalidOrOversizedCandidates() {
+        val a = relayTcpPacket(4096)
+        val parts = partsOf(a)
+        val same = packet(1501, 443)
+        val huge = packet(16_385, 445)
+        val corrupt = packet(1501, 446).apply { this[40]++ }
+        blocked(true, a, parts.first()) {
+            listOf(same, huge, corrupt).forEach { enqueue(it, it.size) }
+            resume.release()
+            (parts.drop(1) + partsOf(same) + partsOf(huge) + listOf(corrupt)).forEach { expect(it) }
+            awaitDrain()
+        }
+    }
+
     @Test fun alignedFirstSegmentEarnsATurnEvenIfItIsShorterThanTheCap() {
         val large = relayTcpPacket(16_384)
         val parts = mutableListOf<ByteArray>()
@@ -540,6 +580,97 @@ class CodedSenderTest {
         assertEquals(1L, ackDelay()?.prioritized)
     }
 
+    @Test fun freshSynPassesUploadsButNeverAnEarlierDnsOrPureAck() = blocked(false) {
+        val query = codedDnsPacket(false)
+        val ack = packet(40, 446)
+        val syn = codedSynPacket()
+        enqueue(query, query.size, dnsQuery = true)
+        enqueue(first, first.size)
+        enqueue(syn, syn.size)
+        enqueue(ack, ack.size)
+        now.set(250)
+        resume.release()
+        listOf(ack, query, syn, first).forEach { expect(it) }
+        awaitDrain()
+        assertEquals(AckDelay(1, 1, 250, 250, 250), handshakeDelay())
+        assertEquals(1L, ackDelay()?.count)
+    }
+
+    @Test fun synRetransmissionsAreForwardedFifoWithoutNewPriorityUntilExpiry() = blocked(false) {
+        val syn = codedSynPacket()
+        val retry = sealRelayPacket(syn.clone().apply { this[4]++ })
+        repeat(2) { enqueue(first, first.size) }
+        enqueue(syn, syn.size)
+        enqueue(retry, retry.size)
+        resume.release()
+        listOf(syn, first, first, retry).forEach { expect(it) }
+        awaitDrain()
+        now.set(29999)
+        enqueue(retry, retry.size)
+        expect(retry)
+        awaitDrain()
+        assertEquals(1L, handshakeDelay()?.count)
+        now.set(30000)
+        enqueue(syn, syn.size)
+        expect(syn)
+        awaitDrain()
+        assertEquals(2L, handshakeDelay()?.count)
+    }
+
+    @Test fun openingBurstSpendsTheFullEncryptedSizeAndAllUploadsAdvance() = blocked(false) {
+        val starts = (444..447).map { codedSynPacket(it.toShort()) }
+        repeat(6) { enqueue(first, first.size) }
+        starts.forEach { enqueue(it, it.size) }
+        resume.release()
+        // Three 78-byte records leave 22. Four DATA writes earn 56 more.
+        starts.take(3).forEach { expect(it); expect(first) }
+        expect(first)
+        expect(starts.last())
+        repeat(2) { expect(first) }
+        awaitDrain()
+        assertEquals(4L, handshakeDelay()?.prioritized)
+    }
+
+    @Test fun openingCannotPassItsFlowOrAnUnverifiedOpeningHeader() = blocked(false) {
+        val syn = codedSynPacket(443)
+        val corrupt = codedSynPacket(444).apply { this[36]++ }
+        val valid = codedSynPacket(445)
+        val order = listOf(first, syn, corrupt, valid)
+        order.forEach { enqueue(it, it.size) }
+        resume.release()
+        order.forEach { expect(it) }
+        awaitDrain()
+        assertEquals(2L, handshakeDelay()?.count)
+        assertEquals(0L, handshakeDelay()?.prioritized)
+    }
+
+    @Test fun queuedDnsPressureBudgetExpiresAndAdmissionUsesTheExactWriteCopy() {
+        val admitted = AtomicReference<ByteArray>()
+        val query = codedDnsPacket(false)
+        CodedSender(false, { b, n, _ ->
+            if (b[9].toInt() == 6) {
+                writes.add(b to 0)
+                check(resume.tryAcquire(5, SECONDS))
+            } else assertSame(admitted.get(), b)
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            sender.enqueue(first, first.size)
+            expect(first)
+            sender.enqueue(query, query.size, dnsQuery = true, onAdmitted = admitted::set)
+            assertNotSame(query, admitted.get())
+            assertArrayEquals(query, admitted.get())
+            now.set(1500)
+            assertEquals(4096, sender.queueStats().limit)
+            now.set(3500)
+            assertEquals(32768, sender.queueStats().limit)
+            resume.release()
+            sender.awaitDrain()
+            sender.close()
+            sender.enqueue(query, query.size, dnsQuery = true) { fail("No admission after close") }
+        }
+        assertNull(errors.poll())
+    }
+
     @Test fun agedSmallQueryFollowsAckAtMostOnceDuringCooldown() = blocked(false) {
         val acks = (1..2).map { packet(40, (443 + it).toShort()) }
         val queries = (1..2).map { codedEdnsPacket(false, it, size = 128) }
@@ -704,6 +835,50 @@ class CodedSenderTest {
         assertEquals(0L, queueWaitMs())
         return input.readBytes()
     }
+
+    @Test fun aFullQueueReservesSeparateAckDnsAndValidatedSynAckSlots() = blocked(true) {
+        val query = codedDnsPacket(false)
+        val reply = codedDnsPacket(true)
+        val ack = packet(40, 445)
+        val open = packet(40, 446, 0x12)
+        observeQuery(query, query.size)
+        repeat(32) { enqueue(first, first.size) }
+        val ready = FutureTask { listOf(reply, open, ack).forEach { enqueue(it, it.size) } }
+        thread(isDaemon = true) { ready.run() }
+        ready.get(3, SECONDS)
+        assertEquals(35, pending())
+        assertEquals(3200 + reply.size + open.size + ack.size, queueStats().queuedBytes)
+        now.set(200)
+        resume.release()
+        listOf(ack, first, reply, first, open).forEach { expect(it) }
+        repeat(30) { expect(first) }
+        awaitDrain()
+        assertEquals(AckDelay(1, 1, 200, 200, 200), handshakeDelay())
+    }
+
+    @Test fun fullQueueExtractsOneSynAckThroughTwoDataPacketsWithoutLosingTheRest() = blocked(true) {
+        repeat(32) { enqueue(first, first.size) }
+        val open = packet(40, 446, 0x12)
+        val prefix = packet(100, 445) + packet(1400, 447)
+        val left = behindFullQueue(first, prefix + open + open) {
+            assertEquals(33, pending())
+            assertEquals(3240, queueStats().queuedBytes)
+            assertEquals(0L, queueStats().bufferedAcks)
+            assertEquals(0L, bufferedDns)
+            resume.release()
+        }
+        assertArrayEquals(prefix + open, left)
+        expect(open)
+        repeat(33) { expect(first) }
+        awaitDrain()
+        assertEquals(1L, handshakeDelay()?.prioritized)
+        assertTrue(requireNotNull(handshakeDelay()).maxMs >= 17)
+    }
+
+    @Test fun bufferedSynAckCannotPassActiveFlow() = barrier(packet(40, 443, 0x12))
+    @Test fun bufferedSynAckCannotPassQueuedFlow() = barrier(packet(40, 444, 0x12))
+    @Test fun bufferedSynAckCannotPassBlockedFlow() = barrier(packet(40, 445, 0x12))
+    @Test fun brokenBufferedSynAckIsLeftForNormalForwarding() = barrier(packet(40, 446, 0x12).apply { this[36]++ })
 
     @Test fun fullByteQueueFindsOnlyOneBufferedAckBehindHeldPacketBetweenSegments() {
         val large = relayTcpPacket(16_384)

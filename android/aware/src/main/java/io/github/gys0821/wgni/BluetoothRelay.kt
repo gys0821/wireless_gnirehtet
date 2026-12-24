@@ -30,10 +30,10 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
     }
 
     fun takeBufferedAck(accept: (ByteArray, Int) -> Boolean) {
-        takeBufferedControl { bytes, offset, _ -> bytes[offset + 9].toInt() == 6 && accept(bytes, offset) }
+        takeBufferedControl { bytes, offset, _ -> isAck(bytes, offset) && accept(bytes, offset) }
     }
 
-    // Consider just the first ACK or UDP/53 reply behind at most two
+    // Consider the first ACK, SYN-ACK or UDP/53 reply behind at most two
     // complete plain TCP packets in memory. Never refill or call available().
     fun takeBufferedControl(accept: (ByteArray, Int, Int) -> Boolean) {
         if (!coded || count - pos < ACK_SIZE) return
@@ -46,7 +46,10 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
             val dns = bytes[offset + 9].toInt() == 17 && size <= CodedDnsQueries.MAX_REPLY &&
                 canIdentify(bytes, size, offset) && bytes[offset + 20].toInt() == 0 &&
                 bytes[offset + 21].toInt() == 53 && bytes[offset + 30] < 0
-            if (dns || isAck(bytes, offset)) {
+            // The sender verifies both checksums before committing a SYN-ACK.
+            val synAck = size == ACK_SIZE && bytes[offset + 9].toInt() == 6 &&
+                bytes[offset + 33].toInt() == 0x12 && canIdentify(bytes, size, offset)
+            if (dns || synAck || isAck(bytes, offset)) {
                 var earlier = pos
                 while (earlier < offset) {
                     if (sameFlow(bytes, earlier, bytes, offset)) return

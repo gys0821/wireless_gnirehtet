@@ -4,6 +4,34 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CodedQueueBudgetTest {
+    @Test fun slowDataTightensOnlyARecentDnsBurstAndNeverChangesLearnedCapacity() {
+        val b = CodedQueueBudget()
+        b.wrote(1500, 500, startMs = 0)
+        assertEquals(32768, b.limitAt(500))
+        repeat(3) { b.dnsQuery(1000) }
+        assertEquals(4096, b.limitAt(2499))
+        assertEquals(8192, b.limitAt(2500))
+        assertEquals(32768, b.limitAt(3000))
+        repeat(3) { b.dnsQuery(5000) }
+        b.wrote(40, 600, data = false, startMs = 5000)
+        assertEquals(8192, b.limitAt(5600))
+        b.wrote(1500, 499, startMs = 5600)
+        assertEquals(8192, b.limitAt(6099))
+        b.wrote(1500, 500, startMs = 6100)
+        assertEquals(4096, b.limitAt(6600))
+        assertEquals(32768, b.limit)
+        assertEquals(32768, b.limitAt(7000))
+    }
+
+    @Test fun oldQueuedQueryHasOneFinitePressureWindow() {
+        val b = CodedQueueBudget()
+        assertEquals(32768, b.limitAt(1499, 0))
+        assertEquals(4096, b.limitAt(1500, 0))
+        assertEquals(4096, b.limitAt(3499, 0))
+        assertEquals(32768, b.limitAt(3500, 0))
+        assertEquals(32768, b.limitAt(1500, null))
+    }
+
     @Test fun coldDnsBurstCapsOnlyNewAdmissionsAndRestoresLearnedCapacity() {
         val budget = CodedQueueBudget()
         listOf(0L, 600L, 1001L).forEach(budget::dnsQuery)

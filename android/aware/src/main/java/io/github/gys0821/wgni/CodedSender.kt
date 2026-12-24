@@ -2,6 +2,7 @@ package io.github.gys0821.wgni
 
 import java.io.Closeable
 import java.io.IOException
+import java.nio.ByteBuffer
 import kotlin.concurrent.thread
 
 // Local latency from admission attempt (including backpressure) through a
@@ -45,14 +46,19 @@ internal class CodedSender(
         const val MAX_CREDIT = CodedDnsQueries.MAX_PACKET + BluetoothProtocol.RECORD_OVERHEAD
         const val MAX_EDNS_CREDIT = CodedDnsQueries.MAX_REPLY + BluetoothProtocol.RECORD_OVERHEAD
         const val MAX_SYN_CREDIT = 256
+        const val SYN_REPEAT_MS = 30_000L
+        const val MAX_RELAY_TCP = 16_384
         const val BONUS_QUERY_BYTES = 128
         const val BONUS_WAIT_MS = 1_500L
         const val BONUS_COOLDOWN_MS = 2_000L
     }
 
-    private enum class Kind { DATA, ACK, SYN_ACK, DNS }
-    // Shared only while this flow has queued or active packets. There is no
-    // address table to expire or grow over the lifetime of the connection.
+    private enum class Kind { DATA, ACK, SYN, DNS, FIFO }
+    // A sender only sees one direction. Store at most 32 pairs of endpoints
+    // and initial sequence numbers for this attempt, never packet references.
+    private data class SynKey(val addresses: Long, val portsAndSequence: Long)
+    private val recentSyn = LinkedHashMap<SynKey, Long>()
+    // Fairness state is shared only while this flow has queued or active packets.
     private class Flow {
         var served = 0L // DATA bytes, touched only by the writer
     }
@@ -63,12 +69,13 @@ internal class CodedSender(
         var remaining = bytes.size
         var lastSegment = 0
         var split: CodedTcp.Split? = null
+        var checkedLarge = false
     }
     private val lock = Object()
-    private val queue = ArrayList<Packet>(MAX_PENDING + 2)
+    private val queue = ArrayList<Packet>(MAX_PENDING + 3)
     private val budget = CodedQueueBudget()
     private val metrics = QueueMetrics(clock)
-    // Count regular admissions separately from the two overflow slots.
+    // Count regular admissions separately from the overflow slots.
     private var queuedPackets = 0
     private var queuedBytes = 0
     private var reservedBytes = 0
@@ -83,9 +90,9 @@ internal class CodedSender(
     @Volatile private var closed = false
     private val download = if (host) CodedTcp(maxTx, clock) else null
     private val queries = if (host) CodedDnsQueries(clock) else null
-    // All priority DNS and SYN-ACK records draw from the same DATA earnings.
+    // All priority DNS and opening TCP records draw from the same DATA earnings.
     // The larger bucket covers one EDNS reply without increasing the burst
-    // allowed for ordinary DNS or SYN-ACK. Only the writer spends credit.
+    // allowed for ordinary DNS or SYNs. Only the writer spends credit.
     private var credit = MAX_CREDIT
     private var ednsCredit = MAX_EDNS_CREDIT
     private var synCredit = MAX_SYN_CREDIT
@@ -100,7 +107,9 @@ internal class CodedSender(
     @Volatile var splitPackets = 0L
         private set
     private val delays = AckDelays()
+    private val handshakeDelays = AckDelays()
     fun ackDelay() = delays.sample()
+    fun handshakeDelay() = handshakeDelays.sample()
     fun pending() = synchronized(lock) { queue.size - if (retained) 1 else 0 }
     fun queueWaitMs() = metrics.queueWaitMs()
     private fun queued() = queuedBytes + reservedBytes - if (retained) checkNotNull(promoted).remaining else 0
@@ -110,8 +119,9 @@ internal class CodedSender(
     fun outstandingBytes() = synchronized(lock) {
         queued() + inFlight() + metrics.waitingBytes
     }
+    private fun admissionLimit(now: Long) = budget.limitAt(now, queue.firstOrNull { it.kind == Kind.DNS }?.admitted)
     fun queueStats(): QueueStats = synchronized(lock) {
-        metrics.sample(budget.limitAt(clock()), queued(), inFlight(), bufferedAcks)
+        metrics.sample(admissionLimit(clock()), queued(), inFlight(), bufferedAcks)
     }
 
     // A handover freezes the producer before checking this. Closing discards
@@ -140,32 +150,56 @@ internal class CodedSender(
         }
     }
 
-    fun enqueue(packet: ByteArray, size: Int, relay: BluetoothRelay? = null, dnsQuery: Boolean = false) {
+    private fun synKey(packet: ByteArray, size: Int): SynKey? {
+        if (!CodedTcp.validSyn(packet, size, reply = download != null)) return null
+        val ip = ByteBuffer.wrap(packet)
+        return SynKey(ip.getLong(12), ip.getLong(20))
+    }
+
+    private fun fresh(key: SynKey): Boolean {
+        val last = recentSyn[key] ?: return true
+        return clock() - last >= SYN_REPEAT_MS
+    }
+
+    private fun remember(key: SynKey) {
+        recentSyn.remove(key)
+        if (recentSyn.size == MAX_PENDING) recentSyn.remove(recentSyn.keys.first())
+        recentSyn[key] = clock()
+    }
+
+    // The admission callback runs under the queue lock before publication.
+    // Its argument is the identity of the immutable copy used for this write.
+    @JvmOverloads fun enqueue(
+        packet: ByteArray, size: Int, relay: BluetoothRelay? = null, dnsQuery: Boolean = false,
+        onAdmitted: ((ByteArray) -> Unit)? = null
+    ) {
         if (size <= 0 || Frames.completeSize(packet, 0, size) != size) throw IOException("Invalid IPv4 frame")
         val ack = size == BluetoothRelay.ACK_SIZE && BluetoothRelay.isAck(packet, 0)
-        val ready = if (ack) clock() else 0L
+        val opening = size >= 40 && packet[9].toInt() == 6 && packet[33].toInt() and 2 != 0
+        val ready = if (ack || opening) clock() else 0L
         // Only the producer touches the relay's read-ahead buffer. Each ACK
         // group belongs to one flow and keeps the original order and bytes.
         val n = if (ack && download != null && relay != null) relay.appendAcks(packet, size) else size
+        val key = if (opening) synKey(packet, size) else null
         synchronized(lock) {
             // Match at arrival, before backpressure can let a future query
             // retroactively qualify an unsolicited response.
             val kind = when {
                 ack -> Kind.ACK
+                key != null && fresh(key) -> Kind.SYN
+                opening -> Kind.FIFO
                 queries == null -> if (dnsQuery && CodedDnsQueries.isQuery(packet, size)) Kind.DNS else Kind.DATA
                 packet[9].toInt() == 17 && queries.consume(packet, size) -> Kind.DNS
-                packet[9].toInt() == 6 && size == 40 && packet[32].toInt() == 0x50 &&
-                    packet[33].toInt() == 0x12 -> Kind.SYN_ACK
                 else -> Kind.DATA
             }
             if (queries == null && kind == Kind.DNS && !closed) budget.dnsQuery(clock())
-            // A full queue still accepts one ACK group (<=160 B) and one
-            // DNS packet (<=1260 B), in either order. Even at the smallest
-            // budget an empty queue can accept a complete relay packet.
+            // Reserve at most one ACK group, one DNS packet, and on A
+            // one 40-byte SYN-ACK. B's SYNs use ordinary admission space.
+            val overflow = ack || kind == Kind.DNS || (kind == Kind.SYN && download != null)
             var reserved = false
             while (!closed && queue.isNotEmpty() &&
-                (queuedPackets >= MAX_PENDING || queuedBytes + n > budget.limitAt(clock()))) {
-                if ((ack || kind == Kind.DNS) && queue.none { it.reserved && it.kind == kind }) {
+                (queuedPackets >= MAX_PENDING || queuedBytes + n > admissionLimit(clock()))) {
+                if (overflow && queue.none { it.reserved && it.kind == kind }) {
                     reserved = true
                     break
                 }
@@ -176,7 +210,11 @@ internal class CodedSender(
                 }
                 metrics.beginWait(n)
                 try {
-                    lock.wait()
+                    // A short-lived DNS cap can expire even if no packet
+                    // left the queue. Do not poll a genuinely full queue.
+                    if (queuedPackets < MAX_PENDING && queuedBytes + n <= budget.limit)
+                        lock.wait(2_000L)
+                    else lock.wait()
                 } catch (e: InterruptedException) {
                     metrics.cancelWait()
                     throw e
@@ -185,7 +223,10 @@ internal class CodedSender(
             if (closed) return
             metrics.endWait()
             val bytes = packet.copyOf(n)
-            queue.add(Packet(bytes, kind, flowFor(bytes), reserved, clock(), ready))
+            onAdmitted?.invoke(bytes)
+            if (kind == Kind.SYN) remember(checkNotNull(key))
+            val flow = if (opening && key == null) null else flowFor(bytes)
+            queue.add(Packet(bytes, kind, flow, reserved, clock(), ready))
             if (kind == Kind.DNS && n > CodedDnsQueries.MAX_PACKET) largeDns++
             if (reserved) reservedBytes += n
             else {
@@ -211,26 +252,37 @@ internal class CodedSender(
     private fun lookAhead(relay: BluetoothRelay, blocked: ByteArray, size: Int) {
         if (!BluetoothRelay.canIdentify(blocked, size)) return
         relay.takeBufferedControl { bytes, offset, length ->
-            val kind = if (bytes[offset + 9].toInt() == 6) Kind.ACK else Kind.DNS
+            val kind = when {
+                bytes[offset + 9].toInt() == 17 -> Kind.DNS
+                bytes[offset + 33].toInt() == 0x12 -> Kind.SYN
+                else -> Kind.ACK
+            }
             fun barrier(earlier: Packet) =
                 earlier.flow == null || BluetoothRelay.sameFlow(earlier.bytes, bytes, offset)
             if (BluetoothRelay.sameFlow(blocked, bytes, offset) ||
                 active?.let(::barrier) == true || promoted?.let(::barrier) == true ||
                 queue.any { barrier(it) || it.reserved && it.kind == kind }) return@takeBufferedControl false
 
+            val ready = clock()
             val copy = bytes.copyOfRange(offset, offset + length)
+            if (kind == Kind.SYN) {
+                val key = synKey(copy, length) ?: return@takeBufferedControl false
+                if (!fresh(key)) return@takeBufferedControl false
+                remember(key)
+            }
             fun reserve(): Boolean {
                 // No active or queued packet can have this flow after the checks above.
-                queue.add(Packet(copy, kind, Flow(), reserved = true, admitted = clock()))
+                queue.add(Packet(copy, kind, Flow(), reserved = true, admitted = clock(), ready = ready))
                 reservedBytes += length
-                if (kind == Kind.ACK) bufferedAcks++ else {
+                if (kind == Kind.ACK) bufferedAcks++
+                if (kind == Kind.DNS) {
                     bufferedDns++
                     if (length > CodedDnsQueries.MAX_PACKET) largeDns++
                 }
                 metrics.staged(queued())
                 return true
             }
-            if (kind == Kind.ACK) reserve() else queries?.consume(copy, length, ::reserve) == true
+            if (kind == Kind.DNS) queries?.consume(copy, length, ::reserve) == true else reserve()
         }
     }
 
@@ -296,11 +348,11 @@ internal class CodedSender(
     private fun affordable(packet: Packet): Boolean {
         val cost = packet.bytes.size + BluetoothProtocol.RECORD_OVERHEAD
         return cost <= ednsCredit && minOf(cost, MAX_CREDIT) <= credit &&
-            (packet.kind != Kind.SYN_ACK || cost <= synCredit)
+            (packet.kind != Kind.SYN || cost <= synCredit)
     }
 
     private fun writePriority(packet: Packet, bonus: Boolean = false) {
-        write(packet, bonus = bonus)
+        write(packet, priority = true, bonus = bonus)
         val cost = packet.bytes.size + BluetoothProtocol.RECORD_OVERHEAD
         credit = (credit - cost).coerceAtLeast(0)
         ednsCredit -= cost
@@ -333,13 +385,20 @@ internal class CodedSender(
         val next = synchronized(lock) {
             if (closed || queue.isEmpty() || original.flow == null) return
             var reply = -1
+            var protectEarlier = original.kind != Kind.DATA
             for (i in queue.indices) {
                 val candidate = queue[i]
                 // Unknown headers and fragments are FIFO barriers. For a
                 // split packet the original flow stays active until its tail.
                 if (candidate.flow == null) break
+                if (candidate.kind == Kind.DNS || (download == null && candidate.kind == Kind.ACK))
+                    protectEarlier = true
+                if (candidate.kind == Kind.SYN && protectEarlier) continue
                 if (candidate.kind != Kind.ACK) {
-                    if (reply >= 0 || candidate.kind == Kind.DATA || !affordable(candidate)) continue
+                    if (candidate.kind == Kind.DATA || candidate.kind == Kind.FIFO || !affordable(candidate)) continue
+                    // B must not spend a DNS turn on an opening SYN.
+                    if (reply >= 0 && !(download == null && candidate.kind == Kind.DNS &&
+                            queue[reply].kind == Kind.SYN)) continue
                 }
                 if (original.flow === candidate.flow) continue
                 if ((0 until i).any { queue[it].flow === candidate.flow }) continue
@@ -347,7 +406,7 @@ internal class CodedSender(
                 // Even a later eligible pure ACK wins this boundary.
                 if (candidate.kind == Kind.ACK) break
             }
-            if (reply < 0 && original.kind == Kind.DATA) reply = fairData(original.flow, original.lastSegment)
+            if (reply < 0 && original.kind == Kind.DATA) reply = fairData(original, original.flow)
             if (reply < 0) return
             val candidate = queue[reply]
             retained = candidate.split != null && candidate.remaining > checkNotNull(download).limit
@@ -366,19 +425,25 @@ internal class CodedSender(
     // heads lagging by a segment, serve the fewest bytes first (FIFO ties).
     // Never pass a queued control or barrier. An SDU-aligned segment may
     // be slightly shorter than the nominal cap and still earns a turn.
-    private fun fairData(pinned: Flow, lastSegment: Int): Int {
+    private fun fairData(original: Packet, pinned: Flow): Int {
+        val lastSegment = original.lastSegment
         val limit = download?.limit ?: CodedTcp.MTU
         val quantum = if (lastSegment == 0) limit else minOf(limit, lastSegment)
         if (pinned.served < quantum) return -1
         var best = -1
+        var large = -1
         var least = Long.MAX_VALUE
         for (i in queue.indices) {
             val candidate = queue[i]
             val flow = candidate.flow ?: break
             if (candidate.kind != Kind.DATA) break
-            if (flow === pinned || candidate.bytes.size > CodedTcp.MTU || flow.served >= least ||
-                pinned.served - flow.served < quantum) continue
+            if (flow === pinned || flow.served >= least || pinned.served - flow.served < quantum) continue
             if ((0 until i).any { queue[it].flow === flow }) continue
+            if (candidate.bytes.size > CodedTcp.MTU) {
+                if (large < 0 && candidate.bytes.size <= MAX_RELAY_TCP && candidate.bytes[9].toInt() == 6)
+                    large = i
+                continue
+            }
             // UDP stays one complete datagram. Larger TCP candidates must
             // pass the same integrity checks as an ordinary split download.
             if (candidate.bytes[9].toInt() == 6 && candidate.remaining > limit && candidate.split == null) {
@@ -388,7 +453,16 @@ internal class CodedSender(
             least = flow.served
             if (least == 0L) break
         }
-        return best
+        // Preserve all existing small DATA turns. A split download may
+        // yield one extra first segment to a large independent TCP flow.
+        // Check one candidate per original. Only one such array (<=16 KiB)
+        // can be partially served in the entire queue until its FIFO turn.
+        if (best >= 0 || large < 0 || download == null || lastSegment == 0 || original.checkedLarge) return best
+        if (queue.any { it.bytes.size > CodedTcp.MTU && it.split != null }) return -1
+        original.checkedLarge = true
+        val candidate = queue[large]
+        candidate.split = download.splitForTurn(candidate.bytes) ?: return -1
+        return large
     }
 
     private fun writeAcks(packet: Packet, priority: Boolean) {
@@ -425,6 +499,7 @@ internal class CodedSender(
                 nextBonus = finish + BONUS_COOLDOWN_MS
             }
             if (original.kind == Kind.ACK) delays.record(finish - original.ready, packets, priority)
+            if (original.kind == Kind.SYN) handshakeDelays.record(finish - original.ready, 1, priority)
             metrics.wrote(n, elapsed)
             val before = original.remaining
             // Only the last segment retires the original IPv4 + TCP headers.
@@ -446,7 +521,9 @@ internal class CodedSender(
             }
             val previous = budget.limit
             budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed, original.kind == Kind.DATA, start)
-            if (budget.limit > previous && metrics.waiting) lock.notifyAll()
+            // A DNS cap may also have expired during a segment write.
+            if (metrics.waiting && (budget.limit > previous ||
+                    queuedBytes + metrics.waitingBytes <= admissionLimit(finish))) lock.notifyAll()
         }
     }
 
@@ -454,6 +531,7 @@ internal class CodedSender(
         synchronized(lock) {
             closed = true
             queries?.clear()
+            recentSyn.clear()
             queue.clear()
             queuedPackets = 0
             queuedBytes = 0

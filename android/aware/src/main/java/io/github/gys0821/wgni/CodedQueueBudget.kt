@@ -11,6 +11,8 @@ internal class CodedQueueBudget {
         const val STARTUP = 8 * 1024
         const val BURST_MS = 1_000L
         const val HOLD_MS = 2_000L
+        const val SLOW_WRITE_MS = 500L
+        const val DNS_WAIT_MS = 1_500L
         const val IDLE_MS = 5_000L
     }
 
@@ -22,6 +24,7 @@ internal class CodedQueueBudget {
     private var older = Long.MIN_VALUE
     private var newer = Long.MIN_VALUE
     private var burstUntil = Long.MIN_VALUE
+    private var slowUntil = Long.MIN_VALUE
 
     fun dnsQuery(nowMs: Long) {
         if (older != Long.MIN_VALUE && nowMs - older in 0..BURST_MS) burstUntil = nowMs + HOLD_MS
@@ -29,7 +32,16 @@ internal class CodedQueueBudget {
         newer = nowMs
     }
 
-    fun limitAt(nowMs: Long) = if (nowMs < burstUntil) minOf(limit, STARTUP) else limit
+    // A single slow write alone cannot reduce the learned budget. With a
+    // burst, or an aged queued DNS packet, briefly cap new bulk admissions.
+    fun limitAt(nowMs: Long, oldestDnsAt: Long? = null): Int {
+        val waiting = oldestDnsAt != null && nowMs - oldestDnsAt in DNS_WAIT_MS until DNS_WAIT_MS + HOLD_MS
+        return when {
+            waiting || (nowMs < burstUntil && nowMs < slowUntil) -> MIN
+            nowMs < burstUntil -> minOf(limit, STARTUP)
+            else -> limit
+        }
+    }
 
     private var volume = 0L
     private var busyMs = 0L
@@ -52,6 +64,7 @@ internal class CodedQueueBudget {
             fastWindows = 0
         }
         lastDataEnd = startMs + elapsedMs
+        if (elapsedMs >= SLOW_WRITE_MS) slowUntil = lastDataEnd + HOLD_MS
         val elapsed = elapsedMs.coerceIn(0L, 60_000L)
         // Count a short DATA burst only after it carries a full sample.
         if (bytes < BULK) {

@@ -44,9 +44,55 @@ internal fun relayTcpPacket(size: Int, flags: Int = 0x18, df: Boolean = true): B
     return sealRelayPacket(buffer.array())
 }
 
+internal fun codedSynPacket(
+    port: Short = 444,
+    options: ByteArray = byteArrayOf(2, 4, 5, 0xb4.toByte(), 4, 2, 8, 10, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 3, 7)
+): ByteArray {
+    val bytes = relayTcpPacket(40 + options.size, 2)
+    ByteBuffer.wrap(bytes).putShort(20, port).putInt(28, 0)
+    bytes[32] = ((20 + options.size) * 4).toByte()
+    options.copyInto(bytes, 40)
+    return sealRelayPacket(bytes)
+}
+
 class CodedTcpTest {
     private var now = 0L
     private val download = CodedTcp { now }
+
+    @Test fun onlyCompleteOpeningPacketsWithIntactChecksumsQualify() {
+        val syn = codedSynPacket()
+        val reply = relayTcpPacket(40, 0x12)
+        for ((bytes, fromRelay) in listOf(syn to false, codedSynPacket(options = byteArrayOf()) to false,
+            reply to true)) {
+            assertTrue(CodedTcp.validSyn(bytes.copyOf(65535), bytes.size, fromRelay))
+            assertFalse(CodedTcp.validSyn(bytes, bytes.size + 1, fromRelay))
+            assertFalse(CodedTcp.validSyn(bytes, bytes.size, !fromRelay))
+            for (index in listOf(10, 36)) {
+                val broken = bytes.clone().apply { this[index] = (this[index].toInt() xor 1).toByte() }
+                assertFalse(CodedTcp.validSyn(broken, broken.size, fromRelay))
+            }
+            for ((index, value) in listOf(0 to 0x46, 6 to 0x20, 7 to 1, 32 to 0x51, 33 to 3, 38 to 1)) {
+                val broken = sealRelayPacket(bytes.clone().apply { this[index] = value.toByte() })
+                assertFalse(CodedTcp.validSyn(broken, broken.size, fromRelay))
+            }
+        }
+        assertFalse(CodedTcp.validSyn(relayTcpPacket(41, 0x12), 41, true))
+        val data = sealRelayPacket(syn.clone().apply { this[32] = 0x50 })
+        assertFalse(CodedTcp.validSyn(data, data.size, false))
+    }
+
+    @Test fun openingOptionsAreBoundedAndNeverInferredFromTrailingBufferBytes() {
+        for (options in listOf(byteArrayOf(1, 1, 0, 0), byteArrayOf(2, 4, 5, 64), byteArrayOf(4, 2, 1, 1))) {
+            val p = codedSynPacket(options = options)
+            assertTrue(CodedTcp.validSyn(p, p.size, false))
+        }
+        for (options in listOf(byteArrayOf(0, 0, 0, 1), byteArrayOf(1, 1, 1, 2), byteArrayOf(1, 1, 2, 4),
+            byteArrayOf(2, 4, 0, 0), byteArrayOf(3, 3, 15, 0), byteArrayOf(4, 2, 4, 2),
+            byteArrayOf(8, 4, 0, 0), byteArrayOf(34, 4, 0, 0), byteArrayOf(2, 0, 1, 1))) {
+            val p = codedSynPacket(options = options)
+            assertFalse(CodedTcp.validSyn(p.copyOf(65535), p.size, false))
+        }
+    }
 
     private fun sample(vararg delays: Long) {
         val frame = relayTcpPacket(768)

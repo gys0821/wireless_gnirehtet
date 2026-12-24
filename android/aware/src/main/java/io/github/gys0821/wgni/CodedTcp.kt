@@ -17,6 +17,64 @@ internal class CodedTcp(
         private const val ACK = 0x10
         private const val PUSH_ACK = 0x18
         private const val MAX_TRIM = 32
+
+        // Only the fixed, empty SYN-ACK from the relay and conventional
+        // empty Android SYNs qualify. Unsupported extensions stay FIFO.
+        fun validSyn(packet: ByteArray, size: Int, reply: Boolean): Boolean {
+            if (size !in HEADERS..80 || size > packet.size || (reply && size != HEADERS) ||
+                packet[0].toInt() != 0x45 || packet.word(2) != size || packet[9].toInt() != TCP ||
+                packet.word(6) and 0xbfff != 0 || packet.word(20) == 0 || packet.word(22) == 0 ||
+                packet[32].toInt() and 255 != (size - IP) * 4 || size % 4 != 0 ||
+                packet[33].toInt() != (if (reply) 0x12 else 0x02) || packet.word(38) != 0 ||
+                (!reply && (packet.word(28) != 0 || packet.word(30) != 0))) return false
+            return validOptions(packet, size) && checksum(packet, 0, IP) == 0 && tcpChecksum(packet, size) == 0
+        }
+
+        private fun validOptions(packet: ByteArray, size: Int): Boolean {
+            var pos = HEADERS
+            var seen = 0
+            while (pos < size) {
+                val kind = packet[pos++].toInt() and 255
+                when (kind) {
+                    0 -> return (pos until size).all { packet[it].toInt() == 0 }
+                    1 -> continue
+                }
+                if (pos >= size) return false
+                val len = packet[pos++].toInt() and 255
+                if (len < 2 || pos + len - 2 > size) return false
+                when (kind) {
+                    2 -> if (len != 4 || packet.word(pos) == 0) return false // MSS
+                    3 -> if (len != 3 || packet[pos].toInt() !in 0..14) return false // window scale
+                    4 -> if (len != 2) return false // SACK permitted
+                    8 -> if (len != 10) return false // timestamp
+                    else -> return false
+                }
+                val bit = 1 shl kind
+                if (seen and bit != 0) return false
+                seen = seen or bit
+                pos += len - 2
+            }
+            return true
+        }
+
+        // The last eight IPv4 header bytes are the pseudo-header addresses.
+        // Add the protocol and TCP length to complete the pseudo-header sum.
+        private fun tcpChecksum(packet: ByteArray, size: Int) = checksum(packet, 12, size, TCP + size - IP)
+
+        private fun checksum(packet: ByteArray, start: Int, end: Int, seed: Int = 0): Int {
+            var sum = seed.toLong()
+            var i = start
+            while (i + 1 < end) {
+                sum += packet.word(i)
+                i += 2
+            }
+            if (i < end) sum += (packet[i].toInt() and 255) shl 8
+            while (sum > 0xffff) sum = (sum and 0xffffL) + (sum ushr 16)
+            return sum.toInt() xor 0xffff
+        }
+
+        private fun ByteArray.word(at: Int) =
+            ((this[at].toInt() and 255) shl 8) or (this[at + 1].toInt() and 255)
     }
 
     // The LE CoC peer's maximum SDU size, independent of ATT and the link-layer PDU.
@@ -164,25 +222,6 @@ internal class CodedTcp(
         // Never turn a corrupt packet into valid segments by recomputing its checksums.
         return checksum(packet, 0, IP) == 0 && tcpChecksum(packet, size) == 0
     }
-
-    // The last eight IPv4 header bytes are the pseudo-header addresses.
-    // Add the protocol and TCP length to complete the pseudo-header sum.
-    private fun tcpChecksum(packet: ByteArray, size: Int) = checksum(packet, 12, size, TCP + size - IP)
-
-    private fun checksum(packet: ByteArray, start: Int, end: Int, seed: Int = 0): Int {
-        var sum = seed.toLong()
-        var i = start
-        while (i + 1 < end) {
-            sum += packet.word(i)
-            i += 2
-        }
-        if (i < end) sum += (packet[i].toInt() and 255) shl 8
-        while (sum > 0xffff) sum = (sum and 0xffffL) + (sum ushr 16)
-        return sum.toInt() xor 0xffff
-    }
-
-    private fun ByteArray.word(at: Int) =
-        ((this[at].toInt() and 255) shl 8) or (this[at + 1].toInt() and 255)
 
     private fun ByteArray.putWord(at: Int, value: Int) {
         this[at] = (value ushr 8).toByte()
