@@ -1,9 +1,12 @@
 package io.github.gys0821.wgni
 
+import android.os.Handler
+import android.os.Looper
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -12,21 +15,37 @@ import java.util.concurrent.TimeUnit.SECONDS
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 // All networking is loopback. The synthetic DNS packets never reach a resolver.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class DnsHandoverTest {
     private val local = InetAddress.getByName("127.0.0.1")
     private fun listener() = ServerSocket(0, 2, local).apply { soTimeout = 5000 }
     private val server = listener()
     private val token = StandbySession.movable()
     private val tun = TestTun()
+    private val device = object : TunDevice by tun {
+        @Volatile var blockedId = -1
+        @Volatile var refusals = 0
+        override fun write(packet: ByteArray, size: Int): Boolean {
+            if (size >= 40 && ByteBuffer.wrap(packet).getShort(28).toInt() == blockedId) {
+                refusals++
+                return false
+            }
+            return tun.write(packet, size)
+        }
+    }
     private val vpn = TunnelSession { fault, _ -> fail(fault.name) }
     private fun newCache() = DnsCache(listOf(InetAddress.getByName("8.8.8.8"))) { 1_000L }
     private val cache = newCache()
     private val first = 51001 to 0x1001
     private val second = 51002 to 0x1002
 
-    init { vpn.attempt().use { it.attach({ tun }) { _, _ -> } } }
+    init { vpn.attempt().use { it.attach({ device }) { _, _ -> } } }
     @After fun close() { vpn.close(); server.close() }
 
     private inner class Link(
@@ -34,13 +53,15 @@ class DnsHandoverTest {
     ) : Closeable {
         val a = LinkedBlockingQueue<String>()
         private val b = LinkedBlockingQueue<String>()
+        val monitor = DnsMonitor(listOf(InetAddress.getByName("8.8.8.8")),
+            Handler(Looper.getMainLooper()), coded = method == Transport.CODED) {}
         val host: Transfer = Transfer({ false }, { null }, { a.add("active") },
             { fault, _ -> a.add(fault.name) }, enhanced = true, window = 42,
             offers = setOf(Transport.CLASSIC, Transport.CODED), standby = token,
             onProbe = if (old == null) null else ({ _ -> fail() }), previous = if (fresh) null else old?.host)
         val guest: Transfer = Transfer({ true }, { null }, { b.add("active") },
             { fault, _ -> b.add(fault.name) }, enhanced = true, window = 42,
-            dnsCache = when {
+            dnsMonitor = monitor, dnsCache = when {
                 method != Transport.CODED -> null
                 old == null -> cache
                 else -> newCache()
@@ -50,10 +71,15 @@ class DnsHandoverTest {
 
         init {
             listener().use { peer ->
-                val socket = Socket(local, peer.localPort)
-                val code = "ABCDEFGHJKLMNPQR"
-                guest.bluetooth(PeerStream(socket), false, method, code)
-                host.bluetooth(PeerStream(peer.accept()), true, method, code, server.localPort)
+                if (method == Transport.AWARE) {
+                    guest.connect(InetSocketAddress(local, peer.localPort)) {}
+                    host.bridge(peer.accept(), server.localPort)
+                } else {
+                    val socket = Socket(local, peer.localPort)
+                    val code = "ABCDEFGHJKLMNPQR"
+                    guest.bluetooth(PeerStream(socket), false, method, code)
+                    host.bluetooth(PeerStream(peer.accept()), true, method, code, server.localPort)
+                }
             }
         }
 
@@ -124,11 +150,57 @@ class DnsHandoverTest {
         Link(Transport.CLASSIC, old).use { next ->
             next.ready(true)
             old.host.close()
+            tun.dropNext = 1
             assertEquals(listOf(first, second), answer(relay))
             assertEquals(0L, next.guest.sample().dropped)
             // The real reply still goes to its original destination, with no
             // additional fan-out for this already completed transaction.
             assertEquals(listOf(first), answer(relay))
+        }
+    }
+
+    @Test fun classicAndAwareRetryConfiguredDnsOnlyAndCountAFinalRefusalOnce() {
+        for (method in listOf(Transport.CLASSIC, Transport.AWARE)) {
+            Link(method).use { link ->
+                server.accept().use { relay ->
+                    relay.soTimeout = 5000
+                    DataOutputStream(relay.getOutputStream()).writeInt(99)
+                    link.ready(false)
+                    submit(relay, waiter = null)
+                    tun.dropNext = 1
+                    assertEquals(listOf(first), answer(relay))
+                    assertEquals(0L, link.guest.sample().dropped)
+                    assertEquals(0, link.monitor.sample().pending)
+
+                    submit(relay, waiter = null)
+                    device.refusals = 0
+                    device.blockedId = first.second
+                    assertTrue(answer(relay).isEmpty())
+                    assertTrue(device.refusals in 2..4)
+                    assertEquals(1L, link.guest.sample().dropped)
+                    assertEquals(1L, link.monitor.sample().tunDrops)
+                    assertEquals(0, link.monitor.sample().pending)
+
+                    // Non-DNS traffic and unconfigured resolvers do not
+                    // receive even a single retry. Fence with a UDP marker.
+                    val id = first.second + 1
+                    val other = codedDnsPacket(true, id).apply {
+                        ByteBuffer.wrap(this).putInt(12, 0x01010101)
+                    }
+                    val ordinary = codedDnsPacket(true, id).apply {
+                        ByteBuffer.wrap(this).putShort(20, 9000)
+                    }
+                    device.refusals = 0
+                    device.blockedId = id
+                    val marker = marker(true)
+                    relay.getOutputStream().write(other + ordinary + marker)
+                    assertArrayEquals(marker, tun.incoming.poll(5, SECONDS))
+                    assertEquals(2, device.refusals)
+                    assertEquals(3L, link.guest.sample().dropped)
+                    assertEquals(1L, link.monitor.sample().tunDrops)
+                    device.blockedId = -1
+                }
+            }
         }
     }
 

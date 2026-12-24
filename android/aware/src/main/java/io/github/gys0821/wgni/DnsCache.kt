@@ -35,11 +35,11 @@ internal class DnsCache(
         fun expired(now: Long) = now - maxOf(requestedAt, sentAt ?: requestedAt) >= IN_FLIGHT_EXPIRE_MS
     }
 
-    private class InFlight(now: Long, val ednsLimit: Int, first: Waiter) {
+    private class InFlight(val started: Long, val ednsLimit: Int, first: Waiter) {
         var queued: Waiter? = first
         var sentAt: Long? = null
         var retried = false
-        val waiters = linkedMapOf(first to Pending(now))
+        val waiters = linkedMapOf(first to Pending(started))
     }
 
     private val addresses = resolverIps(servers)
@@ -111,7 +111,11 @@ internal class DnsCache(
         }
         // Without a recent RTT, advance only one first retry per resolver
         // per six seconds. Spend nothing on early duplicates or normal retries.
-        if (elapsed < COLD_RETRY_MS) return false
+        // A five-second Android retry can fall just short of four seconds
+        // on the wire after a slow first write. Accept only that small margin
+        // on an actual request. Never queue a timer or another producer.
+        if (elapsed < COLD_RETRY_MS &&
+            (elapsed < COLD_RETRY_MS - RETRY_MARGIN_MS || now - flight.started < FIRST_REQUERY_MS)) return false
         val previous = earlyRetries[server]
         if (previous != null && now - previous < MAX_RETRY_MS) return false
         earlyRetries[server] = now
@@ -427,6 +431,8 @@ internal class DnsCache(
         const val MAX_WAITERS = 16
         const val MIN_RETRY_MS = 3_000L
         const val COLD_RETRY_MS = 4_000L
+        const val RETRY_MARGIN_MS = 200L
+        const val FIRST_REQUERY_MS = 5_000L
         const val MAX_RETRY_MS = 6_000L
         const val IN_FLIGHT_EXPIRE_MS = 30_000L
         const val MAX_TTL_S = 300

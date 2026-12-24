@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.SystemClock
 import java.net.InetAddress
 import java.security.MessageDigest
+import java.util.WeakHashMap
 
 internal data class DnsSample(
     val pending: Int = 0, val slow: Int = 0, val errors: Int = 0,
@@ -35,17 +36,25 @@ internal class DnsMonitor(
         const val LIMIT = 128
     }
 
-    private class Request(val start: Long, val question: ByteArray?) {
+    private class Request(val start: Long, val question: ByteArray?, queued: Boolean) {
         var warned = false
         var sentAt: Long? = null
-        var expires = start + EXPIRE_MS
+        private val limit = start + 2 * EXPIRE_MS
+        var responseUntil = start + EXPIRE_MS
+            private set
+        // The sender owns each unmodified UDP array through write completion.
+        // Array identity distinguishes even byte-for-byte identical generations.
+        // Never extend a deadline just because a producer tried to enqueue.
+        val writes = if (queued) WeakHashMap<ByteArray, Boolean>() else null
+        val expires get() = if (writes.isNullOrEmpty()) responseUntil else limit
 
-        fun sent(now: Long) {
+        fun sent(packet: ByteArray, now: Long) {
+            if (writes != null && writes.remove(packet) == null) return
             if (sentAt == null) sentAt = now
             // Keep the first slow deadline and the first local write time.
             // Only a completed write earns a new response window. Bound the
             // total retention even for a caller retrying forever.
-            expires = minOf(start + 2 * EXPIRE_MS, now + EXPIRE_MS)
+            responseUntil = minOf(limit, now + EXPIRE_MS)
         }
     }
     val resolvers = servers.toList()
@@ -121,9 +130,29 @@ internal class DnsMonitor(
         }
     }
 
+    fun isReply(packet: ByteArray, size: Int) = key(packet, size, reply = true) != null
+
     fun observe(packet: ByteArray, size: Int, reply: Boolean) {
         val key = key(packet, size, reply) ?: return
-        track(key, question(packet, size), if (reply) packet[31].toInt() and 15 else null, size)
+        val question = question(packet, size)
+        if (reply) answer(key, question, packet[31].toInt() and 15, size)
+        else request(key, question, queued = false)
+    }
+
+    // Start the original eight-second clock before admission can block. Only
+    // the sender's admission callback can grant extra time for a queued write.
+    fun observeQueued(packet: ByteArray, size: Int): ((ByteArray) -> Unit)? {
+        val key = key(packet, size, reply = false) ?: return null
+        val question = question(packet, size)
+        val request = request(key, question, queued = question != null) ?: return null
+        val writes = request.writes ?: return null
+        return { copy ->
+            synchronized(this) {
+                if (requests[key] === request && SystemClock.elapsedRealtime() < request.expires) {
+                    writes[copy] = true
+                }
+            }
+        }
     }
 
     // A locally handled question may supersede an outstanding network query.
@@ -156,7 +185,11 @@ internal class DnsMonitor(
             val request = requests[key] ?: return
             if (!request.question.contentEquals(question)) return
             val now = SystemClock.elapsedRealtime()
-            if (now < request.expires) request.sent(now)
+            if (now < request.expires) {
+                request.sent(packet, now)
+                // Draining the queue can shorten the next deadline.
+                if (request.warned) schedule(request.expires, now)
+            }
         }
     }
 
@@ -187,23 +220,28 @@ internal class DnsMonitor(
         }
     }
 
-    @Synchronized private fun track(key: Long, question: ByteArray?, rcode: Int?, size: Int) {
-        if (closed) return
+    @Synchronized private fun request(key: Long, question: ByteArray?, queued: Boolean): Request? {
+        if (closed) return null
         val now = SystemClock.elapsedRealtime()
         val previous = requests[key]
-        if (rcode == null) {
-            if (previous != null) {
-                if (now < previous.expires && previous.question.contentEquals(question)) return
-                if (coded && now >= previous.expires) expired++
-                if (previous.warned) schedule(now, now)
-            } else if (requests.size == LIMIT) return
-            requests[key] = Request(now, question)
-            schedule(now + SLOW_MS, now)
-            return
-        }
+        if (previous != null) {
+            if (now < previous.expires && previous.question.contentEquals(question)) return previous
+            if (coded && now >= previous.expires) expired++
+            if (previous.warned) schedule(now, now)
+        } else if (requests.size == LIMIT) return null
+        val current = Request(now, question, queued)
+        requests[key] = current
+        schedule(now + SLOW_MS, now)
+        return current
+    }
 
-        val request = previous ?: return
+    @Synchronized private fun answer(key: Long, question: ByteArray?, rcode: Int, size: Int) {
+        val request = requests[key] ?: return
         if (!request.question.contentEquals(question)) return
+        val now = SystemClock.elapsedRealtime()
+        // Holding the request for a pending write does not make an expired
+        // answer to the previous transmission evidence of recovery.
+        if (now >= request.responseUntil && now < request.expires) return
         requests.remove(key)
         val elapsed = now - request.start
         if (elapsed >= SLOW_MS) {

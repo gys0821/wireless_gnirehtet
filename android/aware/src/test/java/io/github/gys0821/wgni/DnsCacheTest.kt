@@ -478,7 +478,7 @@ class DnsCacheTest {
         now += 7_000
         assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q2, q2.size))
         cache.sent(q1, q1.size)
-        now += 3_999
+        now += 3_799
         assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q2, q2.size))
         now += 1
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q2, q2.size))
@@ -649,6 +649,44 @@ class DnsCacheTest {
         assertEquals(5L, cache.reforwarded)
     }
 
+    @Test fun coldRetryMarginOnlyAppliesAfterFiveSecondsAndSpendsTheResolverBudget() {
+        val cache = newCache()
+        val first = query("first.test", txId = 1)
+        val second = query("second.test", txId = 2)
+        for (q in listOf(first, second)) assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+        now += 1_200
+        for (q in listOf(first, second)) cache.sent(q, q.size)
+        now += 3_799
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(first, first.size))
+        now++
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(first, first.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(first, first.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(second, second.size))
+        cache.sent(first, first.size)
+        now += 2_000
+        val r = reply("first.test", txId = 1)
+        cache.onReply(r, r.size)
+        assertTrue(cache.onQuery(first, first.size) is DnsCache.QueryAction.Cached)
+        assertEquals(1L, cache.reforwarded)
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(second, second.size))
+        now += 200
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(second, second.size))
+    }
+
+    @Test fun coldRetryNeverBorrowsMoreThanTwoHundredMillisecondsOrPrecedesFiveSeconds() {
+        for (writeDelay in listOf(1_100L, 1_201L)) {
+            val cache = newCache()
+            val q = query("slow.test")
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+            now += writeDelay
+            cache.sent(q, q.size)
+            now += (if (writeDelay == 1_100L) 4_999 else 5_000) - writeDelay
+            assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q, q.size))
+            now++
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+        }
+    }
+
     @Test fun originalAnswerAtFiveAndAHalfSecondsWinsOnceAndRetryCountsOnlyAfterWrite() {
         val cache = pendingQueries()
         val retry = query("late.test", txId = 2, clientPort = 51001)
@@ -663,6 +701,23 @@ class DnsCacheTest {
         assertEquals(1L, cache.reforwarded)
         assertTrue(cache.onReply(repeated, repeated.size).isEmpty())
         assertTrue(cache.onQuery(retry, retry.size) is DnsCache.QueryAction.Cached)
+    }
+
+    @Test fun delayedOriginalAndRetryProduceOnlyOneSetOfCopiesAtTheMargin() {
+        val cache = pendingQueries(written = false)
+        val original = query("late.test")
+        val retry = query("late.test", txId = 2, clientPort = 51001)
+        now += 1_200
+        cache.sent(original, original.size)
+        now += 3_800
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        cache.sent(retry, retry.size)
+        now += 500
+        val r = reply("late.test")
+        assertEquals(2, word(cache.onReply(r, r.size).single(), 28))
+        val repeated = reply("late.test", txId = 2, clientPort = 51001)
+        assertTrue(cache.onReply(repeated, repeated.size).isEmpty())
+        assertEquals(1L, cache.reforwarded)
     }
 
     @Test fun ignoresUnsolicitedMismatchedAndExpiredRepliesWithoutConsumingAValidFlight() {

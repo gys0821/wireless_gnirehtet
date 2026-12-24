@@ -155,6 +155,124 @@ class DnsMonitorTest {
         Handler(Looper.getMainLooper()), coded = true
     ) { changes.add(it) }
 
+    private fun DnsMonitor.enqueue(query: ByteArray): ByteArray {
+        val copy = query.clone()
+        requireNotNull(observeQueued(query, query.size)).invoke(copy)
+        return copy
+    }
+
+    @Test fun queuedForThirtyFiveSecondsStillRecoversAfterAConfirmedWriteAndDeliveredAnswer() {
+        val dns = wireMonitor()
+        val query = codedDnsPacket(false)
+        val bytes = dns.enqueue(query)
+        query.fill(0) // The producer has already reused its buffer.
+        main.idleFor(Duration.ofSeconds(8))
+        assertEquals(listOf(true), changes)
+        main.idleFor(Duration.ofSeconds(27))
+        assertEquals(35_000L, dns.sample().oldestUnsentMs)
+        dns.sent(bytes.clone(), bytes.size) // Equal bytes from a different write.
+        assertEquals(1, dns.sample().unsent)
+        dns.sent(bytes, bytes.size)
+        main.idleFor(Duration.ofSeconds(1))
+        val answer = codedDnsPacket(true)
+        dns.observe(answer, answer.size, true)
+        assertEquals(0L, dns.sample().expired)
+        assertEquals(1, dns.sample().slow)
+        assertEquals(35_000L, dns.sample().queueMs)
+        assertEquals(1_000L, dns.sample().replyMs)
+        main.idleFor(Duration.ofMillis(4_999))
+        assertEquals(listOf(true), changes)
+        main.idleFor(Duration.ofMillis(1))
+        assertEquals(listOf(true, false), changes)
+    }
+
+    @Test fun queuedRetryBridgesTheDeadlineButCannotAdmitAnExpiredEarlierAnswer() {
+        val dns = wireMonitor()
+        val query = codedDnsPacket(false)
+        val first = dns.enqueue(query)
+        dns.sent(first, first.size)
+        main.idleFor(Duration.ofMillis(29_500))
+        val retry = dns.enqueue(query)
+        main.idleFor(Duration.ofMillis(1_500))
+        val answer = codedDnsPacket(true)
+        dns.sent(first, first.size)
+        dns.observe(answer, answer.size, true)
+        assertEquals(1, dns.sample().pending)
+        assertNull(dns.sample().lastMs)
+        dns.sent(retry, retry.size)
+        main.idleFor(Duration.ofSeconds(1))
+        dns.observe(answer, answer.size, true)
+        assertEquals(0L, dns.sample().queueMs)
+        assertEquals(32_000L, dns.sample().lastMs)
+        assertEquals(0L, dns.sample().expired)
+        main.idleFor(Duration.ofSeconds(5))
+        assertEquals(listOf(true, false), changes)
+    }
+
+    @Test fun unadmittedWritesAndReusedIdsCannotExtendAnUnrelatedDeadline() {
+        val dns = wireMonitor()
+        val query = codedDnsPacket(false)
+        val other = query.clone().apply { this[41]++ }
+        val oldAdmission = requireNotNull(dns.observeQueued(query, query.size))
+        val old = query.clone()
+        oldAdmission(old)
+        dns.localQuery(other, other.size)
+        val waiting = requireNotNull(dns.observeQueued(query, query.size))
+        oldAdmission(old)
+        main.idleFor(Duration.ofSeconds(20))
+        dns.sent(old, old.size)
+        assertEquals(1, dns.sample().unsent)
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(1L, dns.sample().expired)
+        waiting(query)
+        dns.sent(query, query.size)
+        val answer = codedDnsPacket(true)
+        dns.observe(answer, answer.size, true)
+        assertNull(dns.sample().lastMs)
+        assertTrue(dns.sample().unconfirmed)
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun admittedWritesExpireAfterThirtySecondsFromSendOrSixtySecondsInTotal() {
+        val dns = wireMonitor()
+        val short = dns.enqueue(codedDnsPacket(false))
+        val late = dns.enqueue(codedDnsPacket(false, id = 2))
+        val unsent = dns.enqueue(codedDnsPacket(false, id = 3))
+        main.idleFor(Duration.ofSeconds(10))
+        dns.sent(short, short.size)
+        main.idleFor(Duration.ofSeconds(30))
+        assertEquals(1L, dns.sample().expired)
+        assertEquals(2, dns.sample().unsent)
+        dns.sent(late, late.size)
+        main.idleFor(Duration.ofSeconds(20))
+        assertEquals(3L, dns.sample().expired)
+        assertEquals(0, dns.sample().pending)
+        dns.sent(unsent, unsent.size)
+        val answer = codedDnsPacket(true, id = 2)
+        dns.observe(answer, answer.size, true)
+        assertTrue(dns.sample().unconfirmed)
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun lateWriteNeedsRealDeliveryForRecovery() {
+        for (drop in listOf(false, true)) {
+            changes.clear()
+            val dns = wireMonitor()
+            val bytes = dns.enqueue(codedDnsPacket(false))
+            main.idleFor(Duration.ofSeconds(30))
+            dns.sent(bytes, bytes.size)
+            main.idleFor(Duration.ofSeconds(1))
+            val answer = codedDnsPacket(true)
+            if (drop) dns.deliveryFailed(answer, answer.size) else dns.satisfied(answer, answer.size)
+            main.idleFor(Duration.ofSeconds(5))
+            assertEquals(listOf(true), changes)
+            assertTrue(dns.sample().unconfirmed)
+            assertNull(dns.sample().lastMs)
+            assertEquals(if (drop) 1L else 0L, dns.sample().tunDrops)
+            dns.close()
+        }
+    }
+
     @Test fun firstDeadlineSurvivesLateSendAndSuccessfulRetryAcrossOriginalExpiry() {
         val dns = wireMonitor()
         val query = codedDnsPacket(false)

@@ -199,7 +199,7 @@ internal class Transfer(
         dnsCoalesced = dnsCache?.coalesced ?: 0L, dnsRetried = dnsCache?.reforwarded ?: 0L,
         dnsHits = dnsCache?.hits ?: 0L, negativeHits = dnsCache?.negativeHits ?: 0L,
         bufferedDns = codedSender?.bufferedDns ?: 0L, largeDns = codedSender?.largeDns ?: 0L,
-        bonusDns = codedSender?.bonusDns ?: 0L)
+        bonusDns = codedSender?.bonusDns ?: 0L, handshakeDelay = codedSender?.handshakeDelay())
     internal fun pendingCodedPackets() = codedSender?.pending() ?: 0
 
     fun activateCoded(event: (LogEvent) -> Unit) {
@@ -409,10 +409,13 @@ internal class Transfer(
         return PeerStream(socket)
     }
 
-    private fun PeerStream.write(packet: ByteArray, size: Int, relay: BluetoothRelay? = null) {
+    private fun PeerStream.write(
+        packet: ByteArray, size: Int, relay: BluetoothRelay? = null, onAdmitted: ((ByteArray) -> Unit)? = null
+    ) {
         batcher?.let { return it.enqueue(packet, size, relay) }
         codedSender?.let {
-            return it.enqueue(packet, size, relay, dnsQuery = dnsCache?.isQuery(packet, size) == true)
+            return it.enqueue(packet, size, relay, dnsQuery = dnsCache?.isQuery(packet, size) == true,
+                onAdmitted = onAdmitted)
         }
         writingSince = nowMs()
         try {
@@ -876,7 +879,8 @@ internal class Transfer(
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
             if (!attempt.write(packet, size)) {
-                val dns = dnsCache?.isReply(packet, size) == true
+                // Classic and Wi-Fi have a resolver monitor but no LE cache.
+                val dns = dnsMonitor?.isReply(packet, size) ?: (dnsCache?.isReply(packet, size) == true)
                 if (!retry.retry(attempt, packet, size, dns = dns)) {
                     if (!ended) {
                         if (packet[9].toInt() == 17) dnsMonitor?.deliveryFailed(packet, size, synthetic)
@@ -916,8 +920,13 @@ internal class Transfer(
                             }
                             DnsCache.QueryAction.Coalesced -> dnsMonitor?.localQuery(packet, size)
                             else -> {
-                                dnsMonitor?.observe(packet, size, reply = false)
-                                peer.write(packet, size)
+                                val admitted = if (codedSender != null) {
+                                    dnsMonitor?.observeQueued(packet, size)
+                                } else {
+                                    dnsMonitor?.observe(packet, size, reply = false)
+                                    null
+                                }
+                                peer.write(packet, size, onAdmitted = admitted)
                             }
                         }
                     } catch (e: Exception) {
