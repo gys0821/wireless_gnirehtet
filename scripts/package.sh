@@ -16,7 +16,7 @@ cp "$output/aware-debug.apk" "$stage/$apk"
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$stage/$apk"
 python3 scripts/check_apk.py "$stage/$apk"
 bash scripts/build_relay.sh "$stage/arm64"
-cp README.md termux/relay.sh termux/timed_relay.py upstream/LICENSE.gnirehtet "$stage/"
+cp README.md termux/relay.sh termux/timed_relay.py termux/measure_download.py upstream/LICENSE.gnirehtet "$stage/"
 cp termux/clean-0.1.0.py termux/legacy-0.1.0.sha256 "$stage/"
 mkdir "$stage/docs"
 cp docs/aware-test.md docs/bluetooth-test.md docs/clean-install.md docs/how-it-works.md docs/le-coded-range.ko.md \

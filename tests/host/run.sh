@@ -18,5 +18,6 @@ python3 relay_smoke.py
 if [[ ${WGNI_TEST_WIRELESS_RELAY:-} == 1 ]]; then
     python3 wireless_relay.py
 fi
+python3 test_measure_download.py
 python3 test_cleanup.py
 python3 test_timed_relay.py
