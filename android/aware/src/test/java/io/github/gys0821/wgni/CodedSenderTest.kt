@@ -720,9 +720,11 @@ class CodedSenderTest {
                 assertEquals(32768, sender.queueStats().limit)
                 query(4, true)
                 assertEquals(8192, sender.queueStats().limit)
+                // Isolate burst expiry from a query still waiting for a
+                // write, which would activate the separate age threshold.
+                sender.awaitDrain()
                 now.addAndGet(2000)
                 assertEquals(32768, sender.queueStats().limit)
-                sender.awaitDrain()
             }
         }
         assertNull(errors.poll())
