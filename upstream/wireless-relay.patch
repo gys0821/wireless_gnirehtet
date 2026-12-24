@@ -20,7 +20,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -43,16 +47,289 @@
+@@ -43,16 +47,511 @@
  // 20 bytes for IP headers, 20 bytes for TCP headers
  const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20 as u16;
 
@@ -45,14 +45,166 @@
 +const RESERVE_DELAY: Duration = Duration::from_millis(150);
 +const RESTART_IDLE: Duration = Duration::from_secs(2);
 +
++// Arm a short lease only after multiple clean rounds on ONE active flow.
++// Small replies and many unrelated SYNs cannot pool evidence. The nominal
++// 16-bit peer window, including zero, is always the upper bound.
++const FAST_BULK: usize = 256 * 1024;
++const FAST_PROOF: usize = 64 * 1024;
++const FAST_DELAY: Duration = Duration::from_millis(80);
++const FAST_LEASE: Duration = Duration::from_millis(250);
++
++#[derive(Default)]
++pub(super) struct TcpStats {
++    pub enabled: bool,
++    unacked: u64,
++    peak: u64,
++    hits: u64,
++    samples: u64,
++    last: u64,
++    max: u64,
++    fast: u64,
++    entries: u64,
++    exits: u64,
++    dirty: bool,
++    next: Option<Instant>,
++}
++
++impl TcpStats {
++    fn sent(&mut self, bytes: usize) {
++        self.unacked += bytes as u64;
++        self.peak = self.peak.max(self.unacked);
++        self.dirty = true;
++    }
++
++    fn retired(&mut self, bytes: usize) {
++        self.unacked -= bytes as u64;
++        self.dirty |= bytes > 0;
++    }
++
++    fn hit(&mut self) {
++        self.hits += 1;
++        self.dirty = true;
++    }
++
++    fn ack(&mut self, delay: Duration) {
++        self.samples += 1;
++        self.last = delay.as_millis() as u64;
++        self.max = self.max.max(self.last);
++        self.dirty = true;
++    }
++
++    pub(super) fn print(&self) {
++        info!(target: "TcpStats",
++            "unacked_bytes={} peak_unacked_bytes={} limit_hits={} ack_samples={} last_ack_ms={} max_ack_ms={} fast_clients={} fast_entries={} fast_exits={}",
++            self.unacked, self.peak, self.hits, self.samples, self.last, self.max,
++            self.fast, self.entries, self.exits);
++    }
++
++    pub(super) fn report_after(&self, now: Instant) -> Option<Duration> {
++        if self.enabled && self.dirty {
++            Some(self.next.unwrap_or(now).saturating_duration_since(now))
++        } else {
++            None
++        }
++    }
++
++    pub(super) fn report(&mut self, now: Instant) {
++        if self.report_after(now) == Some(Duration::ZERO) {
++            self.print();
++            self.next = Some(now + Duration::from_secs(30));
++            self.dirty = false;
++        }
++    }
++}
++
++#[derive(Default)]
++struct FastEvidence {
++    // Time a cumulative ACK covering one specific new packet. Keep bytes
++    // outstanding through its end, so partial ACKs and wrap are harmless.
++    mark: Option<(Instant, usize)>,
++    uncertain: usize,
++    prior: usize,
++    generation: u64,
++    since: Option<Instant>,
++    bytes: usize,
++    rounds: usize,
++    until: Option<Instant>,
++}
++
++impl FastEvidence {
++    fn sent(&mut self, outstanding: usize, len: usize, now: Instant) {
++        if self.uncertain == 0 && self.mark.is_none() {
++            self.mark = Some((now, outstanding));
++            self.prior = outstanding - len;
++        }
++    }
++
++    fn lost(&mut self, outstanding: usize) {
++        *self = Self { uncertain: outstanding, ..Self::default() };
++    }
++
++    fn active(&self, generation: u64, now: Instant) -> bool {
++        self.generation == generation && self.until.map_or(false, |end| now < end)
++    }
++
++    fn advance(&mut self, bytes: usize, now: Instant, generation: u64) -> Option<Duration> {
++        if self.uncertain > 0 {
++            self.uncertain = self.uncertain.saturating_sub(bytes);
++            return None;
++        }
++        let (sent, left) = self.mark?;
++        if self.generation != generation ||
++            self.since.map_or(false, |start| now.duration_since(start) > FAST_LEASE) {
++            if self.generation != generation { self.until = None; }
++            self.generation = generation;
++            self.since = None;
++            self.bytes = 0;
++            self.rounds = 0;
++        }
++        // Only count bytes transmitted during this proof window. Old
++        // outstanding data may be ACKed in the same cumulative advance.
++        if self.since.is_none() {
++            self.since = Some(sent);
++        } else if self.since != Some(sent) {
++            self.prior = 0;
++        }
++        self.bytes += bytes.saturating_sub(self.prior);
++        self.prior = self.prior.saturating_sub(bytes);
++        if bytes < left {
++            self.mark = Some((sent, left - bytes));
++            return None;
++        }
++        self.mark = None;
++        let delay = now.duration_since(sent);
++        if delay > FAST_DELAY {
++            *self = Self::default();
++        } else {
++            self.rounds += 1;
++            // 64 KiB within 250 ms requires at least 256 KiB/s. Require
++            // fresh proof for renewal, even on an otherwise busy stream.
++            if self.rounds >= 3 && self.bytes >= FAST_PROOF &&
++                now.duration_since(self.since.unwrap()) <= FAST_LEASE {
++                self.until = Some(now + FAST_LEASE);
++                self.since = None;
++                self.bytes = 0;
++                self.rounds = 0;
++            }
++        }
++        Some(delay)
++    }
++}
++
 +// Single-threaded selector. Charge payload before reading, including an
 +// unsent deferred packet. The final 16 KiB admits a first KiB on idle flows.
 +#[derive(Default)]
 +pub struct ReadBudget {
++    fast_until: Option<Instant>,
++    generation: u64,
 +    recent_queries: [Option<Instant>; 2],
 +    dns_until: Option<Instant>,
 +    starts_until: Option<Instant>,
 +    starts_used: usize,
++    quick_starts: usize,
 +    starters: VecDeque<Weak<RefCell<TcpConnection>>>,
 +    pub controls: Vec<Weak<RefCell<TcpConnection>>>,
 +    used: usize,
@@ -64,15 +216,68 @@
 +}
 +
 +impl ReadBudget {
++    fn fast(&self, now: Instant) -> bool {
++        self.fast_until.map_or(false, |end| now < end)
++    }
++
++    fn limits(&self) -> (usize, usize) {
++        if self.fast_until.is_some() {
++            (FAST_BULK, FAST_BULK + CLIENT_LIMIT - BULK_LIMIT)
++        } else {
++            (BULK_LIMIT, CLIENT_LIMIT)
++        }
++    }
++
++    fn boost(&mut self, owner: &Rc<RefCell<Self>>, selector: &mut Selector,
++             now: Instant, until: Instant) {
++        if self.fast_until.is_none() {
++            selector.tcp.fast += 1;
++            selector.tcp.entries += 1;
++            selector.tcp.dirty = true;
++            selector.wake_budget(owner, until);
++            self.full_since = None;
++        }
++        self.fast_until = Some(self.fast_until.map_or(until, |end| end.max(until)));
++        if self.starts_until.is_some() {
++            self.resume_starts(selector, now);
++        }
++    }
++
++    pub(super) fn cool(&mut self, stats: &mut TcpStats) {
++        if self.fast_until.take().is_some() {
++            stats.fast -= 1;
++            stats.exits += 1;
++            stats.dirty = true;
++            self.generation = self.generation.wrapping_add(1);
++            self.full_since = None;
++        }
++    }
++
++    fn expire(&mut self, now: Instant, stats: &mut TcpStats) {
++        if !self.fast(now) {
++            self.cool(stats);
++        }
++    }
++
++    pub(super) fn wake(&mut self, owner: &Rc<RefCell<Self>>, selector: &mut Selector, now: Instant) {
++        self.expire(now, &mut selector.tcp);
++        if let Some(until) = self.fast_until {
++            selector.wake_budget(owner, until);
++        }
++        self.resume_starts(selector, now);
++    }
++
++
 +    // Three queries in a rolling second. A later isolated query cannot
 +    // extend the hint. This state belongs to just one relay client.
 +    pub(super) fn dns_query(&mut self, now: Instant) {
 +        if self.recent_queries[0].map_or(false, |old| now.duration_since(old) <= Duration::from_secs(1)) {
 +            // Repeated queries may extend the per-flow hint but can never
 +            // postpone the deadline of an existing FIFO.
-+            if !self.dns_busy(now) && self.starters.is_empty() {
++            if !self.fast(now) && !self.dns_busy(now) && self.starters.is_empty() {
 +                self.starts_until = Some(now + START_WAIT);
 +                self.starts_used = 0;
++                self.quick_starts = 0;
 +            }
 +            self.dns_until = Some(now + Duration::from_secs(2));
 +        }
@@ -80,11 +285,25 @@
 +    }
 +
 +    fn dns_busy(&self, now: Instant) -> bool {
-+        self.dns_until.map_or(false, |end| now < end)
++        !self.fast(now) && self.dns_until.map_or(false, |end| now < end)
 +    }
 +
 +    fn start_deadline(&self, now: Instant) -> Option<Instant> {
-+        self.starts_until.filter(|&until| now < until)
++        self.starts_until.filter(|&until| now < until && !self.fast(now))
++    }
++
++    // A slot is returned on the first advancing ACK, so a single flow
++    // can never contribute twice. Keep the 1460-byte cap on every starter.
++    fn confirm_start(&mut self, selector: &mut Selector, slot: Option<Instant>,
++                     bytes: usize, delay: Duration, now: Instant) {
++        if slot.is_some() && slot == self.start_deadline(now) &&
++            bytes == usize::from(DNS_FIRST_FLIGHT) && delay <= Duration::from_millis(30) {
++            self.quick_starts += 1;
++            if self.quick_starts == START_SLOTS {
++                self.starts_until = None;
++                self.resume_starts(selector, now);
++            }
++        }
 +    }
 +
 +    pub fn resume_starts(&mut self, selector: &mut Selector, now: Instant) {
@@ -105,20 +324,21 @@
 +    }
 +
 +    fn take(&mut self, window: usize, idle: bool, progressing: bool) -> usize {
-+        let bulk = BULK_LIMIT.saturating_sub(self.used);
++        let (bulk_limit, client_limit) = self.limits();
++        let bulk = bulk_limit.saturating_sub(self.used);
 +        // Short bursts should leave the reserve to new responses. Offer a
 +        // second KiB only if the bulk budget has stayed full, no other
 +        // socket is waiting, and eight first KiB grants will remain.
-+        let grant = if progressing && self.waiters.is_empty() && self.used <= CLIENT_LIMIT - 10 * 1024
++        let grant = if progressing && self.waiters.is_empty() && self.used <= client_limit - 10 * 1024
 +            && self.full_since.map_or(false, |since| since.elapsed() >= RESERVE_DELAY) {
 +            2048
 +        } else {
 +            1024
 +        };
-+        let first = if idle { (CLIENT_LIMIT - self.used).min(grant) } else { 0 };
++        let first = if idle { client_limit.saturating_sub(self.used).min(grant) } else { 0 };
 +        let bytes = window.min(bulk.max(first));
 +        self.used += bytes;
-+        if self.used >= BULK_LIMIT && self.full_since.is_none() {
++        if self.used >= bulk_limit && self.full_since.is_none() {
 +            self.full_since = Some(Instant::now());
 +        }
 +        bytes
@@ -139,13 +359,14 @@
 +    // Newly readable sockets cannot race the waiter for the same bytes.
 +    fn release(&mut self, selector: &mut Selector, bytes: usize) {
 +        self.used -= bytes;
-+        if self.used < BULK_LIMIT {
++        let (bulk_limit, client_limit) = self.limits();
++        if self.used < bulk_limit {
 +            self.full_since = None;
 +        }
 +        // At most one pass over sockets that were already parked. A
 +        // released first-byte reservation must also wake another idle flow.
 +        for _ in 0..self.waiters.len() {
-+            if self.used == CLIENT_LIMIT || bytes == 0 {
++            if self.used >= client_limit || bytes == 0 {
 +                break;
 +            }
 +            let weak = match self.waiters.pop_front() {
@@ -298,6 +519,7 @@
 +    budget: Rc<RefCell<ReadBudget>>,
 +    waiting: bool,
 +    credit: usize,
++    evidence: FastEvidence,
 +    parked: bool,
 +    start_slot: Option<Instant>,
 +    control: PendingControl,
@@ -311,10 +533,11 @@
      closed: bool,
      tcb: Tcb,
  }
-@@ -67,6 +344,17 @@
+@@ -67,6 +566,18 @@
      fin_sequence_number: Option<u32>,
      fin_received: bool,
      client_window: u16,
++    fast: bool,
 +    download_limit: u16,
 +    probe: Option<(u32, u32, Instant)>,
 +    pace: AckPace,
@@ -329,10 +552,11 @@
  }
 
  // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
-@@ -107,21 +395,168 @@
+@@ -107,19 +618,167 @@
              fin_sequence_number: None,
              fin_received: false,
              client_window: 0,
++            fast: false,
 +            download_limit: INITIAL_LIMIT,
 +            probe: None,
 +            pace: AckPace::default(),
@@ -354,7 +578,7 @@
 -        let remaining = wrapped_remaining.0;
 -        if remaining <= u32::from(self.client_window) {
 -            remaining as u16
-+        let mut limit = cmp::min(self.client_window, self.download_limit);
++        let mut limit = if self.fast { self.client_window } else { self.client_window.min(self.download_limit) };
 +        if self.delivery.first == FirstFlight::Limited {
 +            limit = limit.min(DNS_FIRST_FLIGHT);
 +        }
@@ -413,9 +637,9 @@
 +        self.sequence_number += Wrapping(u32::from(bytes));
 +        if self.probe.is_none() && self.in_flight() >= u32::from(self.download_limit / 2) {
 +            self.probe = Some((self.sequence_number.0, self.their_acknowledgement_number, now));
-         }
-     }
-
++        }
++    }
++
 +    fn client_ack(&mut self, ack: u32, window: u16, now: Instant) -> bool {
 +        if self.state == TcpState::SynReceived {
 +            if ack != self.sequence_number.0 {
@@ -466,7 +690,7 @@
 +                    self.probe = None;
 +                }
 +            }
-+        }
+         }
 +        self.client_window = window;
 +        self.their_acknowledgement_number = ack;
 +        true
@@ -500,12 +724,10 @@
 +        }
 +        self.last_reply = Some(now);
 +        true
-+    }
-+
+     }
+
      fn numbers(&self) -> String {
-         format!(
-             "(seq={}, ack={})",
-@@ -136,6 +571,7 @@
+@@ -136,6 +795,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
@@ -513,7 +735,7 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
-@@ -169,11 +605,24 @@
+@@ -169,11 +829,25 @@
              id,
              client,
              stream,
@@ -527,6 +749,7 @@
 +            budget,
 +            waiting: false,
 +            credit: 0,
++            evidence: FastEvidence::default(),
 +            parked: false,
 +            start_slot: None,
 +            control: PendingControl::default(),
@@ -539,7 +762,7 @@
              closed: false,
              tcb: Tcb::new(),
          }));
-@@ -218,7 +667,7 @@
+@@ -218,7 +892,7 @@
      }
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
@@ -548,7 +771,7 @@
              let ready = event.readiness();
              if ready.is_readable() || ready.is_writable() {
                  if ready.is_writable() {
-@@ -229,7 +678,7 @@
+@@ -229,7 +903,7 @@
                          self.process_send(selector)?;
                      }
                  }
@@ -557,7 +780,7 @@
                      self.process_receive(selector)?;
                  }
                  if !self.closed {
-@@ -253,7 +702,7 @@
+@@ -253,7 +927,7 @@
          match self.client_to_network.write_to(&mut self.stream) {
              Ok(w) => {
                  if w != 0 {
@@ -566,7 +789,7 @@
 
                      if self.tcb.fin_received && self.client_to_network.is_empty() {
                          let client_rc = self.client.upgrade().expect("Expected client not found");
-@@ -296,28 +745,97 @@
+@@ -296,28 +970,108 @@
          Ok(())
      }
 
@@ -583,7 +806,7 @@
 +        }
 +        self.parked = true;
 +        if budget.starters.is_empty() {
-+            selector.wake_starts(&self.budget, until);
++            selector.wake_budget(&self.budget, until);
 +        }
 +        budget.starters.push_back(self.self_weak.clone());
 +        false
@@ -627,14 +850,27 @@
              "A pending packet was not sent"
          );
 -        let remaining_client_window = self.tcb.remaining_client_window();
-+        let now = Instant::now();
-+        let (remaining_client_window, first) = self.tcb.read_window(now, self.budget.borrow().dns_busy(now));
-         assert!(
-             remaining_client_window > 0,
-             "process_received() must not be called when window == 0"
-         );
+-        assert!(
+-            remaining_client_window > 0,
+-            "process_received() must not be called when window == 0"
+-        );
 -        let max_payload_length =
 -            Some(cmp::min(remaining_client_window, MAX_PAYLOAD_LENGTH) as usize);
++        let now = Instant::now();
++        let dns = {
++            let mut budget = self.budget.borrow_mut();
++            budget.expire(now, &mut selector.tcp);
++            self.tcb.fast = budget.fast(now) && self.evidence.active(budget.generation, now);
++            budget.dns_busy(now)
++        };
++        let (remaining_client_window, first) = self.tcb.read_window(now, dns);
++        // Readiness or FIFO credit can predate the end of the fast lease.
++        // Never subtract outstanding fast bytes from a smaller unsigned cap.
++        if remaining_client_window == 0 {
++            self.release_start(selector);
++            self.release(selector, 0);
++            return Ok(());
++        }
 +        let window = remaining_client_window.min(MAX_PAYLOAD_LENGTH) as usize;
 +        let reserved = if self.credit > 0 {
 +            std::mem::take(&mut self.credit)
@@ -642,12 +878,14 @@
 +            self.budget.borrow_mut().take(window, self.unacked.is_empty(), self.tcb.fast_acks >= 2)
 +        };
 +        if reserved == 0 {
++            selector.tcp.hit();
 +            self.release_start(selector);
 +            self.waiting = true;
 +            self.budget.borrow_mut().waiters.push_back(self.self_weak.clone());
 +            return Ok(());
 +        }
 +        if first && !self.admit_start(selector, now) {
++            selector.tcp.hit();
 +            self.budget.borrow_mut().release(selector, reserved);
 +            return Ok(());
 +        }
@@ -672,7 +910,7 @@
              Ok(Some(ipv4_packet)) => {
                  match Self::send_to_client(&self.client, selector, &ipv4_packet) {
                      Ok(_) => {
-@@ -329,7 +847,8 @@
+@@ -329,7 +1083,8 @@
                              len,
                              self.tcb.numbers()
                          );
@@ -682,7 +920,7 @@
                      }
                      Err(_) => {
                          // ask to the client to pull when its buffer is not full
-@@ -337,7 +856,10 @@
+@@ -337,7 +1092,10 @@
                          let mut client = client_rc.borrow_mut();
                          let self_rc = self.self_weak.upgrade().unwrap();
                          client.register_pending_packet_source(self_rc);
@@ -694,7 +932,7 @@
                      }
                  };
              }
-@@ -345,8 +867,8 @@
+@@ -345,8 +1103,8 @@
                  self.eof(selector);
              }
              Err(err) => {
@@ -704,7 +942,7 @@
                      return Err(err);
                  }
                  cx_error!(
-@@ -367,8 +889,8 @@
+@@ -367,8 +1125,8 @@
          assert_eq!(self.tcb.state, TcpState::SynSent);
          self.tcb.state = TcpState::SynReceived;
          cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -714,7 +952,7 @@
      }
 
      fn send_to_client(
-@@ -400,33 +922,88 @@
+@@ -400,33 +1158,88 @@
          client_channel: &mut ClientChannel,
          flags: u16,
      ) {
@@ -824,7 +1062,7 @@
      }
 
      #[inline]
-@@ -458,11 +1035,139 @@
+@@ -458,11 +1271,148 @@
 
      fn update_headers(packetizer: &mut Packetizer, tcb: &Tcb, flags: u16) {
          let mut tcp_header = Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -843,6 +1081,12 @@
 +    fn sent_payload(&mut self, selector: &mut Selector, len: usize) {
 +        let now = Instant::now();
 +        self.tcb.sent_payload(len as u16, now);
++        self.evidence.sent(self.unacked.len(), len, now);
++        selector.tcp.sent(len);
++        if self.tcb.remaining_client_window() == 0 &&
++            self.tcb.in_flight() < u32::from(self.tcb.client_window) {
++            selector.tcp.hit();
++        }
 +        // Sending more data cannot postpone recovery of the oldest byte.
 +        if self.unacked.len() == len {
 +            self.arm_retry(selector, now);
@@ -951,6 +1195,9 @@
 +            return;
 +        }
 +        self.budget.borrow_mut().repeated += len;
++        self.evidence.lost(self.unacked.len());
++        self.tcb.fast = false;
++        self.budget.borrow_mut().cool(&mut selector.tcp);
 +        self.tcb.last_reply = Some(now);
 +        self.tcb.duplicate_acks = 0;
 +        self.tcb.repeats += 1;
@@ -965,7 +1212,7 @@
      fn handle_packet(
          &mut self,
          selector: &mut Selector,
-@@ -483,8 +1188,30 @@
+@@ -483,8 +1433,30 @@
          let expected_packet =
              (self.tcb.acknowledgement_number + Wrapping(self.client_to_network.size() as u32)).0;
          if tcp_header.sequence_number() != expected_packet {
@@ -998,7 +1245,7 @@
              cx_warn!(
                  target: TAG,
                  self.id,
-@@ -497,9 +1224,6 @@
+@@ -497,9 +1469,6 @@
              return;
          }
 
@@ -1008,7 +1255,7 @@
          cx_debug!(
              target: TAG,
              self.id,
-@@ -514,6 +1238,58 @@
+@@ -514,6 +1483,71 @@
          }
 
          if tcp_header.is_ack() {
@@ -1024,14 +1271,27 @@
 +                return;
 +            }
 +            let advance = (ack.wrapping_sub(previous) as usize).min(self.unacked.len());
-+            if advance != 0 || self.tcb.client_window == 0 && self.unacked.is_empty() {
-+                self.release_start(selector);
-+            }
 +            if advance != 0 {
++                selector.tcp.retired(advance);
++                let mut budget = self.budget.borrow_mut();
++                budget.expire(now, &mut selector.tcp);
++                if let Some(delay) = self.evidence.advance(advance, now, budget.generation) {
++                    selector.tcp.ack(delay);
++                    budget.confirm_start(selector, self.start_slot, advance, delay, now);
++                    if delay > FAST_DELAY {
++                        budget.cool(&mut selector.tcp);
++                    } else if self.evidence.active(budget.generation, now) {
++                        budget.boost(&self.budget, selector, now, self.evidence.until.unwrap());
++                    }
++                }
++                self.tcb.fast = budget.fast(now) && self.evidence.active(budget.generation, now);
 +                self.unacked.drain(..advance);
 +                if self.unacked.capacity() > 4096.max(self.unacked.len() * 4) {
 +                    self.unacked.shrink_to_fit();
 +                }
++            }
++            if advance != 0 || self.tcb.client_window == 0 && self.unacked.is_empty() {
++                self.release_start(selector);
 +            }
 +            if advance != 0 || (before_window == 0) != (self.tcb.client_window == 0) {
 +                self.cancel_retry(selector);
@@ -1067,7 +1327,7 @@
              cx_debug!(
                  target: TAG,
                  self.id,
-@@ -524,12 +1300,15 @@
+@@ -524,12 +1558,15 @@
              self.handle_ack(selector, client_channel, ipv4_packet);
          }
 
@@ -1085,7 +1345,7 @@
                  cx_debug!(target: TAG, self.id, "Received ACK of FIN");
                  self.handle_fin_ack(selector);
              }
-@@ -593,6 +1372,13 @@
+@@ -593,6 +1630,13 @@
              // duplicate SYN with different sequence number
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
              self.close(selector);
@@ -1099,7 +1359,7 @@
          }
      }
 
-@@ -605,6 +1391,7 @@
+@@ -605,6 +1649,7 @@
          );
 
          self.tcb.fin_received = true;
@@ -1107,7 +1367,7 @@
          if self.client_to_network.is_empty() {
              cx_debug!(
                  target: TAG,
-@@ -620,24 +1407,23 @@
+@@ -620,24 +1665,23 @@
          self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
          if self.tcb.state == TcpState::Established {
@@ -1143,7 +1403,7 @@
          } else {
              cx_warn!(
                  target: TAG,
-@@ -648,9 +1434,19 @@
+@@ -648,9 +1692,19 @@
          }
      }
 
@@ -1164,7 +1424,7 @@
          } else if self.tcb.state == TcpState::FinWait1 {
              self.tcb.state = TcpState::FinWait2;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-@@ -674,7 +1470,7 @@
+@@ -674,7 +1728,7 @@
          if self.tcb.state == TcpState::SynReceived {
              self.tcb.state = TcpState::Established;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -1173,7 +1433,7 @@
          }
 
          if log_enabled!(target: TAG, Level::Trace) {
-@@ -730,7 +1526,41 @@
+@@ -730,7 +1784,41 @@
          ipv4_packet
      }
 
@@ -1215,7 +1475,7 @@
          assert!(!self.closed);
          let mut ready = Ready::empty();
          if self.tcb.state == TcpState::SynSent {
-@@ -745,7 +1575,20 @@
+@@ -745,7 +1833,20 @@
              }
          }
          cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
@@ -1237,7 +1497,7 @@
              // interests must be changed
              self.interests = ready;
              selector
-@@ -758,7 +1601,8 @@
+@@ -758,7 +1859,8 @@
          if !self.tcb.state.is_connected() || self.tcb.state.is_closed() {
              return false;
          }
@@ -1247,7 +1507,7 @@
              // a packet is already pending
              return false;
          }
-@@ -790,22 +1634,23 @@
+@@ -790,22 +1892,24 @@
      fn close(&mut self, selector: &mut Selector) {
          cx_info!(target: TAG, self.id, "Close");
          self.closed = true;
@@ -1266,6 +1526,7 @@
 +        if self.control.queued {
 +            self.budget.borrow_mut().controls.retain(|w| !w.ptr_eq(&self.self_weak));
 +        }
++        selector.tcp.retired(self.unacked.len());
 +        let held = self.unacked.len() + self.pending_payload.len();
 +        self.pending_payload = VecDeque::new();
 +        self.release(selector, held);
@@ -1283,7 +1544,7 @@
      }
 
      fn is_closed(&self) -> bool {
-@@ -814,27 +1659,348 @@
+@@ -814,27 +1918,467 @@
  }
 
  impl PacketSource for TcpConnection {
@@ -1395,6 +1656,125 @@
 +            assert!(!tcb.client_ack(u32::MAX, 1024, now));
 +            assert!(!tcb.client_ack(1, 1024, now));
 +        }
++    }
++
++    #[test]
++    fn fast_path_needs_clean_rounds_bytes_and_rate_then_expires() {
++        let now = Instant::now();
++        let at = |ms| now + Duration::from_millis(ms);
++        let mut evidence = FastEvidence::default();
++        for (i, &size) in [4096, 8192, 16384, 32768].iter().enumerate() {
++            let sent = at(i as u64 * 20);
++            evidence.sent(size, size, sent);
++            assert_eq!(evidence.advance(1, sent, 0), None);
++            let ack = sent + Duration::from_millis(20);
++            assert_eq!(evidence.advance(size - 1, ack, 0), Some(Duration::from_millis(20)));
++            assert!(!evidence.active(0, ack));
++        }
++        evidence.sent(4096, 4096, at(80));
++        evidence.advance(4096, at(100), 0);
++        assert!(evidence.active(0, at(349)));
++        assert!(!evidence.active(0, at(350)));
++        evidence.sent(1, 1, at(101));
++        evidence.advance(1, at(102), 1);
++        assert!(!evidence.active(1, at(102))); // Other flow lost data.
++        let mut slow = FastEvidence::default();
++        for i in 0..16 {
++            slow.sent(8192, 8192, at(70 * i));
++            slow.advance(8192, at(70 * i + 70), 0);
++        }
++        assert!(slow.until.is_none()); // Low individual RTT, insufficient rate.
++    }
++
++    #[test]
++    fn repeats_and_stale_backlog_are_not_fresh_evidence() {
++        let now = Instant::now();
++        let mut evidence = FastEvidence::default();
++        evidence.lost(65535);
++        evidence.sent(65535, 1, now);
++        assert_eq!(evidence.advance(60000, now, 0), None);
++        assert_eq!(evidence.advance(5535, now, 0), None);
++        evidence.sent(65535, 1, now);
++        evidence.advance(65535, now, 0);
++        assert_eq!(evidence.bytes, 1);
++        for _ in 0..3 {
++            evidence.sent(100, 100, now);
++            evidence.advance(100, now, 0);
++        }
++        assert!(!evidence.active(0, now));
++        evidence.sent(4096, 4096, now);
++        evidence.advance(4096, now + Duration::from_millis(81), 0);
++        assert_eq!(evidence.bytes, 0);
++    }
++
++    #[test]
++    fn fast_client_downshift_preserves_old_credit_and_small_reserve() {
++        let mut selector = Selector::create().unwrap();
++        let owner = Rc::new(RefCell::new(ReadBudget::default()));
++        let now = Instant::now();
++        let mut budget = owner.borrow_mut();
++        budget.boost(&owner, &mut selector, now, now + FAST_LEASE);
++        assert_eq!(budget.take(FAST_BULK, false, false), FAST_BULK);
++        assert_eq!(budget.take(4096, true, false), 1024);
++        assert_eq!(selector.tcp.fast, 1);
++        budget.wake(&owner, &mut selector, now + FAST_LEASE);
++        assert_eq!(budget.take(4096, true, false), 0);
++        assert_eq!(budget.take(4096, false, false), 0);
++        assert_eq!(budget.used, FAST_BULK + 1024);
++        budget.release(&mut selector, FAST_BULK + 1024 - CLIENT_LIMIT);
++        assert_eq!(budget.take(4096, true, false), 0);
++        budget.release(&mut selector, 1);
++        assert_eq!(budget.take(4096, true, false), 1);
++        assert_eq!(selector.tcp.fast, 0);
++        assert_eq!((selector.tcp.entries, selector.tcp.exits), (1, 1));
++        let mut tcb = established(u32::MAX);
++        tcb.fast = true;
++        assert_eq!(tcb.remaining_client_window(), 65535);
++        tcb.sent_payload(60000, now);
++        tcb.fast = false;
++        assert_eq!(tcb.remaining_client_window(), 0);
++        assert!(tcb.client_ack(59999, 90, now));
++        assert_eq!(tcb.remaining_client_window(), 90);
++    }
++
++    #[test]
++    fn two_prompt_whole_dns_starts_release_only_the_gate() {
++        let mut selector = Selector::create().unwrap();
++        let mut budget = ReadBudget::default();
++        let now = Instant::now();
++        for _ in 0..3 { budget.dns_query(now); }
++        let slot = budget.start_deadline(now);
++        assert!(slot.is_some());
++        let ack = Duration::from_millis(20);
++        budget.confirm_start(&mut selector, slot, 1459, ack, now);
++        budget.confirm_start(&mut selector, slot, 1460, Duration::from_millis(31), now);
++        budget.confirm_start(&mut selector, None, 1460, ack, now);
++        budget.confirm_start(&mut selector, slot, 1460, ack, now);
++        assert_eq!(budget.start_deadline(now), slot);
++        budget.confirm_start(&mut selector, slot, 1460, ack, now);
++        assert!(budget.start_deadline(now).is_none());
++        assert!(budget.dns_busy(now));
++        assert_eq!(budget.limits(), (BULK_LIMIT, CLIENT_LIMIT));
++    }
++
++    #[test]
++    fn optional_tcp_reports_are_bounded_and_track_actual_payload() {
++        let mut stats = TcpStats::default();
++        let now = Instant::now();
++        stats.sent(65535);
++        assert_eq!(stats.report_after(now), None);
++        stats.enabled = true;
++        assert_eq!(stats.report_after(now), Some(Duration::ZERO));
++        stats.report(now);
++        stats.retired(60000);
++        stats.ack(Duration::from_millis(21));
++        stats.ack(Duration::from_millis(5));
++        stats.hit();
++        assert_eq!(stats.report_after(now), Some(Duration::from_secs(30)));
++        assert_eq!((stats.peak, stats.unacked, stats.hits), (65535, 5535, 1));
++        assert_eq!((stats.last, stats.max, stats.samples), (5, 21, 2));
++        stats.retired(5535);
++        assert_eq!(stats.unacked, 0);
 +    }
 +
 +    #[test]
@@ -2111,7 +2491,15 @@
                  ipv4_header,
                  transport_header,
              )?),
-@@ -196,3 +232,42 @@
+@@ -171,6 +207,7 @@
+             connection.borrow_mut().close(selector);
+         }
+         self.connections.clear();
++        self.budget.borrow_mut().cool(&mut selector.tcp);
+     }
+
+     pub fn clean_expired_connections(&mut self, selector: &mut Selector) {
+@@ -196,3 +233,42 @@
          }
      }
  }
@@ -2162,7 +2550,7 @@
 
 +// Modified by WGNI for monotonic, cancellable download deadlines.
 +use super::client::Client;
-+use super::tcp_connection::{ReadBudget, TcpConnection};
++use super::tcp_connection::{ReadBudget, TcpConnection, TcpStats};
 +use super::udp_connection::UdpStats;
 +use std::cell::RefCell;
 +use std::collections::BTreeMap;
@@ -2177,41 +2565,46 @@
 
  const TAG: &str = "Selector";
 
-@@ -36,8 +42,18 @@
+@@ -36,8 +42,19 @@
      }
  }
 
 +enum Wake {
 +    Retry(Weak<RefCell<TcpConnection>>),
 +    Udp(Weak<RefCell<Client>>),
-+    Starts(Weak<RefCell<ReadBudget>>),
++    Budget(Weak<RefCell<ReadBudget>>),
 +}
 +
  pub struct Selector {
      poll: Poll,
 +    pub(super) udp: UdpStats,
++    pub(super) tcp: TcpStats,
 +    // One monotonic deadline per owner. Weak addresses remain unique and
 +    // stable across socket deregistration, cancellation and reconnection.
 +    retries: BTreeMap<(Instant, usize), Wake>,
      handlers: Slab<Rc<dyn EventHandler>>,
      // tokens to be removed after all the current poll events are executed
      tokens_to_remove: Vec<Token>,
-@@ -45,8 +61,14 @@
+@@ -45,8 +62,18 @@
 
  impl Selector {
      pub fn create() -> io::Result<Self> {
 +        let udp = UdpStats::default();
++        let mut tcp = TcpStats::default();
 +        if std::env::var("WGNI_UDP_STATS").as_deref() == Ok("1") {
 +            udp.print();
++            tcp.enabled = true;
++            tcp.print();
 +        }
          Ok(Self {
              poll: Poll::new()?,
 +            udp,
++            tcp,
 +            retries: BTreeMap::new(),
              handlers: Slab::with_capacity(1024),
              tokens_to_remove: Vec::new(),
          })
-@@ -103,7 +125,45 @@
+@@ -103,7 +130,49 @@
          self.tokens_to_remove.clear();
      }
 
@@ -2237,8 +2630,8 @@
 +        }
 +    }
 +
-+    pub fn wake_starts(&mut self, owner: &Rc<RefCell<ReadBudget>>, at: Instant) {
-+        self.retries.insert((at, owner.as_ptr() as usize), Wake::Starts(Rc::downgrade(owner)));
++    pub fn wake_budget(&mut self, owner: &Rc<RefCell<ReadBudget>>, at: Instant) {
++        self.retries.insert((at, owner.as_ptr() as usize), Wake::Budget(Rc::downgrade(owner)));
 +    }
 +
      pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
@@ -2254,10 +2647,14 @@
 +            Some(left) => Some(timeout.map_or(left, |t| t.min(left))),
 +            None => timeout,
 +        };
++        let timeout = match self.tcp.report_after(Instant::now()) {
++            Some(left) => Some(timeout.map_or(left, |t| t.min(left))),
++            None => timeout,
++        };
          self.poll.poll(events, timeout)
      }
 
-@@ -118,6 +178,29 @@
+@@ -118,6 +187,30 @@
              handler.on_ready(self, event);
          }
 
@@ -2276,13 +2673,14 @@
 +                Wake::Udp(w) => if let Some(client) = w.upgrade() {
 +                    client.borrow_mut().expire_udp(self, now);
 +                },
-+                Wake::Starts(w) => if let Some(budget) = w.upgrade() {
-+                    budget.borrow_mut().resume_starts(self, now);
++                Wake::Budget(w) => if let Some(budget) = w.upgrade() {
++                    budget.borrow_mut().wake(&budget, self, now);
 +                },
 +            }
 +        }
 +
 +        self.udp.report(now);
++        self.tcp.report(now);
 +
          // remove the tokens marked as removed
          self.clean_removed_tokens();
@@ -2932,7 +3330,7 @@
      fn enabled(&self, metadata: &Metadata) -> bool {
 -        metadata.level() <= THRESHOLD
 +        static TOTALS_ONLY: OnceLock<bool> = OnceLock::new();
-+        metadata.level() <= THRESHOLD && (metadata.target() == "UdpStats" ||
++        metadata.level() <= THRESHOLD && (matches!(metadata.target(), "UdpStats" | "TcpStats") ||
 +            !*TOTALS_ONLY.get_or_init(|| std::env::var("WGNI_UDP_STATS").as_deref() == Ok("1")))
      }
 

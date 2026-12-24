@@ -282,6 +282,55 @@ def downloads(ctx, tunnel):
     print("PASS · Four 4 KiB first flights, fast/slow/partial ACKs, zero window, exact downloads")
 
 
+def fast_download(ctx, tunnel):
+    # No delay is injected. Each flow must prove its own fast delivery
+    # beyond the 60 KiB setup used by the ordinary pressure test.
+    flows = [open_flow(ctx, tunnel) for _ in range(5)]
+    positions = {}
+    for port, server, base in flows[:4]:
+        for size in (4096, 8192, 16384, 32768, 8192):
+            server.sendall(b"w" * size)
+            remaining = size
+            while remaining:
+                p, seq, ack, flags, data = reply(tunnel)
+                assert (p, seq, ack, flags) == (port, base, 101, PUSH | ACK)
+                assert 0 < len(data) <= remaining and data == b"w" * len(data)
+                remaining -= len(data)
+                base = (base + len(data)) & MASK
+            tunnel.sendall(tcp(port, 101, base, window=65535))
+        positions[port] = base
+
+    for _, server, _ in flows[:4]:
+        server.sendall(b"f" * 65535)
+    totals = dict.fromkeys(positions, 0)
+    tunnel.settimeout(1)
+    while min(totals.values()) < 65535:
+        p, seq, ack, flags, data = reply(tunnel)
+        assert (seq, ack, flags) == ((positions[p] + totals[p]) & MASK, 101, PUSH | ACK)
+        assert data and data == b"f" * len(data)
+        totals[p] += len(data)
+        assert totals[p] <= 65535
+    # Stall with 262140 bytes outstanding. Downshifting cannot reclaim
+    # those bytes, admit more work or strand the first 4 KiB waiter.
+    quiet(tunnel, seconds=.32)
+    waiter, other, start = flows[-1]
+    other.sendall(b"n" * INITIAL)
+    quiet(tunnel)
+    tunnel.sendall(b"".join(tcp(p, 101, positions[p] + totals[p]) for p in positions))
+    # The third full ACK can release just one byte of reserve before the
+    # fourth returns all the bulk credit. Packet boundaries are immaterial.
+    received = 0
+    while received < INITIAL:
+        p, seq, ack, flags, data = reply(tunnel)
+        assert (p, seq, ack, flags) == (waiter, (start + received) & MASK, 101, PUSH | ACK)
+        assert data and data == b"n" * len(data)
+        received += len(data)
+    assert received == INITIAL
+    tunnel.sendall(tcp(waiter, 101, start + INITIAL))
+    quiet(tunnel)
+    print("PASS · Four proven full windows, stalled downshift and FIFO resumption")
+
+
 def shared_budget(ctx, tunnel):
     # Saturate the 48 KiB bulk allowance first. Sixteen more idle flows
     # can each carry a short response before the shared 64 KiB limit.
@@ -663,6 +712,10 @@ def stats_only(binary):
                 tunnel = ctx.enter_context(connect(proc, address))
                 tunnel.setsockopt(SOL_SOCKET, SO_RCVBUF, 8192)
                 read(tunnel, 4)
+                port, server, base = open_flow(ctx, tunnel)
+                server.sendall(b"s" * INITIAL)
+                assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"s" * INITIAL)
+                tunnel.sendall(tcp(port, 101, base + INITIAL))
                 udp, peer = udp_route(ctx, tunnel)
                 fill_udp(udp, peer)
                 for _ in range(16):
@@ -683,8 +736,15 @@ def stats_only(binary):
     names = (b"send_would_block send_retries send_recovered send_errors read_errors "
              b"queue_drops client_drops client_deferred client_recovered client_expired").split()
     pattern = rb"[0-9:. -]+ INFO UdpStats: " + b" ".join(k + rb"=(\d+)" for k in names)
-    assert len(lines) == 2
-    snapshots = [re.fullmatch(pattern, line).groups() for line in lines]
+    assert len(lines) == 4
+    tcp_names = (b"unacked_bytes peak_unacked_bytes limit_hits ack_samples last_ack_ms "
+                 b"max_ack_ms fast_clients fast_entries fast_exits").split()
+    tcp_pattern = rb"[0-9:. -]+ INFO TcpStats: " + b" ".join(k + rb"=(\d+)" for k in tcp_names)
+    tcp_rows = [re.fullmatch(tcp_pattern, line).groups() for line in lines if b"TcpStats" in line]
+    assert len(tcp_rows) == 2 and all(n == b"0" for n in tcp_rows[0])
+    assert tcp_rows[1][:3] == (b"4096", b"4096", b"1")
+    snapshots = [re.fullmatch(pattern, line).groups() for line in lines if b"UdpStats" in line]
+    assert len(snapshots) == 2
     assert all(n == b"0" for n in snapshots[0])
     assert int(snapshots[1][names.index(b"client_drops")]) > 0
     print("PASS · Clean reconnect with pending UDP and numeric-only zero and changed counters")
@@ -696,7 +756,7 @@ def main():
         temp.bind((LOOPBACK, 0))
         address = temp.getsockname()
     tests = [control_loss, downloads, half_close, paused_half_close, server_fin_loss, gap, shared_budget,
-             timer_recovery, partial_gap, shared_progress]
+             timer_recovery, partial_gap, shared_progress, fast_download]
     if os.environ.get("WGNI_TEST_RELAY_PRESSURE") == "1":
         tests.extend([pressure, saturation, udp_expiry])
     tests.append(dns_starters)
