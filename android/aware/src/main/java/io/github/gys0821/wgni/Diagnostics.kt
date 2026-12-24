@@ -122,7 +122,8 @@ internal data class CodedStats(
     val dnsRecovered: Long = 0,
     val dnsCoalesced: Long = 0, val dnsRetried: Long = 0,
     val dnsHits: Long = 0, val negativeHits: Long = 0,
-    val bufferedDns: Long = 0, val largeDns: Long = 0, val bonusDns: Long = 0
+    val bufferedDns: Long = 0, val largeDns: Long = 0, val bonusDns: Long = 0,
+    val handshakeDelay: AckDelay? = null
 ) {
     fun json(): JSONObject = JSONObject()
         .put("coding", coding).put("rssi", rssi).put("mtu", mtu)
@@ -142,6 +143,7 @@ internal data class CodedStats(
         .put("bufferedDns", bufferedDns.takeIf { it > 0 })
         .put("largeDns", largeDns.takeIf { it > 0 })
         .put("bonusDns", bonusDns.takeIf { it > 0 })
+        .put("handshakeDelay", handshakeDelay?.json())
         .put("advertisingDbm", advertisingDbm).put("scanRssi", scanRssi).put("discoveryMs", discoveryMs)
 
     companion object {
@@ -172,6 +174,7 @@ internal data class CodedStats(
                 bufferedDns = measurement("bufferedDns") ?: 0L,
                 largeDns = measurement("largeDns") ?: 0L,
                 bonusDns = measurement("bonusDns") ?: 0L,
+                handshakeDelay = optJSONObject("handshakeDelay")?.let(::readAckDelay),
                 dnsRecovered = measurement("dnsRecovered") ?: 0L
             )
         }

@@ -238,6 +238,12 @@ internal class LogText(private val context: Context) {
             c.discoveryMs?.let { add(text(R.string.diag_coded_discovery, it)) }
             c.scanRssi?.let { add(text(R.string.diag_coded_scan_signal, it)) }
         }
+        c.handshakeDelay?.let { delay ->
+            val kind = if (host) "SYN-ACK" else "SYN"
+            add(text(R.string.diag_coded_handshake, kind, delay.count, delay.prioritized, delay.maxMs))
+            add(text(R.string.diag_coded_handshake_delay, kind, minOf(delay.count, AckDelay.WINDOW.toLong()),
+                delay.p95Ms, delay.p99Ms))
+        }
         c.scanError?.let { add(text(R.string.diag_coded_scan_error, it)) }
         c.gattStatus?.let { add(text(R.string.diag_coded_gatt_error, it)) }
         c.phyStatus?.let { add(text(R.string.diag_coded_phy_error, it)) }

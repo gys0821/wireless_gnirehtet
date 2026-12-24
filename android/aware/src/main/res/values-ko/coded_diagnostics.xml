@@ -26,6 +26,8 @@
     <string name="diag_coded_rx">CoC 최대 수신 %1$d바이트</string>
     <string name="diag_coded_split">A에서 분할한 대용량 TCP 패킷 · %1$d개</string>
     <string name="diag_coded_acks">TCP ACK 송신 %1$d개 · 우선 송신 %2$d개 · 최대 지연 %3$dms</string>
+    <string name="diag_coded_handshake">TCP %1$s · 송신 %2$d건 · 우선 전송 %3$d건 · 최대 %4$dms</string>
+    <string name="diag_coded_handshake_delay">이 기기의 %1$s 송신 지연(최근 %2$d건) · P95 %3$dms · P99 %4$dms</string>
     <string name="diag_coded_ack_delay">이 기기의 ACK 송신 지연(최근 %1$d개) · P95 %2$dms · P99 %3$dms</string>
     <string name="diag_coded_high">요청한 연결 우선순위 · 높음</string>
     <string name="diag_coded_balanced">요청한 연결 우선순위 · 균형</string>

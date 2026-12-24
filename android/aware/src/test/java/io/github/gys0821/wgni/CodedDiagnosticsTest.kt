@@ -20,6 +20,31 @@ class CodedDiagnosticsTest {
     private val active = Snapshot(stage = Stage.ACTIVE, transport = Transport.CODED,
         coded = stats, rate = TransferRate(12_500, 31_250))
 
+    @Test fun handshakeTimingIsLocalRoleSpecificAndOptionalInHistory() {
+        val delay = AckDelay(310, 45, 210, 371, 944)
+        val row = active.copy(coded = stats.copy(handshakeDelay = delay))
+        val raw = JSONObject(row.json().toString())
+        assertEquals(row, Snapshot.read(raw))
+        assertFalse(stats.json().has("handshakeDelay"))
+        for (lang in listOf("en", "ko", "zh-CN")) {
+            val context = app.createConfigurationContext(Configuration().apply {
+                setLocale(Locale.forLanguageTag(lang))
+            })
+            val format = LogText(context)
+            for (host in listOf(true, false)) {
+                val kind = if (host) "SYN-ACK" else "SYN"
+                val total = context.getString(R.string.diag_coded_handshake, kind, 310L, 45L, 944L)
+                val recent = context.getString(R.string.diag_coded_handshake_delay, kind, 256L, 210L, 371L)
+                val lines = format.readings(row, host)
+                assertTrue(lines.contains(total) && lines.contains(recent))
+                assertFalse(format.readings(row, !host).contains(total))
+                assertFalse(format.readings(active, host).contains(recent))
+            }
+        }
+        raw.getJSONObject("coded").getJSONObject("handshakeDelay").put("prioritized", 311)
+        assertEquals(active, Snapshot.read(raw))
+    }
+
     @Test fun optionalReadingsSurviveHistoryAndUnknownFieldsAreDiscarded() {
         val legacy = active.copy(coded = null)
         assertFalse(legacy.json().has("coded"))

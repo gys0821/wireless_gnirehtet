@@ -26,6 +26,8 @@
     <string name="diag_coded_rx">CoC RX max %1$d B</string>
     <string name="diag_coded_split">Oversized TCP packets split on A · %1$d</string>
     <string name="diag_coded_acks">TCP ACKs sent %1$d · Prioritized %2$d · Max delay %3$d ms</string>
+    <string name="diag_coded_handshake">TCP %1$s · Sent %2$d · Prioritized %3$d · Max %4$d ms</string>
+    <string name="diag_coded_handshake_delay">Local %1$s send delay (last %2$d) · P95 %3$d ms · P99 %4$d ms</string>
     <string name="diag_coded_ack_delay">Local ACK send delay (last %1$d) · P95 %2$d ms · P99 %3$d ms</string>
     <string name="diag_coded_high">Requested connection priority · High</string>
     <string name="diag_coded_balanced">Requested connection priority · Balanced</string>
