@@ -6,10 +6,10 @@ import java.io.InputStream
 // Only the relay reader uses this buffer, after the four-byte client ID.
 // Reading the IPv4 header can also fetch the body and subsequent packets
 // from the loopback socket. Never wait for another ACK to fill a record.
-// A single read can hold two full gnirehtet frames followed by an ACK.
-// A short read or a different alignment can still put the ACK outside.
+// Leave room after two full gnirehtet frames for the bounded TCP prefix
+// and one DNS reply. A short read or another alignment may still split it.
 internal class BluetoothRelay(input: InputStream, transport: Transport) :
-    BufferedInputStream(input, 2 * 16_384 + ACK_SIZE) {
+    BufferedInputStream(input, 2 * 16_384 + CodedTcp.MTU + CodedDnsQueries.MAX_REPLY) {
     private var coded = false
     private var maxBytes = ACK_SIZE
 
@@ -29,30 +29,38 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
         coded = method == Transport.CODED
     }
 
-    // Check for a single ACK behind at most two complete, plain relay
-    // data packets already in memory. Never refill or call available().
     fun takeBufferedAck(accept: (ByteArray, Int) -> Boolean) {
+        takeBufferedControl { bytes, offset, _ -> bytes[offset + 9].toInt() == 6 && accept(bytes, offset) }
+    }
+
+    // Consider just the first ACK or UDP/53 reply behind at most two
+    // complete plain TCP packets in memory. Never refill or call available().
+    fun takeBufferedControl(accept: (ByteArray, Int, Int) -> Boolean) {
         if (!coded || count - pos < ACK_SIZE) return
         val bytes = buf ?: return
         var offset = pos
         var skipped = 0
         while (count - offset >= ACK_SIZE) {
-            if (isAck(bytes, offset)) {
+            val size = Frames.completeSize(bytes, offset, count)
+            if (size < ACK_SIZE) return
+            val dns = bytes[offset + 9].toInt() == 17 && size <= CodedDnsQueries.MAX_REPLY &&
+                canIdentify(bytes, size, offset) && bytes[offset + 20].toInt() == 0 &&
+                bytes[offset + 21].toInt() == 53 && bytes[offset + 30] < 0
+            if (dns || isAck(bytes, offset)) {
                 var earlier = pos
                 while (earlier < offset) {
                     if (sameFlow(bytes, earlier, bytes, offset)) return
                     earlier += Frames.completeSize(bytes, earlier, offset)
                 }
-                // Only after the sender has copied and queued the ACK may
+                // Only after the sender has copied and queued the record may
                 // we fill the gap with the prefix and advance the reader.
-                if (accept(bytes, offset)) {
-                    if (offset > pos) bytes.copyInto(bytes, pos + ACK_SIZE, pos, offset)
-                    pos += ACK_SIZE
+                if (accept(bytes, offset, size)) {
+                    if (offset > pos) bytes.copyInto(bytes, pos + size, pos, offset)
+                    pos += size
                 }
                 return
             }
             if (skipped == MAX_SKIPPED) return
-            val size = Frames.completeSize(bytes, offset, count)
             if (size <= ACK_SIZE || offset - pos + size > CodedTcp.MTU ||
                 !canIdentify(bytes, size, offset) || bytes[offset + 9].toInt() != 6 ||
                 bytes[offset + 32].toInt() != 0x50 || bytes[offset + 38].toInt() != 0 ||

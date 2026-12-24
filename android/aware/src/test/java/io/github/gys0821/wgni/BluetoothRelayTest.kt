@@ -182,7 +182,7 @@ class BluetoothRelayTest {
 
     @Test fun readAheadLeavesBoundedRoomForAnAckAfterAFullRelayDownload() {
         val large = relayTcpPacket(16_384)
-        for (preceding in listOf(0, 40, 160, 540, 1500, 1501, 1540, 16_384, 16_385, 16_424)) {
+        for (preceding in listOf(0, 40, 160, 540, 1500, 1501, 1540, 16_384, 16_385, 16_424, 19_104, 19_105)) {
             val prefix = if (preceding == 0) byteArrayOf() else relayTcpPacket(preceding)
             val source = (prefix + large + ack).inputStream()
             val relay = BluetoothRelay(source, Transport.CODED)
@@ -196,13 +196,65 @@ class BluetoothRelayTest {
                 taken = true
                 true
             }
-            assertEquals(preceding <= 16_384, taken)
+            assertEquals(preceding <= 19_104, taken)
             assertEquals(left, source.available()) // No refill for a partial or absent ACK.
             if (!taken) {
                 assertEquals(ack.size, Frames.read(input, buf))
                 assertArrayEquals(ack, buf.copyOf(ack.size))
             }
             assertEquals(-1, input.read())
+        }
+    }
+
+    @Test fun readAheadFitsOneEdnsReplyAfterTwoFullDownloadsAndAMtuOfPlainData() {
+        val large = data(16_384)
+        val prefix = data(100) + data(1400)
+        val dns = codedEdnsPacket(true, size = 1260)
+        for (accept in listOf(false, true)) {
+            val source = (large + large + prefix + dns + ack).inputStream()
+            val relay = BluetoothRelay(source, Transport.CODED)
+            val input = DataInputStream(relay)
+            repeat(2) { assertEquals(large.size, Frames.read(input, buf)) }
+            assertEquals(ack.size, source.available())
+            var attempts = 0
+            relay.takeBufferedControl { bytes, offset, size ->
+                attempts++
+                assertArrayEquals(dns, bytes.copyOfRange(offset, offset + size))
+                accept
+            }
+            assertEquals(1, attempts)
+            assertEquals(ack.size, source.available())
+            relay.transport(Transport.AWARE)
+            assertArrayEquals(if (accept) prefix + ack else prefix + dns + ack, input.readBytes())
+        }
+    }
+
+    @Test fun partialOrUnexpectedUdpNeverMovesNorRefillsTheBuffer() {
+        val dns = codedEdnsPacket(true, size = 1260)
+        val sample = data(100)
+        val invalid = listOf(
+            dns.copyOf(39), dns.copyOf(40), dns.copyOf(1259), codedEdnsPacket(true, size = 1261),
+            dns.clone().apply { this[6] = 0x20 }, dns.clone().apply { this[7] = 1 },
+            dns.clone().apply { this[21] = 54 }, dns.clone().apply { this[24] = 0 },
+            dns.clone().apply { this[30] = 1 }, sample + sample + sample + dns, data(1501) + dns
+        )
+        for (tail in invalid) {
+            var reads = 0
+            val source = object : InputStream() {
+                override fun read() = error("Unexpected single byte read")
+                override fun available() = error("Unexpected estimate")
+                override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                    if (++reads > 1) return -1
+                    return (sample + tail).also { it.copyInto(bytes, off) }.size
+                }
+            }
+            val relay = BluetoothRelay(source, Transport.CODED)
+            val input = DataInputStream(relay)
+            assertEquals(sample.size, Frames.read(input, buf))
+            relay.takeBufferedControl { _, _, _ -> error("Invalid DNS candidate") }
+            assertEquals(1, reads)
+            input.readFully(buf, 0, tail.size)
+            assertArrayEquals(tail, buf.copyOf(tail.size))
         }
     }
 

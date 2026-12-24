@@ -8,11 +8,29 @@ internal class CodedQueueBudget {
         const val MAX = 32 * 1024
         const val MIN = 4 * 1024
         const val BULK = 768
+        const val STARTUP = 8 * 1024
+        const val BURST_MS = 1_000L
+        const val HOLD_MS = 2_000L
         const val IDLE_MS = 5_000L
     }
 
     @Volatile var limit = MAX
         private set
+    // The sender lock protects this rolling window. Three actual DNS
+    // forwards within a second temporarily constrain new bulk admissions.
+    // Keep existing packets, learned capacity and overflow slots intact.
+    private var older = Long.MIN_VALUE
+    private var newer = Long.MIN_VALUE
+    private var burstUntil = Long.MIN_VALUE
+
+    fun dnsQuery(nowMs: Long) {
+        if (older != Long.MIN_VALUE && nowMs - older in 0..BURST_MS) burstUntil = nowMs + HOLD_MS
+        older = newer
+        newer = nowMs
+    }
+
+    fun limitAt(nowMs: Long) = if (nowMs < burstUntil) minOf(limit, STARTUP) else limit
+
     private var volume = 0L
     private var busyMs = 0L
     private var writes = 0

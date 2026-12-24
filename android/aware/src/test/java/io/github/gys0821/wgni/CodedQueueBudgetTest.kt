@@ -4,6 +4,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CodedQueueBudgetTest {
+    @Test fun coldDnsBurstCapsOnlyNewAdmissionsAndRestoresLearnedCapacity() {
+        val budget = CodedQueueBudget()
+        listOf(0L, 600L, 1001L).forEach(budget::dnsQuery)
+        assertEquals(32 * 1024, budget.limitAt(1001))
+        budget.dnsQuery(1600)
+        assertEquals(8 * 1024, budget.limitAt(1600))
+        budget.dnsQuery(2000)
+        assertEquals(8 * 1024, budget.limitAt(3999))
+        assertEquals(32 * 1024, budget.limitAt(4000))
+        repeat(2) { budget.wrote(1024, 1_000) }
+        repeat(3) { budget.dnsQuery(5000) }
+        assertEquals(4 * 1024, budget.limitAt(5000))
+        assertEquals(4 * 1024, budget.limitAt(7000))
+    }
+
     @Test fun tracksTwoSecondsOfBulkWritesWithinBounds() {
         for (rate in listOf(1, 2, 4, 8, 16, 32)) {
             val budget = CodedQueueBudget()

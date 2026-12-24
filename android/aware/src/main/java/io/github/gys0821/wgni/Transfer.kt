@@ -195,7 +195,11 @@ internal class Transfer(
     val codedStats get() = coded?.stats?.copy(
         split = codedSender?.splitPackets ?: 0L, tcpLimit = codedSender?.tcpLimit,
         tcpRecovered = tunRetry?.recovered ?: 0L, tcpDropped = dropTracker?.sample()?.total ?: 0L, udpDropped = udpDropped,
-        dnsRecovered = tunRetry?.dnsRecovered ?: 0L)
+        dnsRecovered = tunRetry?.dnsRecovered ?: 0L,
+        dnsCoalesced = dnsCache?.coalesced ?: 0L, dnsRetried = dnsCache?.reforwarded ?: 0L,
+        dnsHits = dnsCache?.hits ?: 0L, negativeHits = dnsCache?.negativeHits ?: 0L,
+        bufferedDns = codedSender?.bufferedDns ?: 0L, largeDns = codedSender?.largeDns ?: 0L,
+        bonusDns = codedSender?.bonusDns ?: 0L)
     internal fun pendingCodedPackets() = codedSender?.pending() ?: 0
 
     fun activateCoded(event: (LogEvent) -> Unit) {
@@ -906,10 +910,11 @@ internal class Transfer(
                         } else dnsCache?.onQuery(packet, size)
                         when (action) {
                             is DnsCache.QueryAction.Cached -> {
+                                dnsMonitor?.localQuery(packet, size)
                                 fault = Fault.VPN_WRITE
                                 if (!ended) deliver(action.packet, action.packet.size, synthetic = true)
                             }
-                            DnsCache.QueryAction.Coalesced -> Unit
+                            DnsCache.QueryAction.Coalesced -> dnsMonitor?.localQuery(packet, size)
                             else -> {
                                 dnsMonitor?.observe(packet, size, reply = false)
                                 peer.write(packet, size)

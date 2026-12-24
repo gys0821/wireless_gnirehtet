@@ -230,6 +230,9 @@ internal class LogText(private val context: Context) {
 
     private fun MutableList<String>.addCoded(c: CodedStats, host: Boolean, active: Boolean) {
         if (host) {
+            if (c.bufferedDns > 0 || c.largeDns > 0) {
+                add(text(R.string.diag_coded_dns_host, c.bufferedDns, c.largeDns))
+            }
             c.advertisingDbm?.let { add(text(R.string.diag_coded_ad_power, it)) }
         } else {
             c.discoveryMs?.let { add(text(R.string.diag_coded_discovery, it)) }
@@ -420,6 +423,23 @@ internal class LogText(private val context: Context) {
             add(text(R.string.diag_dns, it.pending, it.slow, it.errors))
             it.lastMs?.let { ms -> add(text(R.string.diag_dns_time, ms)) }
             if (!host && s.transport == Transport.CODED) {
+                if (it.unsent > 0 && it.oldestUnsentMs != null) {
+                    add(text(R.string.diag_coded_dns_unsent, it.unsent, it.oldestUnsentMs))
+                }
+                if (it.pending > it.unsent && it.oldestSentMs != null) {
+                    add(text(R.string.diag_coded_dns_sent, it.pending - it.unsent, it.oldestSentMs))
+                }
+                if (it.expired > 0) add(text(R.string.diag_coded_dns_expired, it.expired))
+                if (it.unconfirmed) add(text(R.string.dns_unconfirmed))
+                if (it.smallReplies > 0 || it.ednsReplies > 0 || it.largerReplies > 0) {
+                    add(text(R.string.diag_coded_dns_sizes, it.smallReplies, it.ednsReplies, it.largerReplies))
+                }
+                s.coded?.let { c ->
+                    if (c.dnsCoalesced > 0 || c.dnsRetried > 0 || c.dnsHits > 0 || c.bonusDns > 0) {
+                        add(text(R.string.diag_coded_dns_cache, c.dnsHits, c.negativeHits, c.dnsCoalesced,
+                            c.dnsRetried, c.bonusDns))
+                    }
+                }
                 if (it.queueMs != null && it.replyMs != null) {
                     add(text(R.string.diag_coded_dns_parts, it.queueMs, it.replyMs))
                 }

@@ -467,6 +467,24 @@ class CodedSenderTest {
         repeat(2) { expect(first) }
     }
 
+    @Test fun oneMaximumEdnsPromotionMustEarnTheEntireNextRecordFromData() = blocked(true) {
+        val data = relayTcpPacket(1100)
+        repeat(12) { enqueue(data, data.size) }
+        val replies = (1..2).map { id ->
+            val query = codedEdnsPacket(false, id)
+            observeQuery(query, query.size)
+            codedEdnsPacket(true, id, size = 1260).also { enqueue(it, it.size) }
+        }
+        resume.release()
+        expect(replies.first())
+        // Nine DATA writes earn 9 * 139 = 1251, short of the full 1278.
+        repeat(10) { expect(data) }
+        expect(replies.last())
+        repeat(2) { expect(data) }
+        awaitDrain()
+        assertEquals(2L, largeDns)
+    }
+
     @Test fun fifoDnsReplyDoesNotRestoreSynAckPromotionCredit() = blocked(true) {
         val syn = packet(40, 444, 0x12)
         val replies = listOf(1, 2).map { id ->
@@ -520,6 +538,63 @@ class CodedSenderTest {
         resume.release()
         for (p in listOf(ack, first, query, first)) expect(p)
         assertEquals(1L, ackDelay()?.prioritized)
+    }
+
+    @Test fun agedSmallQueryFollowsAckAtMostOnceDuringCooldown() = blocked(false) {
+        val acks = (1..2).map { packet(40, (443 + it).toShort()) }
+        val queries = (1..2).map { codedEdnsPacket(false, it, size = 128) }
+        repeat(3) { enqueue(first, first.size) }
+        queries.forEach { enqueue(it, it.size, dnsQuery = true) }
+        acks.forEach { enqueue(it, it.size) }
+        now.set(1500)
+        resume.release()
+        listOf(acks[0], queries[0], first, acks[1], first, queries[1], first).forEach { expect(it) }
+        awaitDrain()
+        assertEquals(1L, bonusDns)
+        assertEquals(2L, ackDelay()?.prioritized)
+    }
+
+    private fun noBonus(age: Long, size: Int, before: ByteArray? = null) = blocked(false) {
+        val ack = packet(40, 446)
+        val query = codedEdnsPacket(false, size = size)
+        enqueue(first, first.size)
+        enqueue(ack, ack.size)
+        if (before != null) enqueue(before, before.size)
+        enqueue(query, query.size, dnsQuery = true)
+        now.set(age)
+        resume.release()
+        listOfNotNull(ack, first, before, query).forEach { expect(it) }
+        awaitDrain()
+        assertEquals(0L, bonusDns)
+    }
+
+    @Test fun bonusWaitsForTheAgeThreshold() = noBonus(1499, 128)
+    @Test fun bonusHonorsTheShortQueryCap() = noBonus(1500, 129)
+    @Test fun bonusCannotCrossEarlierSameFlow() = noBonus(1500, 128, codedDnsPacket(false, id = 2))
+    @Test fun bonusCannotCrossAFragment() = noBonus(1500, 128, first.clone().apply { this[6] = 0x20 })
+
+    @Test fun dnsBurstsAffectBothDirectionsAndOnlyRecognizedQueriesCount() {
+        for (host in listOf(false, true)) {
+            CodedSender(host, { _, n, _ -> n }, { errors.add(it) }, now::get).use { sender ->
+                fun query(id: Int, valid: Boolean) {
+                    val q = codedDnsPacket(false, id)
+                    if (host) {
+                        if (!valid) q[23] = 52
+                        sender.observeQuery(q, q.size)
+                    } else sender.enqueue(q, q.size, dnsQuery = valid)
+                }
+                query(1, true)
+                query(2, false)
+                query(3, true)
+                assertEquals(32768, sender.queueStats().limit)
+                query(4, true)
+                assertEquals(8192, sender.queueStats().limit)
+                now.addAndGet(2000)
+                assertEquals(32768, sender.queueStats().limit)
+                sender.awaitDrain()
+            }
+        }
+        assertNull(errors.poll())
     }
 
     @Test fun queryNeedsConfiguredResolverAndCannotPassSameFlow() = blocked(false) {
@@ -702,6 +777,72 @@ class CodedSenderTest {
             assertEquals(1L, queueStats().waits)
         }
     }
+
+    @Test fun bufferedEdnsMayUseOneDnsSlotBesideAnAckAndPreservesTheUnreadBytes() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
+        blocked(true, large, parts.first()) {
+            repeat(2) { enqueue(large, large.size) }
+            val ack = packet(40, 444)
+            enqueue(ack, ack.size)
+            val q = codedEdnsPacket(false)
+            observeQuery(q, q.size)
+            val reply = codedEdnsPacket(true, size = 1260)
+            val prefix = packet(100, 445) + packet(1400, 446)
+            val left = behindFullQueue(large, prefix + reply + reply) {
+                assertEquals(4, pending())
+                assertEquals(32768 + ack.size + reply.size, queueStats().queuedBytes)
+                assertEquals(4 * large.size + ack.size + reply.size, outstandingBytes())
+                assertEquals(1L, bufferedDns)
+                assertEquals(1L, largeDns)
+                resume.release()
+            }
+            assertArrayEquals(prefix + reply, left)
+            expect(ack)
+            expect(parts[1])
+            expect(reply)
+            parts.drop(2).forEach { expect(it) }
+            repeat(3) { parts.forEach { expect(it) } }
+            awaitDrain()
+            enqueue(reply, reply.size)
+            expect(reply)
+            awaitDrain()
+            assertEquals(1L, largeDns)
+            assertEquals(0L, queueStats().bufferedAcks)
+        }
+    }
+
+    private fun dnsBarrier(active: ByteArray = first, queued: ByteArray = first, held: ByteArray = first,
+                           match: Boolean = true, reserve: Boolean = false) = blocked(true, active) {
+        val reply = codedDnsPacket(true)
+        repeat(32) { enqueue(queued, queued.size) }
+        if (reserve) {
+            val q = codedDnsPacket(false, 2).apply { this[21] = 1 }
+            observeQuery(q, q.size)
+            val r = codedDnsPacket(true, 2).apply { this[23] = 1 }
+            enqueue(r, r.size)
+        }
+        if (match) {
+            val q = codedDnsPacket(false)
+            observeQuery(q, q.size)
+        }
+        val left = behindFullQueue(held, reply) {
+            assertEquals(0L, bufferedDns)
+            assertEquals(if (reserve) 33 else 32, pending())
+            close()
+        }
+        assertArrayEquals(reply, left)
+        assertEquals(0, outstandingBytes())
+        assertFalse(isDrained())
+    }
+
+    @Test fun bufferedDnsCannotPassActiveFlow() = dnsBarrier(active = codedDnsPacket(true, 9))
+    @Test fun bufferedDnsCannotPassQueuedFlow() = dnsBarrier(queued = codedDnsPacket(true, 9))
+    @Test fun bufferedDnsCannotPassHeldFlow() = dnsBarrier(held = codedDnsPacket(true, 9))
+    @Test fun bufferedDnsCannotPassAnUnknownHeader() = dnsBarrier(queued = first.clone().apply { this[0] = 0x46 })
+    @Test fun bufferedDnsCannotUseOccupiedSlot() = dnsBarrier(reserve = true)
+    @Test fun bufferedDnsNeedsAMatchingQuery() = dnsBarrier(match = false)
 
     private fun barrier(
         ack: ByteArray, queued: ByteArray = packet(100, 444), held: ByteArray = packet(100, 445),

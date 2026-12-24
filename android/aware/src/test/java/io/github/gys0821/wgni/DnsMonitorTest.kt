@@ -81,7 +81,7 @@ class DnsMonitorTest {
         dns.satisfied(packet(true, id = 1), 40)
         dns.observe(packet(true, id = 1), 40, true)
         assertEquals(DnsSample(slow = 1, lastMs = 8_300L, p50Ms = 8_300L, p95Ms = 8_300L,
-            maxMs = 8_300L, queueMs = 500L, replyMs = 7_800L), dns.sample())
+            maxMs = 8_300L, queueMs = 500L, replyMs = 7_800L, smallReplies = 1), dns.sample())
         main.idleFor(Duration.ofSeconds(5))
         assertEquals(listOf(true, false), changes)
         // A response can race the local write callback. No invented split.
@@ -125,7 +125,7 @@ class DnsMonitorTest {
         dns.deliveryFailed(packet(true), 40)
         dns.satisfied(packet(true, id = 1), 40)
         main.idleFor(Duration.ofSeconds(30))
-        assertEquals(DnsSample(slow = 2, tunDrops = 2), dns.sample())
+        assertEquals(DnsSample(slow = 2, tunDrops = 2, unconfirmed = true), dns.sample())
         assertEquals(listOf(true), changes)
         dns.observe(packet(false), 40, false)
         dns.observe(packet(true, rcode = 2), 40, true)
@@ -144,8 +144,105 @@ class DnsMonitorTest {
             main.idleFor(Duration.ofMillis(if (id == 0) 4_000L else id.toLong()))
             dns.observe(packet(true, id = id), 40, true)
         }
-        assertEquals(DnsSample(lastMs = 128L, p50Ms = 64L, p95Ms = 122L, maxMs = 128L), dns.sample())
+        assertEquals(DnsSample(lastMs = 128L, p50Ms = 64L, p95Ms = 122L, maxMs = 128L, smallReplies = 129), dns.sample())
         assertTrue(changes.isEmpty())
+    }
+
+    // codedDnsPacket targets the Google preset. Keep the separate Cloudflare
+    // fixture above for the tests that intentionally ignore 8.8.8.8.
+    private fun wireMonitor() = DnsMonitor(
+        DnsPreset.GOOGLE.servers.map { InetAddress.getByName(it) },
+        Handler(Looper.getMainLooper()), coded = true
+    ) { changes.add(it) }
+
+    @Test fun firstDeadlineSurvivesLateSendAndSuccessfulRetryAcrossOriginalExpiry() {
+        val dns = wireMonitor()
+        val query = codedDnsPacket(false)
+        dns.observe(query, query.size, false)
+        main.idleFor(Duration.ofMillis(200))
+        dns.sent(query, query.size)
+        main.idleFor(Duration.ofMillis(29_300))
+        assertEquals(listOf(true), changes)
+        dns.observe(query, query.size, false)
+        dns.sent(query, query.size)
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(30_300L, dns.sample().oldestSentMs)
+        val reply = codedDnsPacket(true)
+        dns.observe(reply, reply.size, true)
+        main.idleFor(Duration.ofSeconds(5))
+        assertEquals(listOf(true, false), changes)
+        assertEquals(30_500L, dns.sample().lastMs)
+        assertEquals(200L, dns.sample().queueMs)
+        assertEquals(1, dns.sample().slow)
+        assertEquals(0L, dns.sample().expired)
+    }
+
+    @Test fun pendingAgesAreLiveAndRepeatedWritesHaveAHardDeadline() {
+        val dns = wireMonitor()
+        val query = codedDnsPacket(false)
+        dns.observe(query, query.size, false)
+        main.idleFor(Duration.ofSeconds(1))
+        dns.sent(query, query.size)
+        val other = codedDnsPacket(false, id = 2)
+        dns.observe(other, other.size, false)
+        main.idleFor(Duration.ofSeconds(7))
+        val now = dns.sample()
+        assertEquals(1, now.unsent)
+        assertEquals(7_000L, now.oldestUnsentMs)
+        assertEquals(7_000L, now.oldestSentMs)
+        assertNull(now.queueMs)
+        repeat(3) {
+            main.idleFor(Duration.ofSeconds(16))
+            dns.sent(query, query.size)
+        }
+        main.idleFor(Duration.ofSeconds(4))
+        assertEquals(2L, dns.sample().expired)
+        assertTrue(dns.sample().unconfirmed)
+        assertEquals(0, dns.sample().pending)
+        assertEquals(listOf(true), changes)
+        val reply = codedDnsPacket(true)
+        dns.observe(reply, reply.size, true)
+        assertNull(dns.sample().lastMs)
+        assertNull(dns.sample().oldestSentMs)
+    }
+
+    @Test fun reusedPortAndIdRejectStaleNetworkRepliesWriteCallbacksAndCopies() {
+        val dns = wireMonitor()
+        val first = codedDnsPacket(false)
+        val second = first.clone().apply { this[41]++ }
+        val old = codedDnsPacket(true)
+        dns.observe(first, first.size, false)
+        main.idleFor(Duration.ofSeconds(6))
+        dns.observe(second, second.size, false)
+        dns.sent(first, first.size)
+        dns.satisfied(old, old.size)
+        dns.deliveryFailed(old, old.size)
+        dns.observe(old, old.size, true)
+        main.idleFor(Duration.ofSeconds(2))
+        assertEquals(1, dns.sample().unsent)
+        assertEquals(2_000L, dns.sample().oldestUnsentMs)
+        assertTrue(changes.isEmpty())
+        dns.localQuery(second, second.size)
+        assertEquals(1, dns.sample().pending)
+        dns.localQuery(first, first.size)
+        assertEquals(0, dns.sample().pending)
+        main.idleFor(Duration.ofSeconds(8))
+        assertTrue(changes.isEmpty())
+        assertEquals(0L, dns.sample().tunDrops)
+    }
+
+    @Test fun responseSizesCountDeliveredNetworkRepliesOnly() {
+        val dns = wireMonitor()
+        for (size in listOf(540, 541, 1260, 1261)) {
+            val query = codedDnsPacket(false)
+            val reply = codedDnsPacket(true, size = size)
+            dns.observe(query, query.size, false)
+            dns.observe(reply, size, true)
+            dns.satisfied(reply, size)
+        }
+        assertEquals(1L, dns.sample().smallReplies)
+        assertEquals(2L, dns.sample().ednsReplies)
+        assertEquals(1L, dns.sample().largerReplies)
     }
 
     @Test fun closingDuringRecoveryCancelsThePendingNotice() {

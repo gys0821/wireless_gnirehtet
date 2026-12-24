@@ -33,8 +33,15 @@
     <string name="diag_coded_ad_power">LE 광고 송신 출력 · %1$d dBm</string>
     <string name="diag_coded_discovery">첫 광고 감지까지 · %1$d ms</string>
     <string name="diag_coded_scan_signal">발견 시 신호 세기 · %1$d dBm</string>
-    <string name="diag_coded_dns_parts">이 기기의 대기 및 송신 %1$d ms · 송신 후 VPN 전달까지 %2$d ms</string>
+    <string name="diag_coded_dns_parts">최근 응답 · 이 기기의 대기 및 송신 %1$d ms · 송신 후 VPN 전달까지 %2$d ms</string>
     <string name="diag_coded_dns_times">DNS 응답(최근 최대 %1$d건) · P50 %2$d ms · P95 %3$d ms · 최대 %4$d ms</string>
     <string name="diag_coded_dns_tun">DNS 응답의 VPN 전달 · 복구 %1$d건 · 드롭 %2$d건</string>
     <string name="hint_coded_dns">DNS 응답을 8초 이상 기다렸습니다. 블루투스 전송 대기 중에 질의나 응답이 늦어질 수 있습니다. 무선 연결 상태와 A의 인터넷 연결, B의 DNS 설정을 확인하세요.</string>
+    <string name="dns_unconfirmed">연결됨 · DNS 복구를 확인할 새 응답 대기 중</string>
+    <string name="diag_coded_dns_unsent">DNS 송신 대기 · %1$d건 · 최장 %2$d ms</string>
+    <string name="diag_coded_dns_sent">DNS 응답 대기 · %1$d건 · 첫 송신 후 최장 %2$d ms</string>
+    <string name="diag_coded_dns_expired">DNS 추적 만료 · %1$d건</string>
+    <string name="diag_coded_dns_sizes">DNS 응답 본문 · 512 B 이하 %1$d건 · 513~1232 B %2$d건 · 초과 %3$d건</string>
+    <string name="diag_coded_dns_cache">DNS 캐시 적중 %1$d건(부정 응답 %2$d건) · 합산 %3$d건 · 재전송 %4$d건 · ACK 직후 우선 전송 %5$d건</string>
+    <string name="diag_coded_dns_host">DNS 응답 · 버퍼에서 먼저 읽음 %1$d건 · 대형 EDNS 우선 큐 진입 %2$d건</string>
 </resources>

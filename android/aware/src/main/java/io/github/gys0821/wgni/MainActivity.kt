@@ -76,7 +76,7 @@ internal object Link {
     }
 
     fun show(status: Int, host: Boolean? = null, diagnostic: String? = null) {
-        val active = host != null && (status == R.string.active || status == R.string.dns_delay)
+        val active = host != null && (status == R.string.active || status == R.string.dns_delay || status == R.string.dns_unconfirmed)
         if (host != false) cancelSwitch = null
         if (host != true) {
             standbyFast = null
@@ -614,7 +614,7 @@ class MainActivity : WgniActivity() {
         val ready = status == R.string.idle || status == R.string.active
         val accent = when {
             ready -> R.color.focus
-            !running || hasDiagnostic || status == R.string.dns_delay || status == R.string.direct_recovery ->
+            !running || hasDiagnostic || status == R.string.dns_delay || status == R.string.dns_unconfirmed || status == R.string.direct_recovery ->
                 R.color.status_warn
             else -> R.color.secondary
         }

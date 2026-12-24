@@ -3,20 +3,25 @@ package io.github.gys0821.wgni
 import android.os.Handler
 import android.os.SystemClock
 import java.net.InetAddress
+import java.security.MessageDigest
 
 internal data class DnsSample(
     val pending: Int = 0, val slow: Int = 0, val errors: Int = 0,
     val lastMs: Long? = null, val lastError: Int? = null,
     val p50Ms: Long? = null, val p95Ms: Long? = null, val maxMs: Long? = null,
-    val queueMs: Long? = null, val replyMs: Long? = null, val tunDrops: Long = 0
+    val queueMs: Long? = null, val replyMs: Long? = null, val tunDrops: Long = 0,
+    val unsent: Int = 0, val oldestUnsentMs: Long? = null, val oldestSentMs: Long? = null,
+    val expired: Long = 0, val unconfirmed: Boolean = false,
+    val smallReplies: Long = 0, val ednsReplies: Long = 0, val largerReplies: Long = 0
 ) {
     companion object {
         const val WINDOW = 128
     }
 }
 
-// Track plain UDP/53 on B. Only a resolver index, client port and transaction
-// ID are needed for matching. Never retain packets or inspect query names.
+// Track plain UDP/53 on B. Keep no packets or names. On LE, a transient
+// question digest prevents an old transaction from completing a reused ID.
+// Only aggregate counts and elapsed times leave this class.
 internal class DnsMonitor(
     servers: List<InetAddress>,
     private val main: Handler,
@@ -30,7 +35,19 @@ internal class DnsMonitor(
         const val LIMIT = 128
     }
 
-    private class Request(val start: Long, var warned: Boolean = false, var sentAt: Long? = null)
+    private class Request(val start: Long, val question: ByteArray?) {
+        var warned = false
+        var sentAt: Long? = null
+        var expires = start + EXPIRE_MS
+
+        fun sent(now: Long) {
+            if (sentAt == null) sentAt = now
+            // Keep the first slow deadline and the first local write time.
+            // Only a completed write earns a new response window. Bound the
+            // total retention even for a caller retrying forever.
+            expires = minOf(start + 2 * EXPIRE_MS, now + EXPIRE_MS)
+        }
+    }
     val resolvers = servers.toList()
     private val addresses = resolvers.map { it.address }
     private val requests = mutableMapOf<Long, Request>()
@@ -44,6 +61,10 @@ internal class DnsMonitor(
     private var queueMs: Long? = null
     private var replyMs: Long? = null
     private var tunDrops = 0L
+    private var expired = 0L
+    private var smallReplies = 0L
+    private var ednsReplies = 0L
+    private var largerReplies = 0L
     private var delayed = false
     private var needsAnswer = false
     private var recoverAt: Long? = null
@@ -56,8 +77,23 @@ internal class DnsMonitor(
     @Synchronized fun sample(): DnsSample {
         val sorted = recent?.takeIf { count > 0 }?.copyOf(count)?.apply { sort() }
         fun percentile(p: Int) = sorted?.get((count * p - 1) / 100)
+        var unsent = 0
+        var oldestUnsent: Long? = null
+        var oldestSent: Long? = null
+        if (coded && requests.isNotEmpty()) {
+            val now = SystemClock.elapsedRealtime()
+            for (r in requests.values) {
+                val sent = r.sentAt
+                if (sent == null) {
+                    unsent++
+                    oldestUnsent = maxOf(oldestUnsent ?: 0L, now - r.start)
+                } else oldestSent = maxOf(oldestSent ?: 0L, now - sent)
+            }
+        }
         return DnsSample(requests.size, slow, errors, lastMs, lastError, percentile(50), percentile(95),
-            sorted?.last(), queueMs, replyMs, tunDrops)
+            sorted?.last(), queueMs, replyMs, tunDrops, unsent, oldestUnsent, oldestSent, expired,
+            coded && delayed && needsAnswer && requests.none { it.value.warned },
+            smallReplies, ednsReplies, largerReplies)
     }
 
     private fun ByteArray.word(i: Int) = (this[i].toInt() and 255) * 256 + (this[i + 1].toInt() and 255)
@@ -76,9 +112,38 @@ internal class DnsMonitor(
         return (server.toLong() shl 32) or (client.toLong() shl 16) or packet.word(28).toLong()
     }
 
+    private fun question(packet: ByteArray, size: Int): ByteArray? {
+        if (!coded || packet.word(32) != 1) return null
+        val end = CodedDnsQueries.questionEnd(packet, size) ?: return null
+        return MessageDigest.getInstance("SHA-256").run {
+            update(packet, 40, end - 40)
+            digest()
+        }
+    }
+
     fun observe(packet: ByteArray, size: Int, reply: Boolean) {
         val key = key(packet, size, reply) ?: return
-        track(key, if (reply) packet[31].toInt() and 15 else null)
+        track(key, question(packet, size), if (reply) packet[31].toInt() and 15 else null, size)
+    }
+
+    // A locally handled question may supersede an outstanding network query.
+    // Coalescing itself cannot restart a timer or prove network recovery.
+    fun localQuery(packet: ByteArray, size: Int) {
+        if (!coded) return
+        val key = key(packet, size, false) ?: return
+        val question = question(packet, size)
+        synchronized(this) {
+            val previous = requests[key] ?: return
+            if (!previous.question.contentEquals(question)) {
+                requests.remove(key)
+                if (previous.warned) refreshSoon()
+            }
+        }
+    }
+
+    private fun refreshSoon() {
+        val now = SystemClock.elapsedRealtime()
+        schedule(now, now)
     }
 
     // A reply may race the local write completion. Never re-create a request
@@ -86,9 +151,12 @@ internal class DnsMonitor(
     fun sent(packet: ByteArray, size: Int) {
         if (!coded) return
         val key = key(packet, size, false) ?: return
+        val question = question(packet, size)
         synchronized(this) {
             val request = requests[key] ?: return
-            if (request.sentAt == null) request.sentAt = SystemClock.elapsedRealtime()
+            if (!request.question.contentEquals(question)) return
+            val now = SystemClock.elapsedRealtime()
+            if (now < request.expires) request.sent(now)
         }
     }
 
@@ -101,9 +169,11 @@ internal class DnsMonitor(
 
     private fun retire(packet: ByteArray, size: Int, dropped: Boolean, synthetic: Boolean = false) {
         val key = key(packet, size, true) ?: return
+        val question = question(packet, size)
         synchronized(this) {
             if (closed) return
-            val request = requests.remove(key)
+            val request = requests[key]?.takeIf { it.question.contentEquals(question) }
+            if (request != null) requests.remove(key)
             // Cached answers and copies for coalesced callers need no separate
             // upstream request. Ignore unrelated network replies on all links.
             if (dropped && (request != null || synthetic)) tunDrops++
@@ -117,27 +187,41 @@ internal class DnsMonitor(
         }
     }
 
-    @Synchronized private fun track(key: Long, rcode: Int?) {
+    @Synchronized private fun track(key: Long, question: ByteArray?, rcode: Int?, size: Int) {
         if (closed) return
         val now = SystemClock.elapsedRealtime()
+        val previous = requests[key]
         if (rcode == null) {
-            // Retransmission of the same query keeps its initial deadline.
-            if (requests.size == LIMIT || key in requests) return
-            requests[key] = Request(now)
+            if (previous != null) {
+                if (now < previous.expires && previous.question.contentEquals(question)) return
+                if (coded && now >= previous.expires) expired++
+                if (previous.warned) schedule(now, now)
+            } else if (requests.size == LIMIT) return
+            requests[key] = Request(now, question)
             schedule(now + SLOW_MS, now)
             return
         }
 
-        val request = requests.remove(key) ?: return
+        val request = previous ?: return
+        if (!request.question.contentEquals(question)) return
+        requests.remove(key)
         val elapsed = now - request.start
         if (elapsed >= SLOW_MS) {
             if (!request.warned) slow++
             // The main thread can be late running the next deadline.
             recoverAt = null
         }
-        if (elapsed >= EXPIRE_MS) return
+        if (now >= request.expires) {
+            if (coded) expired++
+            return
+        }
         lastMs = elapsed
         if (recent != null) {
+            when (size - 28) {
+                in 0..512 -> smallReplies++
+                in 513..1232 -> ednsReplies++
+                else -> largerReplies++
+            }
             recent[cursor] = elapsed
             cursor = (cursor + 1) % recent.size
             count = minOf(count + 1, recent.size)
@@ -180,12 +264,13 @@ internal class DnsMonitor(
                     request.warned = true
                     needsAnswer = true
                 }
-                if (age >= EXPIRE_MS) {
+                if (now >= request.expires) {
+                    if (coded) expired++
                     iterator.remove()
                 } else {
                     if (request.warned) overdue = true
-                    val interval = if (request.warned) EXPIRE_MS else SLOW_MS
-                    nextCheck = minOf(nextCheck, request.start + interval)
+                    val at = if (request.warned) request.expires else request.start + SLOW_MS
+                    nextCheck = minOf(nextCheck, at)
                 }
             }
             // Expiry alone never indicates recovery. Require a matched answer

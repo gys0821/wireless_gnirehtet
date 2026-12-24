@@ -108,6 +108,24 @@ class DnsCacheTest {
         return udpIpv4(server, client, 53, clientPort, dns.toByteArray())
     }
 
+    // Query name: missing.test, zone: test. Both names in SOA RDATA use
+    // pointers, one to the question suffix and one to the SOA owner.
+    private fun negativeReply(
+        rcode: Int = 3, ttl: Int = 120, minimum: Int = 12, edns: Boolean = false, cd: Boolean = false
+    ): ByteArray {
+        val dns = ByteBuffer.allocate(256)
+        val flags = 0x8180 or rcode or (if (cd) 0x10 else 0)
+        dns.putShort(0x1234).putShort(flags.toShort()).putShort(1).putShort(0).putShort(1)
+            .putShort(if (edns) 1 else 0).put(encodeName("missing.test")).putShort(1).putShort(1)
+        val owner = dns.position()
+        dns.putShort(0xc014.toShort()).putShort(6).putShort(1).putInt(ttl).putShort(33)
+            .put(2).put("ns".toByteArray()).putShort(0xc014.toShort())
+            .put(5).put("admin".toByteArray()).putShort((0xc000 or owner).toShort())
+            .putInt(1).putInt(2).putInt(3).putInt(4).putInt(minimum)
+        if (edns) dns.put(0).putShort(41).putShort(4096).putInt(0).putShort(0)
+        return udpIpv4(primary, client, 53, 51000, dns.array().copyOf(dns.position()))
+    }
+
     private fun ipChecksum(b: ByteArray, start: Int, end: Int): Int {
         var sum = 0
         var i = start
@@ -362,6 +380,95 @@ class DnsCacheTest {
         assertNull(DnsCache.PendingReplies.snapshot(cache, null, listOf(primary)))
     }
 
+    @Test fun reusedCoalescedTupleCannotReceiveOldCopiesEvenOnCacheHitsOrUnsupportedQueries() {
+        val oldReply = reply("late.test")
+        val edns = query("late.test", txId = 2, clientPort = 51001, edns = true)
+        val local = query("cached.test", txId = 2, clientPort = 51001)
+        val freshQuery = query("fresh.test", txId = 2, clientPort = 51001)
+        for (reuse in listOf(
+            local, freshQuery,
+            query("late.test", qtype = 28, txId = 2, clientPort = 51001),
+            query("late.test", cd = true, txId = 2, clientPort = 51001), edns,
+            edns.clone().apply { this[size - 4] = 0x80.toByte() },
+            edns.clone().apply { this[31] = 0x20 }
+        )) {
+            val cache = pendingQueries()
+            val seed = query("cached.test", txId = 3)
+            cache.onQuery(seed, seed.size)
+            val seeded = reply("cached.test", txId = 3)
+            cache.onReply(seeded, seeded.size)
+            val result = cache.onQuery(reuse, reuse.size)
+            if (reuse === local) assertTrue(result is DnsCache.QueryAction.Cached)
+            else assertSame(DnsCache.QueryAction.Forward, result)
+            assertTrue(cache.onReply(oldReply, oldReply.size).isEmpty())
+            if (reuse === freshQuery) {
+                val follower = query("fresh.test", txId = 4)
+                assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(follower, follower.size))
+                val fresh = reply("fresh.test", txId = 2, clientPort = 51001)
+                assertEquals(4, word(cache.onReply(fresh, fresh.size).single(), 28))
+            }
+        }
+    }
+
+    @Test fun invalidatedLeaderCannotPoisonANewFlightOrBlockAnotherLeader() {
+        val original = query("late.test", edns = true)
+        val changed = original.clone().apply { this[size - 8] = 2 }
+        val late = reply("late.test", edns = true)
+        for (written in listOf(false, true)) {
+            val cache = pendingQueries(written, edns = true)
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(changed, changed.size))
+            cache.sent(original, original.size) // Late callback must be harmless.
+            cache.sent(changed, changed.size)
+            val next = query("late.test", txId = 3, edns = true)
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(next, next.size))
+            assertTrue(cache.onReply(late, late.size).isEmpty())
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(original, original.size))
+            val other = query("late.test", txId = 4, edns = true)
+            assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(other, other.size))
+            val answer = reply("late.test", txId = 3, edns = true)
+            assertEquals(4, word(cache.onReply(answer, answer.size).single(), 28))
+        }
+    }
+
+    @Test fun movedAndActiveGroupsBothLoseAnUncacheableReassignedTuple() {
+        val pending = requireNotNull(DnsCache.PendingReplies.snapshot(pendingQueries(), null, listOf(primary)))
+        val cache = newCache()
+        val current = query("new.test", txId = 4)
+        val same = query("new.test", txId = 5)
+        val old = query("late.test", txId = 2, clientPort = 51001)
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(current, current.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(same, same.size))
+        val ad = same.clone().apply { this[31] = 0x20 }
+        assertSame(DnsCache.QueryAction.Forward, pending.onQuery(ad, ad.size, cache))
+        val otherAd = old.clone().apply { this[31] = 0x20 }
+        assertSame(DnsCache.QueryAction.Forward, pending.onQuery(otherAd, otherAd.size, cache))
+        for (r in listOf(reply("late.test"), reply("new.test", txId = 4))) {
+            assertTrue(pending.onReply(r, r.size, cache).isEmpty())
+        }
+    }
+
+    @Test fun reassigningTheLatestRetryPreservesOlderLiveLeaderAndClearsAmbiguityAfterThirtySeconds() {
+        val cache = pendingQueries()
+        val retry = query("late.test", txId = 2, clientPort = 51001)
+        val reuse = query("fresh.test", txId = 2, clientPort = 51001)
+        val next = query("late.test", txId = 3)
+        now += 5_000
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        cache.sent(retry, retry.size)
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(reuse, reuse.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(next, next.size))
+        val late = reply("late.test", txId = 2, clientPort = 51001)
+        assertTrue(cache.onReply(late, late.size).isEmpty())
+        val first = reply("late.test", ttl = 1)
+        assertEquals(3, word(cache.onReply(first, first.size).single(), 28))
+        now += 29_999
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        now++
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(retry, retry.size))
+    }
+
     @Test fun allowsReforwardAfterSilenceAndNotifiesOriginalLeaderWhenRetryAnswers() {
         val cache = newCache()
         val q1 = query("slow.example.net", txId = 0x0010, clientPort = 53001, server = primary)
@@ -371,7 +478,7 @@ class DnsCacheTest {
         now += 7_000
         assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q2, q2.size))
         cache.sent(q1, q1.size)
-        now += 5_999
+        now += 3_999
         assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q2, q2.size))
         now += 1
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q2, q2.size))
@@ -490,9 +597,9 @@ class DnsCacheTest {
         verify("first.test", 3_000)
         sample("slower.test", 5_000) // EWMA (3*1s + 5s)/4 = 2s.
         verify("second.test", 4_000)
-        verify("isolated.test", 6_000, secondary)
+        verify("isolated.test", 4_000, secondary)
         now += 30_000
-        verify("stale.test", 6_000)
+        verify("stale.test", 4_000)
     }
 
     @Test fun errorOrAnswerBeforeWriteCompletionDoesNotShortenFutureRetries() {
@@ -508,10 +615,54 @@ class DnsCacheTest {
         val q = query("new.test")
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
         cache.sent(q, q.size)
-        now += 5_999
+        now += 3_999
         assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q, q.size))
         now++
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+    }
+
+    @Test fun coldBudgetIsPerResolverAndOnlySpendsOnAnEarlyFirstRetry() {
+        val cache = newCache()
+        val first = query("first.test", txId = 1)
+        val second = query("second.test", txId = 2)
+        val third = query("third.test", txId = 3, server = secondary)
+        val later = query("later.test", txId = 4)
+        fun send(q: ByteArray) {
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+            cache.sent(q, q.size)
+        }
+        for (q in listOf(first, second, third)) send(q)
+        now += 3_999
+        for (q in listOf(first, second, third)) assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(q, q.size))
+        now++
+        send(first)
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(second, second.size))
+        send(third)
+        now += 2_000
+        send(second)
+        send(later)
+        now += 3_999
+        assertSame(DnsCache.QueryAction.Coalesced, cache.onQuery(first, first.size))
+        now++
+        send(first) // Six seconds after its retry.
+        send(later) // The six-second retries did not spend the next cold budget.
+        assertEquals(5L, cache.reforwarded)
+    }
+
+    @Test fun originalAnswerAtFiveAndAHalfSecondsWinsOnceAndRetryCountsOnlyAfterWrite() {
+        val cache = pendingQueries()
+        val retry = query("late.test", txId = 2, clientPort = 51001)
+        val old = reply("late.test")
+        val repeated = reply("late.test", txId = 2, clientPort = 51001)
+        now += 5_000
+        assertSame(DnsCache.QueryAction.Forward, cache.onQuery(retry, retry.size))
+        assertEquals(0L, cache.reforwarded)
+        now += 500
+        assertEquals(2, word(cache.onReply(old, old.size).single(), 28))
+        repeat(2) { cache.sent(retry, retry.size) }
+        assertEquals(1L, cache.reforwarded)
+        assertTrue(cache.onReply(repeated, repeated.size).isEmpty())
+        assertTrue(cache.onQuery(retry, retry.size) is DnsCache.QueryAction.Cached)
     }
 
     @Test fun ignoresUnsolicitedMismatchedAndExpiredRepliesWithoutConsumingAValidFlight() {
@@ -547,10 +698,10 @@ class DnsCacheTest {
             this[40] = 3
             this[42] = '.'.code.toByte()
         }
-        val q1 = query(name)
-        val r1 = reply(name)
+        val q1 = query(name, txId = 9)
+        val r1 = reply(name, txId = 9)
         for (otherQuery in listOf(
-            query(name, server = secondary), query("A.b.test"), literalDot,
+            query(name, txId = 9, server = secondary), query("A.b.test"), literalDot,
             query(name, qtype = 28), query(name, cd = true)
         )) {
             val cache = newCache()
@@ -576,7 +727,88 @@ class DnsCacheTest {
         assertEquals(15, cache.onReply(leader, leader.size).size)
     }
 
-    @Test fun neverCachesNegativeErrorsTruncatedMalformedOrExpiredRecords() {
+    @Test fun cachesOnlyExactNegativeAnswersAgedByBothSoaFieldsAndTheLocalCap() {
+        for (rcode in listOf(0, 3)) for ((ttl, minimum, lifetime) in listOf(
+            Triple(8, 15, 8), Triple(90, 12, 12), Triple(120, 100, 30)
+        )) {
+            val cache = newCache()
+            val name = "missing.test"
+            val q = query(name, edns = true, cd = true)
+            val r = negativeReply(rcode, ttl, minimum, edns = true, cd = true)
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
+            cache.sent(q, q.size)
+            cache.onReply(r, r.size)
+            val same = query(name, txId = 9, clientPort = 52002, edns = true, cd = true)
+            now += 2_500
+            val hit = cache.onQuery(same, same.size) as DnsCache.QueryAction.Cached
+            assertTrue(hit.negative)
+            assertEquals(1L, cache.hits)
+            assertEquals(1L, cache.negativeHits)
+            assertEquals(0, ipChecksum(hit.packet, 0, 20))
+            assertEquals(0, udpChecksum(hit.packet))
+            assertEquals(9, word(hit.packet, 28))
+            assertEquals(52002, word(hit.packet, 22))
+            assertEquals(rcode, word(hit.packet, 30) and 0xf)
+            assertEquals(lifetime - 3, ByteBuffer.wrap(hit.packet).getInt(q.size - 11 + 6))
+            assertEquals(minimum, ByteBuffer.wrap(hit.packet).getInt(r.size - 15))
+            assertArrayEquals(r.takeLast(11).toByteArray(), hit.packet.takeLast(11).toByteArray())
+            for (other in listOf(
+                query(name, cd = true), query(name, edns = true),
+                query("Missing.test", edns = true, cd = true),
+                query(name, edns = true, cd = true, server = secondary),
+                query(name, qtype = 28, edns = true, cd = true),
+                q.clone().apply { this[size - 8] = 2 }, q.clone().apply { this[size - 4] = 0x80.toByte() }
+            )) assertSame(DnsCache.QueryAction.Forward, cache.onQuery(other, other.size))
+            assertEquals(1L, cache.negativeHits)
+            now += lifetime * 1_000L - 2_500
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(same, same.size))
+        }
+    }
+
+    @Test fun refusesNegativeCachingWhenAuthorityOrOptCannotBeVerified() {
+        val plain = query("missing.test")
+        val rr = plain.size
+        val data = rr + 12
+        for (bad in listOf(
+            negativeReply(rcode = 2), negativeReply(rcode = 5), negativeReply(ttl = 0),
+            negativeReply(minimum = 0), negativeReply(ttl = Int.MIN_VALUE),
+            negativeReply(minimum = -1), negativeReply(edns = true), // Unsolicited OPT.
+            negativeReply().apply { this[30] = 0x83.toByte() }, // TC.
+            negativeReply().apply { this[31] = 0xc3.toByte() }, // Reserved Z.
+            negativeReply().apply { this[37] = 2 },
+            negativeReply().apply { this[rr + 3] = 2 }, // NS, not SOA.
+            negativeReply().apply { this[rr + 5] = 3 }, // Wrong class.
+            negativeReply().apply { this[rr + 11] = 32 }, // Short RDATA.
+            negativeReply().apply { this[rr + 11] = 34 },
+            negativeReply().apply { this[rr + 1] = 13 }, // Pointer into a label.
+            negativeReply().apply { this[rr + 1] = (rr - 28).toByte() }, // Loop.
+            negativeReply().apply { this[data] = 64 },
+            negativeReply().apply { this[data + 5] = 63 }, // RNAME crosses into SERIAL.
+            negativeReply().apply { this[data + 12] = (data - 29).toByte() }, // Pointer into RDLENGTH.
+            negativeReply().let { answer ->
+                // Unrelated SOA zone with an otherwise valid name.
+                val dns = answer.copyOfRange(28, rr) + encodeName("unrelated.test") +
+                    answer.copyOfRange(rr + 2, answer.size)
+                udpIpv4(primary, client, 53, 51000, dns)
+            }
+        )) {
+            val cache = newCache()
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(plain, plain.size))
+            cache.onReply(bad, bad.size)
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(plain, plain.size))
+            assertEquals(0L, cache.negativeHits)
+        }
+        val edns = query("missing.test", edns = true)
+        for (offset in listOf(6, 5, 4, 1)) { // Extended RCODE, version, flags, RDLENGTH.
+            val cache = newCache()
+            cache.onQuery(edns, edns.size)
+            val bad = negativeReply(edns = true).apply { this[size - offset] = 1 }
+            cache.onReply(bad, bad.size)
+            assertSame(DnsCache.QueryAction.Forward, cache.onQuery(edns, edns.size))
+        }
+    }
+
+    @Test fun neverCachesUnprovenNegativeErrorsTruncatedMalformedOrExpiredRecords() {
         val name = "bad.example.org"
         val q = query(name)
         for (bad in listOf(
@@ -595,19 +827,19 @@ class DnsCacheTest {
     @Test fun isolatesBasicEdnsAndForwardsUnsupportedFlagsAndOptions() {
         val cache = newCache()
         val name = "edns.example.org"
-        val edns = query(name, edns = true)
+        val edns = query(name, txId = 9, edns = true)
         val plain = query(name, txId = 7)
-        val smaller = edns.copyOf().apply {
+        val smaller = query(name, txId = 8, edns = true).apply {
             this[size - 8] = 2
             this[size - 7] = 0
         }
-        val dnssec = edns.copyOf().apply { this[size - 4] = 0x80.toByte() }
-        val options = edns.copyOf().apply { this[size - 1] = 1 }
+        val dnssec = smaller.copyOf().apply { this[size - 4] = 0x80.toByte() }
+        val options = smaller.copyOf().apply { this[size - 1] = 1 }
         val ad = plain.copyOf().apply { this[31] = 0x20 }
         val variants = listOf(plain, smaller, dnssec, options, ad)
         assertSame(DnsCache.QueryAction.Forward, cache.onQuery(edns, edns.size))
         for (q in variants) assertSame(DnsCache.QueryAction.Forward, cache.onQuery(q, q.size))
-        val answer = reply(name, edns = true)
+        val answer = reply(name, txId = 9, edns = true)
         assertTrue(cache.onReply(answer, answer.size).isEmpty())
         now += 1_000
         val hit = cache.onQuery(edns, edns.size) as DnsCache.QueryAction.Cached

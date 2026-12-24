@@ -33,8 +33,15 @@
     <string name="diag_coded_ad_power">LE 广告发射功率 · %1$d dBm</string>
     <string name="diag_coded_discovery">首次发现匹配广播用时 · %1$d ms</string>
     <string name="diag_coded_scan_signal">发现时的信号强度 · %1$d dBm</string>
-    <string name="diag_coded_dns_parts">本机排队和发送 %1$d 毫秒 · 发送后到交付 VPN %2$d 毫秒</string>
+    <string name="diag_coded_dns_parts">上次响应 · 本机排队和发送 %1$d 毫秒 · 发送后到交付 VPN %2$d 毫秒</string>
     <string name="diag_coded_dns_times">DNS 响应（最近最多 %1$d 次）· P50 %2$d 毫秒 · P95 %3$d 毫秒 · 最长 %4$d 毫秒</string>
     <string name="diag_coded_dns_tun">DNS 响应交付 VPN · 已恢复 %1$d · 已丢弃 %2$d</string>
     <string name="hint_coded_dns">等待 DNS 响应已达 8 秒。蓝牙传输排队可能导致查询或响应延迟。请检查无线连接、A 的互联网连接和 B 的 DNS 设置。</string>
+    <string name="dns_unconfirmed">已连接 · 等待新的 DNS 响应以确认恢复</string>
+    <string name="diag_coded_dns_unsent">DNS 等待发送 · %1$d 个 · 最长 %2$d 毫秒</string>
+    <string name="diag_coded_dns_sent">DNS 等待响应 · %1$d 个 · 首次发送后最长 %2$d 毫秒</string>
+    <string name="diag_coded_dns_expired">DNS 跟踪已过期 · %1$d 个</string>
+    <string name="diag_coded_dns_sizes">DNS 响应负载 · 512 B 及以下 %1$d · 513–1232 B %2$d · 更大 %3$d</string>
+    <string name="diag_coded_dns_cache">DNS 缓存命中 %1$d（否定响应 %2$d）· 合并 %3$d · 重试 %4$d · ACK 后优先发送 %5$d</string>
+    <string name="diag_coded_dns_host">DNS 响应 · 预读 %1$d · 进入优先队列的大型 EDNS %2$d</string>
 </resources>

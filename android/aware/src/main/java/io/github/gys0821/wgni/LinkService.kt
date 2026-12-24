@@ -117,7 +117,16 @@ class LinkService : VpnService() {
         val traffic = transfer?.sample() ?: return
         val dns = dnsMonitor?.sample()
         val now = SystemClock.elapsedRealtime()
-        if (transport == Transport.CODED) transfer?.tuneCoded(now, traffic)
+        if (transport == Transport.CODED) {
+            transfer?.tuneCoded(now, traffic)
+            // An expired query or a TUN drop may leave no slow request in
+            // flight. Keep waiting for real evidence without claiming DNS_OK.
+            if (dns != null && requested == null && (Link.message == R.string.dns_delay ||
+                    Link.message == R.string.dns_unconfirmed)) {
+                val status = if (dns.unconfirmed) R.string.dns_unconfirmed else R.string.dns_delay
+                if (Link.message != status) Link.show(status, false, diagnostic = Link.diagnostic)
+            }
+        }
         val events = quality.update(now, !host, traffic, dns)
         for (event in events) record(event, snapshot = snapshot().copy(traffic = traffic, dns = dns))
         if (direct == null) return

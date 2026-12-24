@@ -104,6 +104,36 @@ class CodedDiagnosticsTest {
         }
     }
 
+    @Test fun pendingDnsAndSenderCountersSurviveHistoryWithoutLeakingToOtherTransports() {
+        val dns = DnsSample(pending = 3, unsent = 2, oldestUnsentMs = 8900L, oldestSentMs = 750L,
+            smallReplies = 30, ednsReplies = 4, largerReplies = 1, expired = 2)
+        val row = active.copy(coded = stats.copy(dnsCoalesced = 12, dnsRetried = 2, dnsHits = 6,
+            negativeHits = 2, bufferedDns = 3, largeDns = 2, bonusDns = 7), dns = dns)
+        assertEquals(row, Snapshot.read(row.json()))
+        for (lang in listOf("en", "ko", "zh-CN")) {
+            val context = app.createConfigurationContext(Configuration().apply {
+                setLocale(Locale.forLanguageTag(lang))
+            })
+            val format = LogText(context)
+            val host = format.readings(row, true)
+            val receiver = format.readings(row, false)
+            assertTrue(host.contains(context.getString(R.string.diag_coded_dns_host, 3, 2)))
+            for (label in listOf(
+                context.getString(R.string.diag_coded_dns_unsent, 2, 8900),
+                context.getString(R.string.diag_coded_dns_sent, 1, 750),
+                context.getString(R.string.diag_coded_dns_sizes, 30, 4, 1),
+                context.getString(R.string.diag_coded_dns_cache, 6, 2, 12, 2, 7),
+                context.getString(R.string.diag_coded_dns_expired, 2))) {
+                assertTrue(receiver.contains(label))
+                assertFalse(host.contains(label))
+                assertFalse(format.readings(row.copy(transport = Transport.CLASSIC), false).contains(label))
+            }
+        }
+        val expired = active.copy(dns = DnsSample(expired = 1, unconfirmed = true))
+        assertEquals(expired, Snapshot.read(expired.json()))
+        assertTrue(LogText(app).readings(expired, false).contains(app.getString(R.string.dns_unconfirmed)))
+    }
+
     @Test fun olderOrMalformedDnsEntriesKeepTheirOriginalCountersAndNoInventedTimings() {
         val legacy = active.copy(dns = DnsSample(pending = 2, errors = 1, lastMs = 203, lastError = 5))
         val raw = legacy.json()

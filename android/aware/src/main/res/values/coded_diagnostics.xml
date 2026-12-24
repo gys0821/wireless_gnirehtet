@@ -33,8 +33,15 @@
     <string name="diag_coded_ad_power">LE advertising power · %1$d dBm</string>
     <string name="diag_coded_discovery">Time to first matching advertisement · %1$d ms</string>
     <string name="diag_coded_scan_signal">Signal at discovery · %1$d dBm</string>
-    <string name="diag_coded_dns_parts">Local queue and write %1$d ms · From write to VPN delivery %2$d ms</string>
+    <string name="diag_coded_dns_parts">Last reply · Local queue and write %1$d ms · From write to VPN delivery %2$d ms</string>
     <string name="diag_coded_dns_times">Recent DNS replies (up to %1$d) · P50 %2$d ms · P95 %3$d ms · Max %4$d ms</string>
     <string name="diag_coded_dns_tun">DNS delivery to VPN · Recovered %1$d · Dropped %2$d</string>
     <string name="hint_coded_dns">A DNS query waited at least 8 seconds. Queued Bluetooth traffic can delay both the query and the reply. Check the link, internet access on A and DNS settings on B.</string>
+    <string name="dns_unconfirmed">Connected · Waiting for a fresh DNS reply to confirm recovery</string>
+    <string name="diag_coded_dns_unsent">DNS queued · Count %1$d · Oldest %2$d ms</string>
+    <string name="diag_coded_dns_sent">DNS awaiting reply · Count %1$d · Longest since first write %2$d ms</string>
+    <string name="diag_coded_dns_expired">DNS tracking expired · %1$d</string>
+    <string name="diag_coded_dns_sizes">DNS payloads · Up to 512 B %1$d · 513–1232 B %2$d · Larger %3$d</string>
+    <string name="diag_coded_dns_cache">DNS cache hits %1$d (negative %2$d) · Merged %3$d · Retried %4$d · Sent after ACK %5$d</string>
+    <string name="diag_coded_dns_host">DNS replies · Read ahead %1$d · Large EDNS admitted %2$d</string>
 </resources>

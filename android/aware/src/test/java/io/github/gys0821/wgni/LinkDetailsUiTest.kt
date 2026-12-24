@@ -83,7 +83,10 @@ class LinkDetailsUiTest {
         assertTrue(details.text.contains("B · DATA_LOST"))
         val since = Link.activeSince
         Link.show(R.string.dns_delay, false)
-        main.idleFor(Duration.ofSeconds(2))
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(since, Link.activeSince)
+        Link.show(R.string.dns_unconfirmed, false)
+        main.idleFor(Duration.ofSeconds(1))
         assertEquals(since, Link.activeSince)
         assertTrue(details.text.contains("2412 MHz"))
         assertTrue(details.text.contains("B · DATA_LOST"))

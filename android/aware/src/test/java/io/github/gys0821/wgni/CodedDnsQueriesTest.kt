@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 // IPv4 UDP/53 with a foo.net question. Some queue tests pad the answer to
-// exercise the exact size limit. The scheduler never parses the DNS payload.
+// exercise the classic size limit. Use a real OPT record for EDNS cases.
 internal fun codedDnsPacket(reply: Boolean, id: Int = 0x1234, size: Int = if (reply) 69 else 53): ByteArray {
     val client = 0x0a000002
     val server = 0x08080808
@@ -23,6 +23,16 @@ internal fun codedDnsPacket(reply: Boolean, id: Int = 0x1234, size: Int = if (re
     var sum = (0 until 20 step 2).sumOf { ip.getShort(it).toInt() and 65535 }
     while (sum > 65535) sum = (sum and 65535) + (sum ushr 16)
     return ip.putShort(10, sum.inv().toShort()).array()
+}
+
+internal fun codedEdnsPacket(
+    reply: Boolean, id: Int = 0x1234, size: Int = if (reply) 1228 else 64, limit: Int = 1232
+): ByteArray = codedDnsPacket(reply, id, size).apply {
+    val buf = ByteBuffer.wrap(this)
+    buf.putShort(38, 1).position(if (reply) 69 else 53)
+    buf.put(0).putShort(41).putShort(limit.toShort()).putInt(0)
+    buf.putShort((buf.remaining() - 2).toShort())
+    if (buf.hasRemaining()) buf.putShort(12).putShort((buf.remaining() - 2).toShort())
 }
 
 class CodedDnsQueriesTest {
@@ -89,5 +99,48 @@ class CodedDnsQueriesTest {
         observe(query)
         assertFalse(consume(codedDnsPacket(true, size = 541)))
         assertFalse(consume(codedDnsPacket(true)))
+    }
+
+    @Test fun ednsHonorsClientReceiveLimitLocalCeilingAndSingleUse() {
+        for ((limit, size) in listOf(513 to 541, 1200 to 1228, 1232 to 1260, 4096 to 1260)) {
+            val query = codedEdnsPacket(false, limit = limit)
+            val reply = codedEdnsPacket(true, size = size, limit = 4096)
+            observe(query)
+            assertTrue(consume(reply))
+            assertFalse(consume(reply))
+            observe(query)
+            assertFalse(consume(codedEdnsPacket(true, size = size + 1)))
+            assertFalse(consume(reply))
+        }
+    }
+
+    @Test fun ednsRequiresIntactRecordsOptionsAndAnIdenticalQuestion() {
+        val query = codedEdnsPacket(false)
+        val reply = codedEdnsPacket(true)
+        for (i in listOf(38, 53, 55, 59, 61, 63)) {
+            observe(query.clone().apply { this[i] = 1 })
+            assertFalse("invalid query at $i", consume(reply))
+        }
+        observe(query)
+        // Header, question, RR owner, RDLENGTH, OPT version and padding.
+        for (i in listOf(32, 35, 37, 39, 40, 41, 50, 52, 53, 54, 63, 64, 69, 71, 75, 79, 83)) {
+            val bad = reply.clone().apply { this[i] = (this[i].toInt() xor (if (i == 54) 64 else 2)).toByte() }
+            assertFalse("invalid reply at $i", queries.consume(bad, bad.size) { error("Reserved a bad reply") })
+        }
+        assertFalse(queries.consume(reply, reply.size) { false })
+        assertTrue(queries.consume(reply, reply.size) { true })
+        assertFalse(consume(reply))
+        observe(query)
+        now = 30_000
+        assertFalse(queries.consume(reply, reply.size) { error("Reserved an expired reply") })
+    }
+
+    @Test fun earlierQuestionCannotStealTheMatchAfterPortAndIdReuse() {
+        val newer = codedDnsPacket(false).apply { this[41] = 'b'.code.toByte() }
+        observe(codedDnsPacket(false))
+        observe(newer)
+        newer.fill(0)
+        assertFalse(consume(codedDnsPacket(true)))
+        assertTrue(consume(codedDnsPacket(true).apply { this[41] = 'b'.code.toByte() }))
     }
 }

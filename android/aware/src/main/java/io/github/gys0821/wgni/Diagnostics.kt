@@ -119,7 +119,10 @@ internal data class CodedStats(
     val advertisingDbm: Int? = null,
     val scanRssi: Int? = null,
     val discoveryMs: Long? = null,
-    val dnsRecovered: Long = 0
+    val dnsRecovered: Long = 0,
+    val dnsCoalesced: Long = 0, val dnsRetried: Long = 0,
+    val dnsHits: Long = 0, val negativeHits: Long = 0,
+    val bufferedDns: Long = 0, val largeDns: Long = 0, val bonusDns: Long = 0
 ) {
     fun json(): JSONObject = JSONObject()
         .put("coding", coding).put("rssi", rssi).put("mtu", mtu)
@@ -132,6 +135,13 @@ internal data class CodedStats(
         .put("tcpDropped", tcpDropped.takeIf { it > 0 })
         .put("udpDropped", udpDropped.takeIf { it > 0 })
         .put("dnsRecovered", dnsRecovered.takeIf { it > 0 })
+        .put("dnsCoalesced", dnsCoalesced.takeIf { it > 0 })
+        .put("dnsRetried", dnsRetried.takeIf { it > 0 })
+        .put("dnsHits", dnsHits.takeIf { it > 0 })
+        .put("negativeHits", negativeHits.takeIf { it > 0 })
+        .put("bufferedDns", bufferedDns.takeIf { it > 0 })
+        .put("largeDns", largeDns.takeIf { it > 0 })
+        .put("bonusDns", bonusDns.takeIf { it > 0 })
         .put("advertisingDbm", advertisingDbm).put("scanRssi", scanRssi).put("discoveryMs", discoveryMs)
 
     companion object {
@@ -155,6 +165,13 @@ internal data class CodedStats(
                 advertisingDbm = (opt("advertisingDbm") as? Int)?.takeIf { it in -127..20 },
                 scanRssi = (opt("scanRssi") as? Int)?.takeIf { it in -127..-1 },
                 discoveryMs = (opt("discoveryMs") as? Number)?.toLong()?.takeIf { it >= 0 },
+                dnsCoalesced = measurement("dnsCoalesced") ?: 0L,
+                dnsRetried = measurement("dnsRetried") ?: 0L,
+                dnsHits = measurement("dnsHits") ?: 0L,
+                negativeHits = measurement("negativeHits") ?: 0L,
+                bufferedDns = measurement("bufferedDns") ?: 0L,
+                largeDns = measurement("largeDns") ?: 0L,
+                bonusDns = measurement("bonusDns") ?: 0L,
                 dnsRecovered = measurement("dnsRecovered") ?: 0L
             )
         }
@@ -388,6 +405,13 @@ internal data class Snapshot(
                 .put("errors", it.errors).put("lastMs", it.lastMs).put("lastError", it.lastError)
                 .put("p50Ms", it.p50Ms).put("p95Ms", it.p95Ms).put("maxMs", it.maxMs)
                 .put("queueMs", it.queueMs).put("replyMs", it.replyMs)
+                .put("unsent", it.unsent.takeIf { count -> count > 0 })
+                .put("oldestUnsentMs", it.oldestUnsentMs).put("oldestSentMs", it.oldestSentMs)
+                .put("expired", it.expired.takeIf { count -> count > 0 })
+                .put("unconfirmed", it.unconfirmed.takeIf { waiting -> waiting })
+                .put("smallReplies", it.smallReplies.takeIf { count -> count > 0 })
+                .put("ednsReplies", it.ednsReplies.takeIf { count -> count > 0 })
+                .put("largerReplies", it.largerReplies.takeIf { count -> count > 0 })
                 .put("tunDrops", it.tunDrops.takeIf { count -> count > 0 }))
         }
         if (replyTimeouts != 0) put("replyTimeouts", replyTimeouts)
@@ -442,7 +466,12 @@ internal data class Snapshot(
                         it.millis("lastMs"), if (it.isNull("lastError")) null else it.getInt("lastError"),
                         p50Ms = it.measurement("p50Ms"), p95Ms = it.measurement("p95Ms"),
                         maxMs = it.measurement("maxMs"), queueMs = it.measurement("queueMs"),
-                        replyMs = it.measurement("replyMs"), tunDrops = it.measurement("tunDrops") ?: 0L)
+                        replyMs = it.measurement("replyMs"), tunDrops = it.measurement("tunDrops") ?: 0L,
+                        unsent = (it.opt("unsent") as? Int)?.takeIf { count -> count in 1..it.getInt("pending") } ?: 0,
+                        oldestUnsentMs = it.measurement("oldestUnsentMs"), oldestSentMs = it.measurement("oldestSentMs"),
+                        expired = it.measurement("expired") ?: 0L, unconfirmed = it.opt("unconfirmed") == true,
+                        smallReplies = it.measurement("smallReplies") ?: 0L,
+                        ednsReplies = it.measurement("ednsReplies") ?: 0L, largerReplies = it.measurement("largerReplies") ?: 0L)
                 },
                 replyTimeouts = optInt("replyTimeouts"),
                 error = optJSONObject("error")?.let(ErrorInfo::read),
