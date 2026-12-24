@@ -48,5 +48,5 @@ with open(sys.argv[1], "w", encoding="utf-8") as notice:
 PY
 if [[ ${WGNI_WIRELESS_RELAY:-0} == 1 ]]; then
     cp "$root/upstream/wireless-relay.patch" "$out/"
-    printf '\nWGNI experimental relay. Modified gnirehtet v2.5.1 TCP forwarding and buffering. See wireless-relay.patch.\n' >> "$out/NOTICE.txt"
+    printf '\nWGNI experimental relay. Modified gnirehtet v2.5.1 TCP and UDP forwarding and buffering. See wireless-relay.patch.\n' >> "$out/NOTICE.txt"
 fi

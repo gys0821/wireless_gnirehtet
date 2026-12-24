@@ -1,6 +1,7 @@
 """Loopback TCP checks for the optional wireless Linux relay build."""
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -548,9 +549,14 @@ def main():
             proc.wait(timeout=3)
         if pressure in tests:
             log.seek(0)
-            count = log.read().count(b"Client buffer full")
+            output = log.read()
+            count = output.count(b"Client buffer full")
             assert count > 0, "Kernel buffered the entire burst, deferred path untested"
-            print(f"PASS · Recovered after {count} full-buffer events")
+            # A UDP refusal is counted separately from a deferred TCP write.
+            # The first report is immediate. Later increments can be batched.
+            reports = re.findall(rb"UdpStats.*client_drops=(\d+)", output)
+            assert reports and int(reports[-1]) > 0, "Missing UDP client saturation counter"
+            print(f"PASS · {count} TCP deferrals and at least {int(reports[-1])} UDP drops reported")
 
 
 if __name__ == "__main__":
