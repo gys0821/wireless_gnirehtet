@@ -285,7 +285,7 @@ def downloads(ctx, tunnel):
 def fast_download(ctx, tunnel):
     # No delay is injected. Each flow must prove its own fast delivery
     # beyond the 60 KiB setup used by the ordinary pressure test.
-    flows = [open_flow(ctx, tunnel) for _ in range(5)]
+    flows = [open_flow(ctx, tunnel) for _ in range(9)]
     positions = {}
     for port, server, base in flows[:4]:
         for size in (4096, 8192, 16384, 32768, 8192):
@@ -310,25 +310,38 @@ def fast_download(ctx, tunnel):
         assert data and data == b"f" * len(data)
         totals[p] += len(data)
         assert totals[p] <= 65535
-    # Stall with 262140 bytes outstanding. Downshifting cannot reclaim
-    # those bytes, admit more work or strand the first 4 KiB waiter.
+    # Hold 262140 bytes behind closed windows past the fast lease.
+    # Before any old bytes drain, four idle flows should get a single KiB.
+    tunnel.sendall(b"".join(tcp(p, 101, base, window=0) for p, base in positions.items()))
     quiet(tunnel, seconds=.32)
+    for p, server, base in flows[4:8]:
+        server.sendall(b"s" * 1024)
+        assert reply(tunnel) == (p, base, 101, PUSH | ACK, b"s" * 1024)
+        tunnel.sendall(tcp(p, 101, base + 1024))
+        if p == flows[4][0]:
+            server.sendall(b"r" * 128)
+            quiet(tunnel)  # Immediate ACK cannot buy another turn.
     waiter, other, start = flows[-1]
     other.sendall(b"n" * INITIAL)
     quiet(tunnel)
     tunnel.sendall(b"".join(tcp(p, 101, positions[p] + totals[p]) for p in positions))
     # The third full ACK can release just one byte of reserve before the
     # fourth returns all the bulk credit. Packet boundaries are immaterial.
-    received = 0
-    while received < INITIAL:
+    first, _, base = flows[4]
+    expected = {first: ((base + 1024) & MASK, b"r" * 128), waiter: (start, b"n" * INITIAL)}
+    while expected:
         p, seq, ack, flags, data = reply(tunnel)
-        assert (p, seq, ack, flags) == (waiter, (start + received) & MASK, 101, PUSH | ACK)
-        assert data and data == b"n" * len(data)
-        received += len(data)
-    assert received == INITIAL
-    tunnel.sendall(tcp(waiter, 101, start + INITIAL))
+        offset, body = expected[p]
+        assert (seq, ack, flags) == (offset, 101, PUSH | ACK)
+        assert data and data == body[:len(data)]
+        next_seq = (offset + len(data)) & MASK
+        if len(data) == len(body):
+            del expected[p]
+            tunnel.sendall(tcp(p, 101, next_seq))
+        else:
+            expected[p] = (next_seq, body[len(data):])
     quiet(tunnel)
-    print("PASS · Four proven full windows, stalled downshift and FIFO resumption")
+    print("PASS · Four full windows, bounded small replies during downshift and FIFO resumption")
 
 
 def shared_budget(ctx, tunnel):

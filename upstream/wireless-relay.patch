@@ -20,7 +20,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -43,16 +47,511 @@
+@@ -43,16 +47,551 @@
  // 20 bytes for IP headers, 20 bytes for TCP headers
  const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20 as u16;
 
@@ -49,6 +49,9 @@
 +// Small replies and many unrelated SYNs cannot pool evidence. The nominal
 +// 16-bit peer window, including zero, is always the upper bound.
 +const FAST_BULK: usize = 256 * 1024;
++const FAST_CLIENT: usize = FAST_BULK + CLIENT_LIMIT - BULK_LIMIT;
++const DOWNSHIFT_TURNS: usize = 4;
++const DOWNSHIFT_BYTES: usize = 1024;
 +const FAST_PROOF: usize = 64 * 1024;
 +const FAST_DELAY: Duration = Duration::from_millis(80);
 +const FAST_LEASE: Duration = Duration::from_millis(250);
@@ -200,6 +203,8 @@
 +pub struct ReadBudget {
 +    fast_until: Option<Instant>,
 +    generation: u64,
++    downshift_ceiling: usize,
++    turns: usize,
 +    recent_queries: [Option<Instant>; 2],
 +    dns_until: Option<Instant>,
 +    starts_until: Option<Instant>,
@@ -222,7 +227,7 @@
 +
 +    fn limits(&self) -> (usize, usize) {
 +        if self.fast_until.is_some() {
-+            (FAST_BULK, FAST_BULK + CLIENT_LIMIT - BULK_LIMIT)
++            (FAST_BULK, FAST_CLIENT)
 +        } else {
 +            (BULK_LIMIT, CLIENT_LIMIT)
 +        }
@@ -231,6 +236,7 @@
 +    fn boost(&mut self, owner: &Rc<RefCell<Self>>, selector: &mut Selector,
 +             now: Instant, until: Instant) {
 +        if self.fast_until.is_none() {
++            self.turns = 0;
 +            selector.tcp.fast += 1;
 +            selector.tcp.entries += 1;
 +            selector.tcp.dirty = true;
@@ -249,6 +255,15 @@
 +            stats.exits += 1;
 +            stats.dirty = true;
 +            self.generation = self.generation.wrapping_add(1);
++            // An old fast flow can stall at zero window for minutes. Fix
++            // this episode's ceiling once. Neither ACKs, cancelled credit
++            // nor further slow samples replenish the four reservations.
++            if self.used >= CLIENT_LIMIT {
++                self.turns = DOWNSHIFT_TURNS;
++                self.downshift_ceiling = FAST_CLIENT.min(
++                    self.used + DOWNSHIFT_TURNS * DOWNSHIFT_BYTES
++                );
++            }
 +            self.full_since = None;
 +        }
 +    }
@@ -323,6 +338,26 @@
 +        }
 +    }
 +
++    fn can_bridge(&self) -> bool {
++        self.turns > 0 && self.used < self.downshift_ceiling
++    }
++
++    fn reserve(&mut self, window: usize, idle: bool, progressing: bool,
++               last_turn: &mut Option<u64>) -> usize {
++        let bytes = self.take(window, idle, progressing);
++        if bytes != 0 || !idle || window == 0 || !self.can_bridge() ||
++            *last_turn == Some(self.generation) {
++            return bytes;
++        }
++        // Charge pre-read credit as usual, even if the socket later gives
++        // us less. An immediately ACKed prefix cannot buy a second turn.
++        let turn = window.min(DOWNSHIFT_BYTES).min(self.downshift_ceiling - self.used);
++        self.used += turn;
++        self.turns -= 1;
++        *last_turn = Some(self.generation);
++        turn
++    }
++
 +    fn take(&mut self, window: usize, idle: bool, progressing: bool) -> usize {
 +        let (bulk_limit, client_limit) = self.limits();
 +        let bulk = bulk_limit.saturating_sub(self.used);
@@ -359,6 +394,9 @@
 +    // Newly readable sockets cannot race the waiter for the same bytes.
 +    fn release(&mut self, selector: &mut Selector, bytes: usize) {
 +        self.used -= bytes;
++        if self.used < CLIENT_LIMIT {
++            self.turns = 0;
++        }
 +        let (bulk_limit, client_limit) = self.limits();
 +        if self.used < bulk_limit {
 +            self.full_since = None;
@@ -366,7 +404,7 @@
 +        // At most one pass over sockets that were already parked. A
 +        // released first-byte reservation must also wake another idle flow.
 +        for _ in 0..self.waiters.len() {
-+            if self.used >= client_limit || bytes == 0 {
++            if bytes == 0 || (self.used >= client_limit && !self.can_bridge()) {
 +                break;
 +            }
 +            let weak = match self.waiters.pop_front() {
@@ -383,7 +421,8 @@
 +                    } else {
 +                        next.tcb.remaining_client_window()
 +                    }.min(INITIAL_LIMIT);
-+                    next.credit = self.take(window as usize, next.unacked.is_empty(), next.tcb.fast_acks >= 2);
++                    next.credit = self.reserve(window as usize, next.unacked.is_empty(),
++                                               next.tcb.fast_acks >= 2, &mut next.last_turn);
 +                    if next.credit > 0 {
 +                        next.update_interests(selector);
 +                    } else {
@@ -519,6 +558,7 @@
 +    budget: Rc<RefCell<ReadBudget>>,
 +    waiting: bool,
 +    credit: usize,
++    last_turn: Option<u64>,
 +    evidence: FastEvidence,
 +    parked: bool,
 +    start_slot: Option<Instant>,
@@ -533,7 +573,7 @@
      closed: bool,
      tcb: Tcb,
  }
-@@ -67,6 +566,18 @@
+@@ -67,6 +606,18 @@
      fin_sequence_number: Option<u32>,
      fin_received: bool,
      client_window: u16,
@@ -552,7 +592,7 @@
  }
 
  // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
-@@ -107,19 +618,167 @@
+@@ -107,19 +658,167 @@
              fin_sequence_number: None,
              fin_received: false,
              client_window: 0,
@@ -622,8 +662,7 @@
 +        self.sequence_number += Wrapping(1);
 +        self.state = if self.state == TcpState::CloseWait {
 +            TcpState::LastAck
-         } else {
--            0
++        } else {
 +            TcpState::FinWait1
 +        };
 +    }
@@ -646,7 +685,8 @@
 +                return false;
 +            }
 +            self.last_reply = None;
-+        } else {
+         } else {
+-            0
 +            // Accept window updates, including reopening at the same ACK.
 +            // Never move the left edge backwards or beyond sent data.
 +            let advance = ack.wrapping_sub(self.their_acknowledgement_number);
@@ -727,7 +767,7 @@
      }
 
      fn numbers(&self) -> String {
-@@ -136,6 +795,7 @@
+@@ -136,6 +835,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
@@ -735,7 +775,7 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
-@@ -169,11 +829,25 @@
+@@ -169,11 +869,26 @@
              id,
              client,
              stream,
@@ -749,6 +789,7 @@
 +            budget,
 +            waiting: false,
 +            credit: 0,
++            last_turn: None,
 +            evidence: FastEvidence::default(),
 +            parked: false,
 +            start_slot: None,
@@ -762,7 +803,7 @@
              closed: false,
              tcb: Tcb::new(),
          }));
-@@ -218,7 +892,7 @@
+@@ -218,7 +933,7 @@
      }
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
@@ -771,7 +812,7 @@
              let ready = event.readiness();
              if ready.is_readable() || ready.is_writable() {
                  if ready.is_writable() {
-@@ -229,7 +903,7 @@
+@@ -229,7 +944,7 @@
                          self.process_send(selector)?;
                      }
                  }
@@ -780,7 +821,7 @@
                      self.process_receive(selector)?;
                  }
                  if !self.closed {
-@@ -253,7 +927,7 @@
+@@ -253,7 +968,7 @@
          match self.client_to_network.write_to(&mut self.stream) {
              Ok(w) => {
                  if w != 0 {
@@ -789,7 +830,7 @@
 
                      if self.tcb.fin_received && self.client_to_network.is_empty() {
                          let client_rc = self.client.upgrade().expect("Expected client not found");
-@@ -296,28 +970,108 @@
+@@ -296,28 +1011,109 @@
          Ok(())
      }
 
@@ -875,7 +916,8 @@
 +        let reserved = if self.credit > 0 {
 +            std::mem::take(&mut self.credit)
 +        } else {
-+            self.budget.borrow_mut().take(window, self.unacked.is_empty(), self.tcb.fast_acks >= 2)
++            self.budget.borrow_mut().reserve(window, self.unacked.is_empty(),
++                                             self.tcb.fast_acks >= 2, &mut self.last_turn)
 +        };
 +        if reserved == 0 {
 +            selector.tcp.hit();
@@ -910,7 +952,7 @@
              Ok(Some(ipv4_packet)) => {
                  match Self::send_to_client(&self.client, selector, &ipv4_packet) {
                      Ok(_) => {
-@@ -329,7 +1083,8 @@
+@@ -329,7 +1125,8 @@
                              len,
                              self.tcb.numbers()
                          );
@@ -920,7 +962,7 @@
                      }
                      Err(_) => {
                          // ask to the client to pull when its buffer is not full
-@@ -337,7 +1092,10 @@
+@@ -337,7 +1134,10 @@
                          let mut client = client_rc.borrow_mut();
                          let self_rc = self.self_weak.upgrade().unwrap();
                          client.register_pending_packet_source(self_rc);
@@ -932,7 +974,7 @@
                      }
                  };
              }
-@@ -345,8 +1103,8 @@
+@@ -345,8 +1145,8 @@
                  self.eof(selector);
              }
              Err(err) => {
@@ -942,7 +984,7 @@
                      return Err(err);
                  }
                  cx_error!(
-@@ -367,8 +1125,8 @@
+@@ -367,8 +1167,8 @@
          assert_eq!(self.tcb.state, TcpState::SynSent);
          self.tcb.state = TcpState::SynReceived;
          cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -952,7 +994,7 @@
      }
 
      fn send_to_client(
-@@ -400,33 +1158,88 @@
+@@ -400,33 +1200,88 @@
          client_channel: &mut ClientChannel,
          flags: u16,
      ) {
@@ -1062,7 +1104,7 @@
      }
 
      #[inline]
-@@ -458,11 +1271,148 @@
+@@ -458,11 +1313,148 @@
 
      fn update_headers(packetizer: &mut Packetizer, tcb: &Tcb, flags: u16) {
          let mut tcp_header = Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -1212,7 +1254,7 @@
      fn handle_packet(
          &mut self,
          selector: &mut Selector,
-@@ -483,8 +1433,30 @@
+@@ -483,8 +1475,30 @@
          let expected_packet =
              (self.tcb.acknowledgement_number + Wrapping(self.client_to_network.size() as u32)).0;
          if tcp_header.sequence_number() != expected_packet {
@@ -1245,7 +1287,7 @@
              cx_warn!(
                  target: TAG,
                  self.id,
-@@ -497,9 +1469,6 @@
+@@ -497,9 +1511,6 @@
              return;
          }
 
@@ -1255,7 +1297,7 @@
          cx_debug!(
              target: TAG,
              self.id,
-@@ -514,6 +1483,71 @@
+@@ -514,6 +1525,71 @@
          }
 
          if tcp_header.is_ack() {
@@ -1327,7 +1369,7 @@
              cx_debug!(
                  target: TAG,
                  self.id,
-@@ -524,12 +1558,15 @@
+@@ -524,12 +1600,15 @@
              self.handle_ack(selector, client_channel, ipv4_packet);
          }
 
@@ -1345,7 +1387,7 @@
                  cx_debug!(target: TAG, self.id, "Received ACK of FIN");
                  self.handle_fin_ack(selector);
              }
-@@ -593,6 +1630,13 @@
+@@ -593,6 +1672,13 @@
              // duplicate SYN with different sequence number
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
              self.close(selector);
@@ -1359,7 +1401,7 @@
          }
      }
 
-@@ -605,6 +1649,7 @@
+@@ -605,6 +1691,7 @@
          );
 
          self.tcb.fin_received = true;
@@ -1367,7 +1409,7 @@
          if self.client_to_network.is_empty() {
              cx_debug!(
                  target: TAG,
-@@ -620,24 +1665,23 @@
+@@ -620,24 +1707,23 @@
          self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
          if self.tcb.state == TcpState::Established {
@@ -1403,7 +1445,7 @@
          } else {
              cx_warn!(
                  target: TAG,
-@@ -648,9 +1692,19 @@
+@@ -648,9 +1734,19 @@
          }
      }
 
@@ -1424,7 +1466,7 @@
          } else if self.tcb.state == TcpState::FinWait1 {
              self.tcb.state = TcpState::FinWait2;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-@@ -674,7 +1728,7 @@
+@@ -674,7 +1770,7 @@
          if self.tcb.state == TcpState::SynReceived {
              self.tcb.state = TcpState::Established;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -1433,7 +1475,7 @@
          }
 
          if log_enabled!(target: TAG, Level::Trace) {
-@@ -730,7 +1784,41 @@
+@@ -730,7 +1826,41 @@
          ipv4_packet
      }
 
@@ -1475,7 +1517,7 @@
          assert!(!self.closed);
          let mut ready = Ready::empty();
          if self.tcb.state == TcpState::SynSent {
-@@ -745,7 +1833,20 @@
+@@ -745,7 +1875,20 @@
              }
          }
          cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
@@ -1497,7 +1539,7 @@
              // interests must be changed
              self.interests = ready;
              selector
-@@ -758,7 +1859,8 @@
+@@ -758,7 +1901,8 @@
          if !self.tcb.state.is_connected() || self.tcb.state.is_closed() {
              return false;
          }
@@ -1507,7 +1549,7 @@
              // a packet is already pending
              return false;
          }
-@@ -790,22 +1892,24 @@
+@@ -790,22 +1934,24 @@
      fn close(&mut self, selector: &mut Selector) {
          cx_info!(target: TAG, self.id, "Close");
          self.closed = true;
@@ -1544,7 +1586,7 @@
      }
 
      fn is_closed(&self) -> bool {
-@@ -814,27 +1918,467 @@
+@@ -814,27 +1960,516 @@
  }
 
  impl PacketSource for TcpConnection {
@@ -1735,6 +1777,55 @@
 +        assert_eq!(tcb.remaining_client_window(), 0);
 +        assert!(tcb.client_ack(59999, 90, now));
 +        assert_eq!(tcb.remaining_client_window(), 90);
++    }
++
++    #[test]
++    fn only_four_distinct_idle_turns_over_the_old_stalled_backlog() {
++        let mut selector = Selector::create().unwrap();
++        let mut budget = ReadBudget::default();
++        let mut flow = None;
++        budget.used = CLIENT_LIMIT;
++        assert_eq!(budget.reserve(4096, true, false, &mut flow), 0);
++        let owner = Rc::new(RefCell::new(budget));
++        let mut budget = owner.borrow_mut();
++        let now = Instant::now();
++        budget.boost(&owner, &mut selector, now, now + FAST_LEASE);
++        budget.used = 4 * 65535;
++        budget.cool(&mut selector.tcp);
++        let old = budget.used;
++        assert_eq!(budget.reserve(4096, false, true, &mut flow), 0);
++        assert_eq!(budget.reserve(0, true, true, &mut flow), 0);
++        assert_eq!(budget.reserve(4096, true, true, &mut flow), 1024);
++        budget.release(&mut selector, 1024);
++        assert_eq!(budget.reserve(4096, true, true, &mut flow), 0);
++        for _ in 0..3 {
++            budget.cool(&mut selector.tcp);
++            assert_eq!(budget.reserve(4096, true, true, &mut None), 1024);
++        }
++        assert_eq!(budget.used, old + 3072);
++        assert_eq!(budget.reserve(4096, true, true, &mut None), 0);
++        budget.release(&mut selector, 3072);
++        assert_eq!(budget.reserve(4096, true, true, &mut None), 0);
++        budget.release(&mut selector, old - BULK_LIMIT);
++        assert_eq!(budget.reserve(4096, true, false, &mut flow), 1024);
++    }
++
++    #[test]
++    fn downshift_never_exceeds_fast_hard_cap_and_ends_below_slow_limit() {
++        let mut selector = Selector::create().unwrap();
++        let owner = Rc::new(RefCell::new(ReadBudget::default()));
++        let mut budget = owner.borrow_mut();
++        let now = Instant::now();
++        budget.boost(&owner, &mut selector, now, now + FAST_LEASE);
++        budget.used = FAST_CLIENT;
++        budget.cool(&mut selector.tcp);
++        assert_eq!(budget.reserve(4096, true, false, &mut None), 0);
++        budget.release(&mut selector, 57);
++        assert_eq!(budget.reserve(4096, true, false, &mut None), 57);
++        assert_eq!(budget.used, FAST_CLIENT);
++        budget.release(&mut selector, FAST_CLIENT - CLIENT_LIMIT + 128);
++        assert_eq!(budget.reserve(4096, true, false, &mut None), 128);
++        assert_eq!(budget.reserve(4096, true, false, &mut None), 0);
 +    }
 +
 +    #[test]
