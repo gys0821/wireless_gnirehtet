@@ -205,3 +205,18 @@ Compare the signed 0.6.2 release with a [preview build](../README.md#build) of t
 - [ ] For Wi-Fi Aware, repeat setup near the edge of usable range and record setup successes, missed replies and time to first HTTPS response. Cancel during discovery and verify that a late message cannot reopen the connection. Use the automated tests below to isolate a lost request or reply from other radio failures.
 
 For deterministic checks, run `./gradlew :aware:testDebugUnitTest` at the repository root. `AwareTest` exercises the one- and three-second discovery retries and the five-second reply deadline. `TransferSessionTest` and `CodedTunRetryTest` inject temporary VPN refusals. `ClassicBatcherFlowTest` and `CodedSenderTest` hold the writer to exercise queue pressure and packet order. `LiveHandoverTest` checks relay reuse, cancellation, delayed route callbacks and older tokens. `DnsHandoverTest` covers pending DNS replies during a move. These tests use simulated devices or local streams. The radio measurements above still require two phones.
+
+
+<a id="lr7"></a>
+## LR7 Wi-Fi Aware throughput and fallback
+
+1. Select Wi-Fi Aware explicitly on both phones. Use the same position, frequency, provider connection, DNS, VPN policy and server. Start with the original relay and then run the LR7 relay with `bash relay.sh --stats` on A. Only one relay may run at a time. Verify that the active method is Wi-Fi Aware.
+2. On B, install Python in Termux, unpack the test kit in a separate folder, and open that folder. Use a direct HTTPS URL for a file you control with a known size and SHA-256. The server must return 200 with Content-Length and no transfer or content encoding. Set URL and SHA256 to the file URL and expected digest. Verify that B's VPN carries Termux traffic by checking the IP counters. Do not start a relay on B.
+
+```sh
+python3 measure_download.py "$URL" --sha256 "$SHA256"
+python3 measure_download.py "$URL" --sha256 "$SHA256" --streams 4
+```
+
+3. Each stream downloads a full copy. The second run uses four times the data. The tool prints verified payload bytes, wall time including setup, decimal Mbps and one file digest. It discards the bytes after hashing. It rejects empty, short, encoded, redirected or mismatched responses. A reference digest also catches identical error pages. Repeat each case three times and compare medians. Save first visits and warm transfers separately. Check TUN refusals, recoveries, final drops and data writes per direction.
+4. Repeat on Classic and LE Coded with a smaller test file. Check that slow traffic leaves fast mode. During an Aware download, move to Bluetooth and back. Check file integrity, stalled flows and the retained relay ID. A high-speed backlog can take time to drain. A fully occupied client can delay the first small response.

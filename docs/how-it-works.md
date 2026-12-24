@@ -208,6 +208,8 @@ The diagram above follows a browser on B making an HTTPS connection over TCP por
 3. **A contacts the server.** The relay identifies each flow by protocol, source and destination addresses, and both ports. For a new TCP flow it opens a socket from A to the web server. It reuses that socket for subsequent data in the flow. UDP flows use UDP sockets. With HTTPS, TLS protects the data all the way from the browser to the web server.
 4. **B receives the response.** The relay builds IPv4 packets for B’s original flow. A sends them back to B, which writes them to TUN. Android delivers the response to the browser.
 
+**Wi-Fi Aware downloads in LR7.** On enhanced links A can include following complete IPv4 frames already buffered by its relay reader in the same socket write. It stops at 32 packets, 32 KiB, a malformed or incomplete header, or an incomplete body. A larger first frame travels alone. It never waits to fill a group. No extra bytes, length field or wireless negotiation are added. A pending switch waits for the entire write. Legacy Aware streams keep their original handling.
+
 **Bluetooth uploads and TCP acknowledgements.** When B uploads data, gnirehtet writes it to the destination socket and returns TCP acknowledgements (ACKs) to B. A can pack consecutive 40-byte ACKs already in its loopback read buffer into a single encrypted record. Classic limits a group to eight. Long Range groups up to four from the same TCP connection and sends an ACK at the start of a fresh buffer in its own record. Neither method waits for another ACK to complete a group. WGNI preserves every ACK, including duplicates and window updates. Only unfragmented IPv4 packets with just the TCP ACK flag, no options and no payload qualify.
 
 Each extra ACK in a group saves one two-byte length and one 16-byte authentication tag. Eight ACKs use 338 bytes instead of 464 on the encrypted stream. This saving applies to those ACKs only. The effect on overall speed depends on how often they arrive together and how busy the Bluetooth link is. B still reads packets by IPv4 length and writes each separately to the VPN. This works with earlier WGB2 receivers.
@@ -386,12 +388,16 @@ Both triggers share a limit of two repeats within 30 seconds at one gap and 8 Ki
 
 The relay normally adapts each flow between 4 and 32 KiB within the advertised window. Once at least half the limit is outstanding, feedback for that point within 300 ms doubles the limit. A delay of at least one second halves it. Intermediate delays can allow 25% growth if the flow fills the allowance and feedback stays stable. After two idle seconds with no outstanding data it restarts at up to 8 KiB. Two consecutive small flights below half the limit, each fully acknowledged by a first ACK after at least one second, halve the limit. Pending and unacknowledged data share a 64 KiB client budget. In the final 16 KiB, a flow with nothing outstanding normally gets up to 1 KiB. It can receive up to 2 KiB if the first 48 KiB has been occupied for at least 150 ms, two successive samples each acknowledge at least 1 KiB within 500 ms, no other flow is waiting and at least 10 KiB remains.
 
+LR7 adds a [temporary higher limit](../upstream/README.md#lr7-fast-downloads) for a flow that proves fast delivery. The 64 KiB client budget above describes normal mode. In fast mode the client gets up to 272 KiB including a 16 KiB reserve. The relay retains the receiver's advertised window, retry limits and FIFO wakeups.
+
 ### Reading transfer diagnostics
 
 Use **Diagnostics** during a transfer and compare snapshots in **Log** for the same attempt. The following readings are local to each phone.
 
 | Reading | What it measures |
 | --- | --- |
+| Aware data writes | Completed data socket writes and complete IPv4 packets per write. Control bytes are excluded. On B, TCP refusal percentages use retry-eligible first attempts. Recovery and drop percentages use refused packets. A retry may still be pending. |
+| Aware IP speed | IPv4 bytes including headers and repeats, averaged over a 5–10 second sample in decimal Mbps. Measure [actual file goodput](aware-test.md#lr7) separately. |
 | Bluetooth send queue | Pending plaintext bytes, the admission target, the peak pending bytes and the bytes still being sent. Reserved Long Range slots and oversized packets can take the queue above the target. |
 | Waiting for queue space | Current time blocked before admission. The wait count and maximum cover completed waits on this attempt. P95 and P99 use the last 256 completed waits or fewer if the sample is smaller. |
 | Queue entry to first write | Local P95 and P99 from admission to the first send of each original IP packet, over up to 256 packets. Every packet in a batch counts. A segmented TCP packet contributes one sample at its first segment. |
