@@ -894,7 +894,8 @@ internal class Transfer(
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
-            if (bluetoothTransport == null && packet[9].toInt() == 6) awareTunTcp++
+            // Use exactly the same eligible TCP population as the refusal counter.
+            if (bluetoothTransport == null && tunTcpHeaderSize(packet, size) != 0) awareTunTcp++
             if (!attempt.write(packet, size)) {
                 // Classic and Wi-Fi have a resolver monitor but no LE cache.
                 val dns = dnsMonitor?.isReply(packet, size) ?: (dnsCache?.isReply(packet, size) == true)

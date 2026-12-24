@@ -233,6 +233,10 @@ class TransferSessionTest {
                                 assertEquals(1L, guest.sample().tunTcpRefused)
                                 assertEquals(1L, guest.sample().tunTcpRecovered)
                                 if (transport == null) {
+                                    // A later fragment carries protocol 6 but has no eligible TCP header.
+                                    val fragment = data.copyOf().apply { this[6] = 0; this[7] = 1 }
+                                    relay.getOutputStream().write(fragment)
+                                    assertArrayEquals(fragment, tun.incoming.next())
                                     // One earlier TCP, ten more in round zero, one retried once.
                                     assertEquals(if (round == 0) 12L else 2L, guest.sample().awareTunTcp)
                                 }
