@@ -75,6 +75,10 @@
     <string name="hint_probe">仅检测了一个网站。请对比 A 和 B 的结果，再判断网络是否中断。</string>
     <string name="log_probe_skipped">已跳过网络检测</string>
     <string name="diag_rate">近期发送 %1$s/秒  ·  接收 %2$s/秒</string>
+    <string name="diag_aware_rate">5–10 秒内的 IPv4 流量 · 发送 %1$.3f Mbps · 接收 %2$.3f Mbps\n包含协议头和重传数据。文件传输速度需另行测量。</string>
+    <string name="diag_aware_writes">IPv4 发送 · 通过 %2$d 次本地套接字写入发送 %1$d 个包 · 每次 %3$.2f 个包</string>
+    <string name="diag_aware_tun">VPN (TUN) · 共 %1$d 个 TCP 包 · 首次写入受阻 %2$.3f%%</string>
+    <string name="diag_aware_tun_results">首次写入受阻的 TCP 包中 · 已恢复 %1$.2f%% · 已丢弃 %2$.2f%%</string>
     <string name="log_technical">连接详情</string>
     <string name="log_aware_failure">Wi-Fi Aware 路径断开</string>
     <string name="log_peer_timeout">对端响应超时</string>

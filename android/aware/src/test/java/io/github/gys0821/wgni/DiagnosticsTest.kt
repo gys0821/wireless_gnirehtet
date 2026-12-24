@@ -21,6 +21,80 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DiagnosticsTest {
+    @Test fun awareMeasurementsAreOptionalAndDoNotLeakIntoBluetoothHistory() {
+        val old = Snapshot(traffic = TrafficSample(sent = 333, tunTcpRefused = 5))
+        val plain = old.json().getJSONObject("traffic")
+        for (key in listOf("awareWrites", "awarePackets", "awareTunTcp")) assertFalse(plain.has(key))
+        val zero = Snapshot(traffic = TrafficSample(awareWrites = 0, awarePackets = 0, awareTunTcp = 0))
+        assertEquals(zero, Snapshot.read(JSONObject(zero.json().toString())))
+        val sample = old.copy(traffic = old.traffic!!.copy(
+            awareWrites = 3_000_000_000L, awarePackets = 6_000_000_000L, awareTunTcp = 4_000_000_000L))
+        assertEquals(sample, Snapshot.read(JSONObject(sample.json().toString())))
+        for (transport in listOf(Transport.CLASSIC, Transport.CODED)) {
+            val json = sample.copy(transport = transport).json()
+            for (key in listOf("awareWrites", "awarePackets", "awareTunTcp")) {
+                assertFalse(json.getJSONObject("traffic").has(key))
+            }
+            assertEquals(old.copy(transport = transport), Snapshot.read(sample.json().put("transport", transport.name)))
+        }
+        val json = sample.json()
+        val data = json.getJSONObject("traffic")
+        data.put("awareTunTcp", 4) // Smaller than the number refused.
+        for ((writes, packets) in listOf(1 to null, null to 7, 1 to -1, 4 to 2, 0 to 1, "private" to 7)) {
+            data.put("awareWrites", writes).put("awarePackets", packets)
+            assertEquals(old, Snapshot.read(json))
+        }
+    }
+
+    @Test fun awareRatiosSkipEmptyAndInconsistentSnapshots() {
+        val app = RuntimeEnvironment.getApplication()
+        val format = LogText(app)
+        val clean = TrafficSample(awareTunTcp = 12)
+        fun readings(t: TrafficSample) = format.readings(Snapshot(traffic = t), false)
+        assertTrue(readings(clean).contains(app.getString(R.string.diag_aware_tun, 12, 0.0)))
+        assertEquals(readings(TrafficSample()),
+            readings(TrafficSample(awareWrites = 0, awarePackets = 0, awareTunTcp = 0)))
+        val invalid = clean.copy(tunTcpRefused = 2, tunTcpRecovered = 2, tunTcpDropped = 1)
+        assertFalse(readings(invalid).contains(app.getString(R.string.diag_aware_tun_results, 100.0, 50.0)))
+        assertEquals(readings(invalid.copy(awareTunTcp = null)), readings(invalid.copy(awareTunTcp = 1)))
+    }
+
+    @Test fun awareRatesAndWriteRatiosUseSeparateDirectionsAndTunDenominators() {
+        val app = RuntimeEnvironment.getApplication()
+        val sample = TrafficSample(awareWrites = 20, awarePackets = 50, awareTunTcp = 1_000,
+            tunTcpRefused = 8, tunTcpRecovered = 6, tunTcpDropped = 1)
+        val row = Snapshot(stage = Stage.ACTIVE, traffic = sample, rate = TransferRate(125_000, 1_562_500))
+        ConnectionLog(app).record(false, LogEvent.VPN_DROP, snapshot = row)
+        val entry = ConnectionLog(app).entries().single()
+        assertEquals(row, entry.snapshot)
+        for (tag in listOf("en", "ko", "zh-CN")) {
+            val context = app.createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(tag)) })
+            val format = LogText(context)
+            val rate = context.getString(R.string.diag_aware_rate, 1.0, 12.5)
+            val writes = context.getString(R.string.diag_aware_writes, 50, 20, 2.5)
+            val refused = context.getString(R.string.diag_aware_tun, 1_000, 0.8)
+            // One refusal still pending. It must not count as a final drop.
+            val results = context.getString(R.string.diag_aware_tun_results, 75.0, 12.5)
+            val exported = format.export(listOf(entry))
+            assertTrue(format.overview(row).contains(rate) && exported.contains(rate))
+            assertFalse(format.overview(row.copy(rate = null)).contains(rate))
+            val host = format.readings(row, true, live = true)
+            val receiver = format.readings(row, false, live = true)
+            assertTrue(host.contains(writes))
+            assertFalse(host.contains(refused) || host.contains(results))
+            for (line in listOf(writes, refused, results)) {
+                assertTrue(receiver.contains(line) && exported.contains(line))
+            }
+            for (transport in listOf(Transport.CLASSIC, Transport.CODED)) {
+                val bluetooth = format.readings(row.copy(transport = transport), false)
+                for (line in listOf(writes, refused, results, rate)) assertFalse(bluetooth.contains(line))
+            }
+            val legacy = format.readings(row.copy(traffic = sample.copy(awareTunTcp = null)), false)
+            assertFalse(legacy.contains(refused) || legacy.contains(results))
+            assertTrue(legacy.contains(context.getString(R.string.diag_tun_tcp_refused, 8)))
+        }
+    }
+
     @Test fun recoveryCountersAndAdvertisingStatusAreOptionalAndBounded() {
         val snapshot = Snapshot(
             error = ErrorInfo.from(CodedAdvertisingFailure(4)),

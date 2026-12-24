@@ -75,6 +75,10 @@
     <string name="hint_probe">한 사이트에 대한 검사 결과입니다. 전체 인터넷 장애인지 판단하려면 A와 B에서 결과를 비교하세요.</string>
     <string name="log_probe_skipped">인터넷 검사 건너뜀</string>
     <string name="diag_rate">최근 송신 %1$s/s  ·  수신 %2$s/s</string>
+    <string name="diag_aware_rate">5~10초간 IPv4 · 송신 %1$.3f Mbps · 수신 %2$.3f Mbps\n헤더와 재전송을 포함합니다. 파일 전송 속도는 따로 측정해야 합니다.</string>
+    <string name="diag_aware_writes">IPv4 송신 · 패킷 %1$d개, 로컬 소켓 쓰기 %2$d회 · 회당 %3$.2f개</string>
+    <string name="diag_aware_tun">VPN(TUN) · TCP 패킷 %1$d개 중 첫 쓰기 거부 %2$.3f%%</string>
+    <string name="diag_aware_tun_results">처음 거부된 TCP 패킷 중 복구 %1$.2f%% · 폐기 %2$.2f%%</string>
     <string name="log_technical">연결 세부 정보</string>
     <string name="log_aware_failure">Wi-Fi Aware 경로 끊김</string>
     <string name="log_peer_timeout">상대 기기 응답 시간 초과</string>

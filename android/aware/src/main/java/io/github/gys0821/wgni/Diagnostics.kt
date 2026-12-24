@@ -401,6 +401,9 @@ internal data class Snapshot(
                 .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
                 .put("tcpDrops", it.tcpDrops?.json())
                 .put("tcpAckStalls", it.tcpAckStalls.takeIf { count -> count > 0 })
+                .put("awareWrites", it.awareWrites.takeIf { transport == Transport.AWARE })
+                .put("awarePackets", it.awarePackets.takeIf { transport == Transport.AWARE })
+                .put("awareTunTcp", it.awareTunTcp.takeIf { transport == Transport.AWARE })
                 .put("classicSplits", it.classicSplits.takeIf { count -> count > 0 }))
         }
         dns?.let {
@@ -430,6 +433,7 @@ internal data class Snapshot(
         private fun method(name: String) = Transport.entries.firstOrNull { it.name == name }
 
         fun read(json: JSONObject): Snapshot = with(json) {
+            val transport = Transport.valueOf(optString("transport", Transport.AWARE.name))
             Snapshot(
                 stage = Stage.valueOf(getString("stage")),
                 route = if (isNull("route")) null else Route.valueOf(getString("route")),
@@ -440,6 +444,13 @@ internal data class Snapshot(
                 channels = optJSONArray("channels")?.let { List(it.length(), it::getInt) }.orEmpty(),
                 traffic = optJSONObject("traffic")?.let {
                     val tcpDropped = it.measurement("tunTcpDropped") ?: 0L
+                    val tcpRefused = it.measurement("tunTcpRefused") ?: 0L
+                    val aware = it.takeIf { transport == Transport.AWARE }
+                    val writes = aware?.measurement("awareWrites")
+                    val packets = aware?.measurement("awarePackets")
+                    // Count only complete data writes. A write carries at least one packet.
+                    val validWrites = writes != null && packets != null &&
+                        packets >= writes && (writes == 0L) == (packets == 0L)
                     TrafficSample(
                         sent = it.getLong("sent"), received = it.getLong("received"),
                         filtered = it.getLong("filtered"), dropped = it.getLong("dropped"),
@@ -456,12 +467,15 @@ internal data class Snapshot(
                         tunAgeMs = it.measurement("tunAgeMs"),
                         tunDelivered = it.measurement("tunDelivered"),
                         tunDrain = it.optJSONObject("tunDrain")?.let(::readTunDrain),
-                        tunTcpRefused = it.measurement("tunTcpRefused") ?: 0L,
+                        tunTcpRefused = tcpRefused,
                         tunTcpRecovered = it.measurement("tunTcpRecovered") ?: 0L,
                         tunTcpDropped = tcpDropped,
                         tcpDrops = it.optJSONObject("tcpDrops")?.let { fields -> readTcpDrops(fields, tcpDropped) },
                         tcpAckStalls = it.measurement("tcpAckStalls") ?: 0L,
-                        classicSplits = it.measurement("classicSplits") ?: 0L
+                        classicSplits = it.measurement("classicSplits") ?: 0L,
+                        awareWrites = writes.takeIf { validWrites },
+                        awarePackets = packets.takeIf { validWrites },
+                        awareTunTcp = aware?.measurement("awareTunTcp")?.takeIf { count -> count >= tcpRefused }
                     )
                 },
                 dns = optJSONObject("dns")?.let {
@@ -481,7 +495,7 @@ internal data class Snapshot(
                 probe = if (isNull("probe")) null else ProbeResult.valueOf(getString("probe")),
                 probeMs = millis("probeMs"),
                 rate = optJSONObject("rate")?.let { TransferRate(it.getLong("sent"), it.getLong("received")) },
-                transport = Transport.valueOf(optString("transport", Transport.AWARE.name)),
+                transport = transport,
                 standbyFast = if (isNull("standbyFast")) null else getBoolean("standbyFast"),
                 classic = optJSONObject("classic")?.let(ClassicStats::read),
                 classicVisible = if (isNull("classicVisible")) null else getBoolean("classicVisible"),

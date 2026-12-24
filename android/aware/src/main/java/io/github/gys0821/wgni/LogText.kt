@@ -175,6 +175,8 @@ internal class LogText(private val context: Context) {
             if (s.transport == Transport.CODED) {
                 // The sample measures transferred bytes per second, not the PHY bit rate.
                 add(text(R.string.diag_coded_rate, it.sent / 125.0, it.received / 125.0))
+            } else if (s.transport == Transport.AWARE) {
+                add(text(R.string.diag_aware_rate, it.sent / 125_000.0, it.received / 125_000.0))
             }
         }
     }.joinToString("\n")
@@ -312,6 +314,19 @@ internal class LogText(private val context: Context) {
         }
     }
 
+    private fun MutableList<String>.addAwareTun(t: TrafficSample) {
+        val attempts = t.awareTunTcp ?: return
+        val refused = t.tunTcpRefused
+        if (attempts <= 0 || refused !in 0..attempts) return
+        add(text(R.string.diag_aware_tun, attempts, 100.0 * refused / attempts))
+        // A snapshot may arrive during a retry. Do not infer drops from missing outcomes.
+        if (refused > 0 && t.tunTcpRecovered in 0..refused &&
+            t.tunTcpDropped in 0..(refused - t.tunTcpRecovered)) {
+            add(text(R.string.diag_aware_tun_results,
+                100.0 * t.tunTcpRecovered / refused, 100.0 * t.tunTcpDropped / refused))
+        }
+    }
+
     private fun MutableList<String>.addBluetoothTraffic(t: TrafficSample, host: Boolean, coded: Boolean) {
         if (host && t.ackSavedBytes != null) add(text(R.string.diag_ack_savings, t.ackSavedBytes))
         if (host && !coded && t.classicSplits > 0) add(text(R.string.diag_classic_split, t.classicSplits))
@@ -395,6 +410,11 @@ internal class LogText(private val context: Context) {
             add("")
             add(text(R.string.diag_traffic, Formatter.formatShortFileSize(context, it.sent),
                 Formatter.formatShortFileSize(context, it.received)))
+            val writes = it.awareWrites
+            val packets = it.awarePackets
+            if (aware && writes != null && writes > 0 && packets != null && packets >= writes) {
+                add(text(R.string.diag_aware_writes, packets, writes, packets.toDouble() / writes))
+            }
             if (s.transport.isBluetooth) addBluetoothTraffic(it, host, s.transport == Transport.CODED)
             if (it.relayReused) add(text(R.string.diag_relay_reused))
             if (host) {
@@ -408,6 +428,7 @@ internal class LogText(private val context: Context) {
                 }
                 it.tunDelivered?.let { bytes -> add(text(R.string.diag_tun_delivered, bytes)) }
                 if (it.tunTcpRefused > 0) add(text(R.string.diag_tun_tcp_refused, it.tunTcpRefused))
+                if (aware) addAwareTun(it)
                 if (it.tcpAckStalls > 0) add(text(R.string.diag_tcp_ack_stalls, it.tcpAckStalls))
                 // Long Range already reports the outcomes alongside UDP drops.
                 if ((it.tunTcpRecovered > 0 || it.tunTcpDropped > 0) &&
