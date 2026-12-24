@@ -309,11 +309,11 @@ internal class PeerWire(
     }
 
     // The caller always supplies one whole IP packet. Only the single-reader
-    // relay cache can extend it with individually checked, complete ACKs.
+    // relay cache can extend it with individually checked, complete frames.
     // Return the IP bytes sent, or zero if the connection is closing.
     fun write(buf: ByteArray, n: Int, relay: BluetoothRelay? = null): Int {
         validate(buf, n)
-        val total = if (host && relay != null) relay.appendAcks(buf, n) else n
+        val total = if (host && relay != null) relay.appendFrames(buf, n) else n
         return writeFrames(buf, 0, total)
     }
 

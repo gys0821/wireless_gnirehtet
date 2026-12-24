@@ -13,6 +13,89 @@ class BluetoothRelayTest {
     private val ack = relayTcpPacket(40, flags = 0x10)
     private val buf = ByteArray(65535)
 
+    @Test fun awareGroupsOnlyCompleteBufferedFramesWithoutReadingAhead() {
+        val first = relayTcpPacket(1500)
+        val large = relayTcpPacket(16_384)
+        val burst = first + ack + large
+        val invalid = ack.clone().apply { this[0] = 0x4f } // IHL exceeds total length
+        for (tail in listOf(byteArrayOf(), ack.copyOf(13), first.copyOf(1499),
+            invalid + ack, byteArrayOf(1) + ack)) {
+            var reads = 0
+            val source = object : InputStream() {
+                override fun available() = error("Unexpected estimate")
+                override fun read() = error("Unexpected single byte read")
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    check(++reads == 1) { "Waited for more data" }
+                    return (burst + tail).also { it.copyInto(b, off) }.size
+                }
+            }
+            val relay = BluetoothRelay(source, Transport.AWARE)
+            val incoming = DataInputStream(relay)
+            val out = object : ByteArrayOutputStream() {
+                var calls = 0
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    calls++
+                    super.write(b, off, len)
+                }
+            }
+            val stream = PeerStream(Closeable {}, byteArrayOf().inputStream(), out)
+            PeerWire(stream, {}, { fail() }, host = true).use { wire ->
+                assertEquals(burst.size, wire.write(buf, Frames.read(incoming, buf), relay))
+                assertEquals(3, relay.awarePackets)
+                assertEquals(1, out.calls)
+                assertArrayEquals(burst, out.toByteArray())
+                incoming.readFully(buf, 0, tail.size)
+                assertArrayEquals(tail, buf.copyOf(tail.size))
+                assertEquals(1, reads)
+            }
+        }
+    }
+
+    @Test fun awareBoundsPacketsBytesAndDestinationWithoutSplittingLargeDatagrams() {
+        val large = relayTcpPacket(16_384)
+        val jumbo = relayTcpPacket(65_535)
+        for ((burst, packets) in listOf(List(32) { ack }.reduce(ByteArray::plus) to 32,
+            (large + large) to 2, jumbo to 1)) {
+            val relay = BluetoothRelay((burst + ack).inputStream(), Transport.AWARE)
+            val incoming = DataInputStream(relay)
+            assertEquals(burst.size, relay.appendFrames(buf, Frames.read(incoming, buf)))
+            assertEquals(packets, relay.awarePackets)
+            assertArrayEquals(burst, buf.copyOf(burst.size))
+            assertEquals(40, relay.appendFrames(buf, Frames.read(incoming, buf)))
+            assertEquals(1, relay.awarePackets)
+            assertArrayEquals(ack, buf.copyOf(40))
+            assertEquals(-1, incoming.read())
+        }
+        val small = ByteArray(79)
+        val relay = BluetoothRelay((ack + ack).inputStream(), Transport.AWARE)
+        val incoming = DataInputStream(relay)
+        repeat(2) {
+            assertEquals(40, relay.appendFrames(small, Frames.read(incoming, small)))
+            assertEquals(1, relay.awarePackets)
+        }
+    }
+
+    @Test fun unreadAwareFramesFollowTheCurrentPathAndOnlyTheHostMayAppend() {
+        val data = relayTcpPacket(64)
+        val bytes = data + data + data + data + data
+        val relay = BluetoothRelay(bytes.inputStream(), Transport.AWARE)
+        val input = DataInputStream(relay)
+        val out = ByteArrayOutputStream()
+        fun stream() = PeerStream(Closeable {}, byteArrayOf().inputStream(), out)
+        PeerWire(stream(), {}, { fail() }, host = false).use { wire ->
+            assertEquals(64, wire.write(buf, Frames.read(input, buf), relay))
+        }
+        PeerWire(stream(), {}, { fail() }, host = true).use { wire ->
+            for (method in listOf(Transport.CLASSIC, Transport.CODED, Transport.AWARE)) {
+                val size = Frames.read(input, buf)
+                relay.transport(method)
+                assertEquals(if (method == Transport.AWARE) 128 else 64, wire.write(buf, size, relay))
+            }
+            assertArrayEquals(bytes, out.toByteArray())
+            assertEquals(-1, input.read())
+        }
+    }
+
     @Test fun boundedBurstsRetainEveryAckAndLeaveLargeFramesForNormalHandling() {
         val acks = List(9) { i -> ack.clone().apply { this[31] = (i / 2).toByte() } }
         val large = relayTcpPacket(16_384)

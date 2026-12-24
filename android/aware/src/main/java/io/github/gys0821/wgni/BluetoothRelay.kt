@@ -11,14 +11,17 @@ import java.io.InputStream
 internal class BluetoothRelay(input: InputStream, transport: Transport) :
     BufferedInputStream(input, 2 * 16_384 + CodedTcp.MTU + CodedDnsQueries.MAX_REPLY) {
     private var coded = false
+    private var aware = false
     private var maxBytes = ACK_SIZE
+    var awarePackets = 1
+        private set
 
     init {
         this.transport(transport)
     }
 
     // Change policy only on the sole relay reader, between packets. Keep
-    // unread bytes even when the new link is Aware and needs no batching.
+    // unread bytes even when moving between Aware and Bluetooth.
     fun transport(method: Transport) {
         maxBytes = when (method) {
             Transport.CLASSIC -> CLASSIC_ACK_LIMIT
@@ -27,6 +30,32 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
             Transport.AUTO -> error("Active transport required")
         }
         coded = method == Transport.CODED
+        aware = method == Transport.AWARE
+    }
+
+    // PeerWire has validated the first packet. On Aware, extend it with
+    // consecutive whole IPv4 frames already in memory. Never refill, skip
+    // a bad header, or split a frame to reach the byte or packet cap.
+    fun appendFrames(packet: ByteArray, size: Int): Int {
+        if (!aware) return appendAcks(packet, size)
+        awarePackets = 1
+        val limit = minOf(AWARE_BYTES, packet.size) - size
+        if (limit < 20 || count - pos < 20) return size
+        val bytes = buf ?: return size
+        val end = minOf(count, pos + limit)
+        var next = pos
+        while (awarePackets < AWARE_PACKETS && end - next >= 20) {
+            val n = Frames.completeSize(bytes, next, end)
+            if (n == 0) break
+            next += n
+            awarePackets++
+        }
+        val extra = next - pos
+        if (extra > 0) {
+            bytes.copyInto(packet, size, pos, next)
+            pos = next
+        }
+        return size + extra
     }
 
     fun takeBufferedAck(accept: (ByteArray, Int) -> Boolean) {
@@ -99,6 +128,8 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
     companion object {
         const val ACK_SIZE = 40
         const val CLASSIC_ACK_LIMIT = 8 * ACK_SIZE
+        private const val AWARE_BYTES = 32 * 1024
+        private const val AWARE_PACKETS = 32
         private const val MAX_SKIPPED = 2
 
         // The caller has validated the complete IPv4 frame. Options on the

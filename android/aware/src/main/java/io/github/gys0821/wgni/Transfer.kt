@@ -129,7 +129,10 @@ internal data class TrafficSample(
     val tcpAckStalls: Long = 0,
     val tcpDrops: TcpDropStats? = null,
     val tunDelivered: Long? = null,
-    val tunDrain: TunDrainStats? = null
+    val tunDrain: TunDrainStats? = null,
+    val awareWrites: Long? = null,
+    val awarePackets: Long? = null,
+    val awareTunTcp: Long? = null
 )
 
 internal class Transfer(
@@ -213,6 +216,9 @@ internal class Transfer(
     // The UI can sample without acquiring any socket or TUN locks, even if a
     // packet has been blocked for several seconds.
     @Volatile private var sent = 0L
+    @Volatile private var awareWrites = 0L
+    @Volatile private var awarePackets = 0L
+    @Volatile private var awareTunTcp = 0L
     @Volatile private var received = 0L
     @Volatile private var filtered = 0L
     @Volatile private var dropped = 0L
@@ -264,6 +270,9 @@ internal class Transfer(
             tcpDrops = tcpDrops,
             tunDrain = tunnel?.drainStats()?.takeIf { it.discarded > 0 || it.emptied > 0 },
             tunDelivered = if (tunRetry != null) tunDelivered else null,
+            awareWrites = if (bluetoothTransport == null) awareWrites else null,
+            awarePackets = if (bluetoothTransport == null) awarePackets else null,
+            awareTunTcp = if (bluetoothTransport == null && tunRetry != null) awareTunTcp else null,
             relayReused = relayReused,
             classicSplits = batcher?.splitPackets ?: 0L,
             tcpAckStalls = dropWatch?.stalled()?.toLong() ?: 0L
@@ -420,11 +429,18 @@ internal class Transfer(
         writingSince = nowMs()
         try {
             val peer = wire
-            if (peer == null) {
+            val bytes = if (peer == null) {
                 output.write(packet, 0, size)
-                sent += size
+                size
             } else {
-                sent += peer.write(packet, size)
+                peer.write(packet, size, relay)
+            }
+            if (bytes > 0) {
+                sent += bytes
+                if (bluetoothTransport == null) {
+                    awarePackets += if (peer != null && relay != null) relay.awarePackets else 1
+                    awareWrites++
+                }
             }
         } finally {
             writingSince = Long.MIN_VALUE
@@ -878,6 +894,7 @@ internal class Transfer(
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
+            if (bluetoothTransport == null && packet[9].toInt() == 6) awareTunTcp++
             if (!attempt.write(packet, size)) {
                 // Classic and Wi-Fi have a resolver monitor but no LE cache.
                 val dns = dnsMonitor?.isReply(packet, size) ?: (dnsCache?.isReply(packet, size) == true)

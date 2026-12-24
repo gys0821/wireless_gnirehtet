@@ -196,6 +196,21 @@ class TransferSessionTest {
                                 if (transport != null) assertEquals(0L, host.sample().ackSavedBytes)
                                 assertEquals(bytes + tcp.size, guest.sample().sent)
                                 assertEquals(5 * bytes + tcp.size, guest.sample().received)
+                                if (transport == null) {
+                                    assertEquals(2L, guest.sample().awareWrites)
+                                    assertEquals(2L, guest.sample().awarePackets)
+                                    assertEquals(1L, guest.sample().awareTunTcp)
+                                    assertNull(host.sample().awareTunTcp)
+                                    val down = host.sample()
+                                    assertEquals(6L, down.awarePackets)
+                                    // Socket read boundaries vary. Legacy links never group.
+                                    assertTrue(requireNotNull(down.awareWrites) in 2L..6L)
+                                    if (!enhanced) assertEquals(6L, down.awareWrites)
+                                } else for (sample in listOf(host.sample(), guest.sample())) {
+                                    assertNull(sample.awareWrites)
+                                    assertNull(sample.awarePackets)
+                                    assertNull(sample.awareTunTcp)
+                                }
                                 assertNull(quality.poll())
                                 assertNull(tun.incoming.poll())
                                 if (round == 0) {
@@ -217,6 +232,10 @@ class TransferSessionTest {
                                 assertEquals(2L, guest.sample().dropped)
                                 assertEquals(1L, guest.sample().tunTcpRefused)
                                 assertEquals(1L, guest.sample().tunTcpRecovered)
+                                if (transport == null) {
+                                    // One earlier TCP, ten more in round zero, one retried once.
+                                    assertEquals(if (round == 0) 12L else 2L, guest.sample().awareTunTcp)
+                                }
                                 assertEquals(0L, guest.sample().tunTcpDropped)
                                 assertNull(guest.sample().tcpDrops)
                                 assertNotNull(guest.sample().tunAgeMs)

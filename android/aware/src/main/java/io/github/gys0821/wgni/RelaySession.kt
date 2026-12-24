@@ -105,6 +105,8 @@ internal class RelaySession(private val socket: Socket, val id: Int) {
                 }
                 step = Fault.PEER_WRITE
                 cache.transport(path.method)
+                // Any buffered frames appended here belong to this same path.
+                // MOVE waits for the entire write and its byte accounting.
                 path.forward(packet, n, cache)
                 synchronized(lock) {
                     forwarding = false
