@@ -76,7 +76,7 @@
     <string name="log_probe_skipped">Internet check skipped</string>
     <string name="diag_rate">Recent · Sent %1$s/s  ·  Received %2$s/s</string>
     <string name="diag_aware_rate">IPv4 over 5–10 s · Sent %1$.3f Mbps · Received %2$.3f Mbps\nIncludes headers and retransmissions. File throughput requires a separate measurement.</string>
-    <string name="diag_aware_writes">IPv4 sent · %1$d packets in %2$d local socket writes · %3$.2f packets/write</string>
+    <string name="diag_aware_writes">IPv4 packets sent %1$d · Local socket writes %2$d · Packets per write %3$.2f</string>
     <string name="diag_aware_tun">VPN (TUN) · %1$d TCP packets · %2$.3f%% initially refused</string>
     <string name="diag_aware_tun_results">Of initially refused TCP packets · %1$.2f%% recovered · %2$.2f%% dropped</string>
     <string name="log_technical">Connection details</string>
