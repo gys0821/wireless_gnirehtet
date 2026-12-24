@@ -96,6 +96,8 @@
     <string name="diag_tun_tcp_drops">VPN 丢弃的 TCP 包 · SYN-ACK %1$d 个，纯 ACK %2$d 个，数据 %3$d 个，FIN/RST %4$d 个，其他 %5$d 个</string>
     <string name="diag_classic_acks">经典蓝牙已发送 %1$d 个 TCP ACK · 最大延迟 %2$d 毫秒</string>
     <string name="diag_classic_ack_delay">经典蓝牙 ACK 发送延迟（最近 %1$d 个）· P95 %2$d 毫秒 · P99 %3$d 毫秒</string>
+    <string name="diag_buffered_acks">中继缓冲区 · 已提前发送 %1$d 个 ACK</string>
+    <string name="diag_tun_drain">VPN 重新连接 · 丢弃 %1$d 个包 · 达到 1,024 个包 %2$d 次 · 清空 %3$d 次 · 中止 %4$d 次</string>
     <string name="diag_queue_bytes">发送队列 · 已排队 %1$d 字节 · 目标上限 %2$d 字节</string>
     <string name="diag_queue_peak">队列峰值 %1$d 字节 · 正在发送 %2$d 字节</string>
     <string name="diag_queue_wait">正在等待入队 · %1$d 毫秒</string>

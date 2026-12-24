@@ -318,6 +318,7 @@ internal class LogText(private val context: Context) {
         }
         t.queue?.let { q ->
             add(text(R.string.diag_queue_bytes, q.queuedBytes, q.limit))
+            if (q.bufferedAcks > 0) add(text(R.string.diag_buffered_acks, q.bufferedAcks))
             add(text(R.string.diag_queue_peak, q.maxQueuedBytes, q.inFlightBytes))
             if (q.waits > 0) {
                 add(text(R.string.diag_queue_waits, q.waits, q.maxMs))
@@ -393,6 +394,9 @@ internal class LogText(private val context: Context) {
                 add(text(R.string.diag_filtered, it.filtered))
             } else {
                 it.tunAgeMs?.let { ms -> add(text(R.string.diag_tun_age, ms)) }
+                it.tunDrain?.let { drain ->
+                    add(text(R.string.diag_tun_drain, drain.discarded, drain.reachedLimit, drain.emptied, drain.aborted))
+                }
                 it.tunDelivered?.let { bytes -> add(text(R.string.diag_tun_delivered, bytes)) }
                 if (it.tunTcpRefused > 0) add(text(R.string.diag_tun_tcp_refused, it.tunTcpRefused))
                 if (it.tcpAckStalls > 0) add(text(R.string.diag_tcp_ack_stalls, it.tcpAckStalls))

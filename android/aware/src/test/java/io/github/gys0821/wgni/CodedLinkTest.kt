@@ -32,6 +32,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowBluetoothDevice
 import org.robolectric.shadows.ShadowBluetoothGatt
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
@@ -491,6 +492,18 @@ class CodedLinkTest {
             assertFalse(current.canRediscover)
             channels.single().close()
         }
+    }
+
+    @Test fun phyReadAfterDeepSleepCannotOpenAChannelPastItsOriginalDeadline() {
+        withGatt { gatt, radio ->
+            ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(10))
+            assertFalse(current.confirmingPath)
+            radio.gattCallback.onPhyRead(gatt, PHY_LE_CODED, PHY_LE_CODED, 0)
+            assertTrue(radio.isClosed)
+            assertTrue(current.canRediscover)
+            assertTrue(channels.isEmpty())
+        }
+        assertEquals(listOf(Fault.BT_PHY), failures)
     }
 
     @Test fun silentGattGetsOneFreshHandleAndTheSecondTimeoutAllowsDiscovery() {

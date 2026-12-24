@@ -28,6 +28,8 @@ internal class AutoProvider(
     private val boost: () -> Unit = {},
     private val companionRequested: () -> Unit = {},
     private val assisted: (Transport, Transport) -> Unit = { _, _ -> },
+    private val allowSetup: () -> Boolean = { true },
+    private val recoveryExpired: () -> Boolean = { false },
     private val previous: () -> Transfer? = { null }
 ) : Closeable {
     init {
@@ -111,6 +113,7 @@ internal class AutoProvider(
 
         // Identity, not just method, distinguishes callbacks from a prior retry.
         private fun current() = candidates[method] === this && (winner == null || winner === this)
+        private fun pending() = current() && allowSetup()
 
         fun setStandby(fast: Boolean) {
             (link as? CodedLink)?.setStandby(fast)
@@ -118,7 +121,7 @@ internal class AutoProvider(
         }
 
         fun start() {
-            if (!current()) return
+            if (!pending()) return
             try {
                 if (method == Transport.AWARE) {
                     val aware = AwareLink(context, main, true, credential,
@@ -128,7 +131,7 @@ internal class AutoProvider(
                         },
                         progress = ::negotiating, waitingReply = {}, rediscover = { fault(it) },
                         ready = { network, local, peer ->
-                            if (current() && transfer == null) {
+                            if (pending() && transfer == null) {
                                 val upgraded = (link as AwareLink).enhanced
                                 if (direct && !upgraded) fault(Fault.WINDOW_CHANGED)
                                 else newTransfer(upgraded).start(true, network, local, peer)
@@ -136,6 +139,7 @@ internal class AutoProvider(
                         },
                         fail = { stop(it) }, disconnected = { fault(it) })
                     link = aware
+                    aware.allowSetup = ::pending
                     aware.start()
                 } else {
                     val id = BluetoothProtocol.serviceId(method, credential)
@@ -148,6 +152,7 @@ internal class AutoProvider(
                     } else {
                         val coded = CodedLink(context, main, true, id, ::negotiating, ::ready, ::fault)
                         link = coded
+                        coded.allowSetup = ::pending
                         if (direct) coded.setStandby(fastStandby)
                         coded.start()
                     }
@@ -160,13 +165,13 @@ internal class AutoProvider(
         }
 
         private fun negotiating() {
-            if (!current()) return
+            if (!pending()) return
             if (method == Transport.AWARE) main.postDelayed(timeout, 120_000L)
             progress(method)
         }
 
         private fun ready(socket: BluetoothSocket) {
-            if (!current() || transfer != null) {
+            if (!pending() || transfer != null) {
                 runCatching { socket.close() }
                 return
             }
@@ -197,6 +202,7 @@ internal class AutoProvider(
                 onCompanion = { onWinner(companionRequested) },
                 offers = methods, admit = ::admit, standby = issued,
                 previous = if (direct) previous() else null,
+                recoveryExpired = recoveryExpired,
                 moveClock = android.os.SystemClock::elapsedRealtime,
                 active = { onWinner {
                     main.removeCallbacks(timeout)

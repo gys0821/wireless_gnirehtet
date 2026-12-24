@@ -17,24 +17,26 @@ internal class CodedQueueBudget {
     private var busyMs = 0L
     private var writes = 0
     private var fastWindows = 0
-    private var lastEnd = Long.MIN_VALUE
+    private var lastDataEnd = Long.MIN_VALUE
     private var smallBytes = 0
     private var smallMs = 0L
     private var smallWrites = 0
 
     fun wrote(bytes: Int, elapsedMs: Long, data: Boolean = true, startMs: Long = 0L) {
-        if (lastEnd != Long.MIN_VALUE && startMs - lastEnd >= IDLE_MS) {
+        // An intervening ACK, DNS or SYN-ACK neither contributes to a
+        // DATA sample nor resets the silence measured since the last one.
+        if (!data) return
+        if (lastDataEnd != Long.MIN_VALUE && startMs - lastDataEnd >= IDLE_MS) {
             clearSmall()
             volume = 0
             busyMs = 0
             writes = 0
             fastWindows = 0
         }
-        lastEnd = startMs + elapsedMs
+        lastDataEnd = startMs + elapsedMs
         val elapsed = elapsedMs.coerceIn(0L, 60_000L)
-        // A short DATA burst counts only after consecutive writes have
-        // carried a full sample. ACK, DNS and SYN-ACK never contribute.
-        if (data && bytes < BULK) {
+        // Count a short DATA burst only after it carries a full sample.
+        if (bytes < BULK) {
             smallBytes += bytes
             smallMs += elapsed
             smallWrites++
@@ -42,13 +44,12 @@ internal class CodedQueueBudget {
             volume += smallBytes
             busyMs += smallMs
             writes += smallWrites
-        } else if (data) {
+        } else {
             volume += bytes
             busyMs += elapsed
             writes++
         }
         clearSmall()
-        if (!data) return
         // A single long write may just be a scheduling pause. Cap the
         // sample volume too, since buffered writes can finish in < 1 ms.
         if (writes < 2 || (busyMs < 1_000 && volume < MAX)) return

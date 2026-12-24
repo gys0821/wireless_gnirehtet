@@ -35,7 +35,8 @@ class CodedSenderTest {
     // Only the first record blocks. Queue all competing traffic before
     // releasing it, independent of thread scheduling or device speed.
     private fun blocked(
-        host: Boolean, initial: ByteArray = first, firstWrite: ByteArray = initial, action: CodedSender.() -> Unit
+        host: Boolean, initial: ByteArray = first, firstWrite: ByteArray = initial, maxTx: Int? = null,
+        action: CodedSender.() -> Unit
     ) {
         var writingFirst = true
         CodedSender(host, { buf, n, saved ->
@@ -45,7 +46,7 @@ class CodedSenderTest {
                 check(resume.tryAcquire(5, SECONDS))
             }
             n
-        }, { errors.add(it) }, now::get).use { sender ->
+        }, { errors.add(it) }, now::get, maxTx).use { sender ->
             try {
                 sender.enqueue(initial, initial.size)
                 expect(firstWrite)
@@ -56,6 +57,188 @@ class CodedSenderTest {
             }
         }
         assertNull(errors.poll())
+    }
+
+    private fun CodedSender.awaitDrain() {
+        val until = System.nanoTime() + SECONDS.toNanos(3)
+        while (!isDrained() && System.nanoTime() < until) Thread.sleep(1)
+        assertTrue("Sender did not drain: $errors", isDrained())
+        assertEquals(0, outstandingBytes())
+        assertNull(writes.poll())
+    }
+
+    // Warm up the adaptive cap and then stop every subsequent write until
+    // the test releases it. All competing packets arrive at known boundaries.
+    private fun slowLink(action: CodedSender.() -> Unit) {
+        var warmup = 4
+        CodedSender(true, { buf, n, saved ->
+            if (warmup-- > 0) now.addAndGet(1000)
+            else {
+                writes.add(buf.copyOf(n) to saved)
+                check(resume.tryAcquire(5, SECONDS))
+            }
+            n
+        }, { errors.add(it) }, now::get).use { sender ->
+            try {
+                val warm = relayTcpPacket(1024)
+                repeat(4) { sender.enqueue(warm, warm.size) }
+                sender.awaitDrain()
+                assertEquals(768, sender.tcpLimit)
+                assertEquals(4096, sender.queueStats().limit)
+                sender.action()
+            } finally {
+                sender.close()
+                resume.release()
+            }
+        }
+        assertNull(errors.poll())
+    }
+
+    private fun slowParts(packet: ByteArray) = buildList {
+        var ms = 0L
+        val splitter = CodedTcp { ms }
+        val warm = relayTcpPacket(1024)
+        repeat(4) { splitter.forward(warm, warm.size) { _, _ -> ms += 1000 } }
+        splitter.forward(packet, packet.size) { part, n -> add(part.copyOf(n)) }
+    }
+
+    private fun udp(size: Int, id: Int = 1) = codedDnsPacket(true, id, size).apply {
+        ByteBuffer.wrap(this).putShort(20, 443)
+    }
+
+    @Test fun alignedFirstSegmentEarnsATurnEvenIfItIsShorterThanTheCap() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp(251).forward(large, large.size) { part, n -> parts.add(part.copyOf(n)) }
+        assertEquals(1488, parts.first().size)
+        blocked(true, large, parts.first(), maxTx = 251) {
+            val reply = udp(100)
+            enqueue(reply, reply.size)
+            resume.release()
+            expect(reply)
+            parts.drop(1).forEach { expect(it) }
+            awaitDrain()
+        }
+    }
+
+    @Test fun udpMayUseOneMtuEvenAtTheMinimumTcpCapAndPaysItsWholeSize() = slowLink {
+        val original = relayTcpPacket(4136)
+        val parts = slowParts(original)
+        val first = udp(1228)
+        val second = udp(1228, 2)
+        enqueue(original, original.size)
+        expect(parts[0])
+        listOf(first, second).forEach { enqueue(it, it.size) }
+        // The second packet must wait for another whole quantum of lag.
+        val order = listOf(first, parts[1], parts[2], second) + parts.drop(3)
+        for (next in order) {
+            resume.release()
+            expect(next)
+        }
+        resume.release()
+        awaitDrain()
+        assertEquals(1L, splitPackets)
+        assertEquals(7L, queueStats().packets)
+    }
+
+    @Test fun independentTcpCanPauseForControlsAndResumeAtTheFifoHead() = slowLink {
+        val original = relayTcpPacket(4136)
+        val other = packet(1500, 444, 0x18)
+        val parts = slowParts(original)
+        val turns = slowParts(other)
+        enqueue(original, original.size)
+        expect(parts[0])
+        enqueue(other, other.size)
+        resume.release()
+        expect(turns[0])
+        val originalLeft = original.size - (768 - 40)
+        assertEquals(originalLeft + other.size, queueStats().inFlightBytes)
+        assertEquals(0, queueStats().queuedBytes)
+        assertEquals(originalLeft + other.size, outstandingBytes())
+        assertFalse(isDrained())
+        val ownAck = packet(40, 444)
+        val independent = packet(40, 445)
+        val synAck = packet(40, 446, 0x12)
+        val query = codedDnsPacket(false)
+        observeQuery(query, query.size)
+        val dns = codedDnsPacket(true)
+        val controls = listOf(ownAck, dns, synAck, independent)
+        controls.forEach { enqueue(it, it.size) }
+        resume.release()
+        expect(parts[1])
+        assertEquals(other.size - (768 - 40) + controls.sumOf { it.size }, queueStats().queuedBytes)
+        assertEquals(originalLeft, queueStats().inFlightBytes)
+        assertEquals(6L, queueStats().packets)
+        val expected = listOf(independent, parts[2], dns, parts[3], synAck, parts[4],
+            turns[1], parts[5], turns[2], ownAck)
+        for (next in expected) {
+            resume.release()
+            expect(next)
+        }
+        resume.release()
+        awaitDrain()
+        assertEquals(2L, splitPackets)
+        assertEquals(10L, queueStats().packets)
+        assertEquals(2L, ackDelay()?.count)
+        assertEquals(1L, ackDelay()?.prioritized)
+    }
+
+    @Test fun corruptTcpAndOversizedUdpRemainWholeAndFifo() = slowLink {
+        val original = relayTcpPacket(4136)
+        val parts = slowParts(original)
+        val corrupt = packet(769, 444).apply { this[40] = 0 }
+        val tooLarge = udp(1501)
+        enqueue(original, original.size)
+        expect(parts.first())
+        enqueue(corrupt, corrupt.size)
+        enqueue(tooLarge, tooLarge.size)
+        for (next in parts.drop(1) + listOf(corrupt, tooLarge)) {
+            resume.release()
+            expect(next)
+        }
+        resume.release()
+        awaitDrain()
+        assertEquals(1L, splitPackets)
+    }
+
+    @Test fun completedPromotedSegmentFreesOnlyItsPayloadAndWakesTheBlockedProducer() = slowLink {
+        val original = relayTcpPacket(4136)
+        val other = packet(1500, 444)
+        val filler = packet(2500, 443)
+        val held = packet(600, 443)
+        val parts = slowParts(original)
+        val turns = slowParts(other)
+        enqueue(original, original.size)
+        expect(parts[0])
+        enqueue(other, other.size)
+        enqueue(filler, filler.size)
+        resume.release()
+        expect(turns[0])
+        val producer = FutureTask { enqueue(held, held.size) }
+        thread(isDaemon = true) { producer.run() }
+        val until = System.nanoTime() + SECONDS.toNanos(3)
+        while (queueWaitMs() == 0L && !producer.isDone && System.nanoTime() < until) {
+            now.incrementAndGet()
+            Thread.sleep(1)
+        }
+        assertTrue(queueWaitMs() > 0)
+        val before = original.size - (768 - 40) + other.size + filler.size + held.size
+        assertEquals(before, outstandingBytes())
+        resume.release()
+        expect(parts[1])
+        producer.get(3, SECONDS)
+        assertEquals(before - (768 - 40), outstandingBytes())
+        assertEquals(3872, queueStats().queuedBytes)
+        assertEquals(1L, queueStats().waits)
+        val order = listOf(turns[1], parts[2], turns[2]) + parts.drop(3) + slowParts(filler) + listOf(held)
+        for (next in order) {
+            resume.release()
+            expect(next)
+        }
+        resume.release()
+        awaitDrain()
+        assertEquals(3L, splitPackets)
+        assertEquals(8L, queueStats().packets)
     }
 
     @Test fun queuedPredecessorBlocksOwnAckButNotAnotherFlowAndDataGetsATurn() = blocked(false) {
@@ -184,7 +367,7 @@ class CodedSenderTest {
     @Test fun slowPromotedWriteShrinksSegmentLimitWithoutOverwritingPinnedPacket() {
         val large = relayTcpPacket(5400)
         val competing = packet(1500, 444)
-        val tooBig = packet(1100, 445)
+        val medium = packet(1100, 445)
         val small = packet(100, 446)
         var count = 0
         CodedSender(true, { buf, n, saved ->
@@ -195,7 +378,7 @@ class CodedSenderTest {
         }, { errors.add(it) }, now::get).use { sender ->
             sender.enqueue(large, large.size)
             val head = requireNotNull(writes.poll(3, SECONDS)).first
-            listOf(competing, tooBig, small).forEach { sender.enqueue(it, it.size) }
+            listOf(competing, medium, small).forEach { sender.enqueue(it, it.size) }
             resume.release()
             expect(competing)
             // Two slow writes bring the limit to 1024. Build the remaining
@@ -210,9 +393,14 @@ class CodedSenderTest {
             }
             assertArrayEquals(parts.first(), head)
             expect(parts[1])
+            val turns = mutableListOf<ByteArray>()
+            reference.forward(medium, medium.size) { buf, n -> turns.add(buf.copyOf(n)) }
+            expect(turns[0])
+            expect(parts[2])
             expect(small)
-            parts.drop(2).forEach { expect(it) }
-            reference.forward(tooBig, tooBig.size) { buf, n -> expect(buf.copyOf(n)) }
+            expect(parts[3])
+            expect(turns[1])
+            parts.drop(4).forEach { expect(it) }
             assertEquals(1024, sender.tcpLimit)
         }
         assertNull(errors.poll())
@@ -455,7 +643,7 @@ class CodedSenderTest {
             val update = sealRelayPacket(ack.clone().apply { this[35] = 5 })
             val left = behindFullQueue(held, ack + update) {
                 assertEquals(3, pending())
-                assertEquals(QueueStats(32768, 32808, 32808, 16384, packets = 1), queueStats())
+                assertEquals(QueueStats(32768, 32808, 32808, 16384, packets = 1, bufferedAcks = 1), queueStats())
                 assertEquals(32808 + 16384 + held.size, outstandingBytes())
                 resume.release()
             }
@@ -488,6 +676,30 @@ class CodedSenderTest {
             parts.drop(1).forEach { expect(it) }
             repeat(3) { parts.forEach { expect(it) } }
             assertEquals(1L, ackDelay()?.prioritized)
+        }
+    }
+
+    @Test fun fullQueueFindsOneIndependentAckThroughTwoBufferedDataPackets() {
+        val large = relayTcpPacket(16_384)
+        val parts = mutableListOf<ByteArray>()
+        CodedTcp().forward(large, large.size) { buf, n -> parts.add(buf.copyOf(n)) }
+        blocked(true, large, parts.first()) {
+            repeat(2) { enqueue(large, large.size) }
+            val prefix = packet(100, 443) + packet(100, 444)
+            val ack = packet(40, 445)
+            val update = sealRelayPacket(ack.clone().apply { this[35] = 42 })
+            val left = behindFullQueue(large, prefix + ack + update) {
+                assertEquals(1L, queueStats().bufferedAcks)
+                assertEquals(3, pending())
+                resume.release()
+            }
+            assertArrayEquals(prefix + update, left)
+            expect(ack)
+            parts.drop(1).forEach { expect(it) }
+            repeat(3) { parts.forEach { expect(it) } }
+            awaitDrain()
+            assertEquals(1L, queueStats().bufferedAcks)
+            assertEquals(1L, queueStats().waits)
         }
     }
 
@@ -640,14 +852,19 @@ class CodedSenderTest {
     }
 
     @Test fun steadySmallDataAdjustsTheQueueOnBothSidesOfTheOldSizeCutoff() {
-        for (size in listOf(700, 749, 750)) {
+        for (size in listOf(700, 749, 750)) for (mixed in listOf(false, true)) {
             val data = relayTcpPacket(size)
-            CodedSender(true, { _, n, _ -> now.addAndGet(500); n }, { errors.add(it) }, now::get).use { sender ->
-                repeat(32) { sender.enqueue(data, data.size) }
-                val until = System.nanoTime() + SECONDS.toNanos(3)
-                while (!sender.isDrained() && System.nanoTime() < until) Thread.sleep(1)
-                assertTrue(sender.isDrained())
-                assertEquals(32L, sender.queueStats().packets)
+            val ack = packet(40, 443)
+            CodedSender(true, { _, n, _ ->
+                now.addAndGet(if (n == 40) 40 else 500)
+                n
+            }, { errors.add(it) }, now::get).use { sender ->
+                repeat(32) {
+                    sender.enqueue(data, data.size)
+                    if (mixed) sender.enqueue(ack, ack.size)
+                }
+                sender.awaitDrain()
+                assertEquals(if (mixed) 64L else 32L, sender.queueStats().packets)
                 assertEquals(4096, sender.queueStats().limit)
             }
         }

@@ -44,6 +44,7 @@ class BluetoothProtocolTest {
         var writeBuffer: ByteArray? = null
         var readBuffer: ByteArray? = null
         var reads = 0
+        var onRecord: (() -> Unit)? = null
         var maxRead = 3
         var interruptWrite = false
         override fun write(b: Int) = write(byteArrayOf(b.toByte()))
@@ -64,6 +65,7 @@ class BluetoothProtocolTest {
             private var part = byteArrayOf().inputStream()
             private fun current(): InputStream {
                 if (part.available() == 0) {
+                    onRecord?.invoke()
                     val bytes = pending.poll(2, TimeUnit.SECONDS) ?: throw AssertionError("Missing bytes")
                     part = bytes.inputStream()
                 }
@@ -179,6 +181,49 @@ class BluetoothProtocolTest {
                 }
                 assertFalse(s.a.toString().contains(passphrase))
                 assertFalse(s.b.toString().contains(passphrase))
+            }
+        }
+    }
+
+    @Test fun slowVerifiedDatagramHasOneBoundedGracePeriod() {
+        for (lastAt in listOf(84_000L, 95_000L)) {
+            val session = Session(Transport.CODED)
+            val timer = PeerWireTest.Timer()
+            val data = ByteArray(65535).apply {
+                this[0] = 0x45
+                this[2] = -1
+                this[3] = -1
+                this[9] = 17
+                this[24] = -1
+                this[25] = -21
+            }
+            session.a.output.write(data)
+            session.toB.maxRead = Int.MAX_VALUE
+            var expired = false
+            var record = 0
+            PeerWire(session.b, { expired = true }, { fail() }, { timer.now }, timer, coded = true).use { wire ->
+                wire.start()
+                session.toB.onRecord = {
+                    record++
+                    if (record == 4) {
+                        assertEquals(63000L, wire.lastResponseMs())
+                        timer.advanceTo(80_000)
+                        assertFalse(expired)
+                        timer.advanceTo(lastAt)
+                        if (expired) throw IOException("Closed at limit")
+                    } else timer.advanceTo(record * 21_000L)
+                }
+                val buf = ByteArray(data.size)
+                if (lastAt == 84_000L) {
+                    assertEquals(data.size, wire.read(buf))
+                    assertArrayEquals(data, buf)
+                    assertEquals(0L, wire.lastResponseMs())
+                    assertFalse(expired)
+                } else {
+                    assertThrows(IOException::class.java) { wire.read(buf) }
+                    assertTrue(expired)
+                }
+                assertEquals(4, record)
             }
         }
     }

@@ -59,18 +59,39 @@ internal class AndroidTun(private val tun: ParcelFileDescriptor) : TunDevice {
     override fun close() = tun.close()
 }
 
+// Session totals for fresh attaches only. Ordinary disconnected reads and
+// packet-preserving moves do not count as attempts to empty a stale queue.
+internal data class TunDrainStats(
+    val discarded: Long = 0, val reachedLimit: Long = 0, val emptied: Long = 0, val aborted: Long = 0
+)
+
 // B owns one VPN for the whole user session. Each peer connection gets a
 // short-lived handle. Closing a stale handle cannot detach a later connection.
 internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) : Closeable {
+    private companion object {
+        const val DRAIN_PACKETS = 1024
+    }
+
+    private class Drain {
+        val ready = CountDownLatch(1)
+        var discarded = 0
+    }
+
     private val state = Object()
     private val opening = Any()
     private var closed = false
     private var tun: TunDevice? = null
     private var current: Attempt? = null
     private var output: ((ByteArray, Int) -> Unit)? = null
-    private var flush: CountDownLatch? = null
+    private var flush: Drain? = null
+    @Volatile private var discarded = 0L
+    @Volatile private var reachedLimit = 0L
+    @Volatile private var emptied = 0L
+    @Volatile private var aborted = 0L
     private var pausedBy: Any? = null
     private var sending = false
+
+    fun drainStats() = TunDrainStats(discarded, reachedLimit, emptied, aborted)
 
     fun attempt(continuation: Any? = null) = synchronized(state) {
         check(!closed && current == null)
@@ -114,7 +135,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                 tun == null
             }
             val device = if (first) open() ?: throw IOException("VPN denied") else null
-            val ready = if (first || continuation != null) null else CountDownLatch(1)
+            val pending = if (first || continuation != null) null else Drain()
             synchronized(state) {
                 if (current !== this) {
                     device?.close()
@@ -124,7 +145,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                 // consume packets accumulated during the brief pause.
                 continuation?.let { check(pausedBy === it) }
                 output = send
-                flush = ready
+                flush = pending
                 continuation?.let { resume(it) }
                 continuation = null
                 if (device != null) {
@@ -132,7 +153,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                     thread(name = "WGNI TUN") { readPackets(device) }
                 }
             }
-            ready?.await()
+            pending?.ready?.await()
             synchronized(state) { checkCurrent() }
         }
 
@@ -151,7 +172,6 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
 
     private fun readPackets(device: TunDevice) {
         val packet = ByteArray(65535)
-        var dropped = 0
         var drain = false
         try {
             while (true) {
@@ -162,21 +182,30 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                 val send = synchronized(state) {
                     while (!closed && pausedBy != null) state.wait()
                     if (closed) return
-                    val ready = flush
-                    size = if (readable || ready != null) device.read(packet) else 0
+                    val pending = flush
+                    size = if (readable || pending != null) device.read(packet) else 0
                     drain = size > 0
-                    if (ready == null) {
-                        dropped = 0
+                    if (pending == null) {
                         sending = size > 0 && output != null
                         output
                     } else {
-                        // Drain any backlog before switching peers. Bound the
-                        // drain so a continuously busy app cannot starve recovery.
-                        if (size == 0 || ++dropped >= 1024) {
+                        // Only EAGAIN proves the old backlog is gone. Permit
+                        // one extra batch and a final nonblocking probe. If a
+                        // busy producer still fills it, fail only this attach
+                        // and keep draining offline for the next attempt.
+                        if (size == 0) {
+                            emptied++
                             flush = null
-                            dropped = 0
-                            drain = false
-                            ready.countDown()
+                            pending.ready.countDown()
+                        } else {
+                            discarded++
+                            when (++pending.discarded) {
+                                DRAIN_PACKETS -> reachedLimit++
+                                2 * DRAIN_PACKETS + 1 -> {
+                                    aborted++
+                                    disconnect()
+                                }
+                            }
                         }
                         null
                     }
@@ -202,7 +231,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
     fun disconnect() = synchronized(state) {
         current = null
         output = null
-        flush?.countDown()
+        flush?.ready?.countDown()
         flush = null
     }
 

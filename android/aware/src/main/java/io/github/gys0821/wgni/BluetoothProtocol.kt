@@ -127,6 +127,9 @@ internal object BluetoothProtocol {
         }
     }
 
+    // Progress hints are restricted to plaintext from fully verified records.
+    internal abstract class VerifiedInput : InputStream()
+
     private class Records(private val raw: PeerStream) {
         @Volatile private var failed = false
 
@@ -146,7 +149,7 @@ internal object BluetoothProtocol {
 
         // Keep separate stream locks and buffers so a blocked read cannot
         // stall writes. Cipher input, output and caller data never overlap.
-        fun input(key: SecretKeySpec) = object : InputStream() {
+        fun input(key: SecretKeySpec) = object : VerifiedInput() {
             private val receive = Direction(key, Cipher.DECRYPT_MODE)
             private val encrypted = ByteArray(MAX_RECORD + RECORD_OVERHEAD)
             private var cursor = 0

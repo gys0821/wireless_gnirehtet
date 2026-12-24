@@ -28,7 +28,7 @@ internal class DnsCache(
         val payload: ByteArray, val ednsLimit: Int, val expiresAt: Long, val ttlOffsets: List<Int>
     )
 
-    private data class Pending(var requestedAt: Long, var sentAt: Long? = null) {
+    private data class Pending(var requestedAt: Long, var sentAt: Long? = null, var mayCopy: Boolean = true) {
         fun expired(now: Long) = now - maxOf(requestedAt, sentAt ?: requestedAt) >= IN_FLIGHT_EXPIRE_MS
     }
 
@@ -70,25 +70,8 @@ internal class DnsCache(
     }
 
     private fun cacheableQuery(packet: ByteArray, size: Int): Query? {
-        val end = queryEnd(packet, size) ?: return null
-        val dstIp = packIp(packet, 16)
-        val flags = word(packet, 30)
-        // RD, optionally CD. Forward requests with other flags or EDNS options unchanged.
-        if (flags != 0x0100 && flags != 0x0110) return null
-        if (word(packet, 34) != 0 || word(packet, 36) != 0) return null
-        val ednsLimit = when (word(packet, 38)) {
-            0 -> if (end == size) 0 else return null
-            1 -> basicEdnsLimit(packet, end, size) ?: return null
-            else -> return null
-        }
-        val key = keyFor(dstIp, packet, end, flags)
-        val waiter = Waiter(
-            clientIp = packIp(packet, 12),
-            clientPort = word(packet, 20),
-            serverIp = dstIp,
-            txId = word(packet, 28)
-        )
-        return Query(key, waiter, ednsLimit)
+        if (!isDnsUdp(packet, size, reply = false) || packIp(packet, 16) !in addresses) return null
+        return parseQuery(packet, size)
     }
 
     // An earlier answer may win the race with the writer. A late callback
@@ -112,7 +95,12 @@ internal class DnsCache(
     }
 
     fun onQuery(packet: ByteArray, size: Int): QueryAction {
-        val (key, waiter, ednsLimit) = cacheableQuery(packet, size) ?: return QueryAction.Forward
+        val query = cacheableQuery(packet, size) ?: return QueryAction.Forward
+        return acceptQuery(query, MAX_WAITERS)
+    }
+
+    private fun acceptQuery(query: Query, capacity: Int): QueryAction {
+        val (key, waiter, ednsLimit) = query
 
         return synchronized(this) {
             if (closed) return@synchronized QueryAction.Forward
@@ -140,7 +128,7 @@ internal class DnsCache(
                 existing.waiters.entries.removeAll { (id, pending) ->
                     id != existing.queued && pending.expired(now)
                 }
-                if (existing.waiters.size >= MAX_WAITERS && waiter !in existing.waiters) {
+                if (existing.waiters.size >= capacity && waiter !in existing.waiters) {
                     return@synchronized QueryAction.Forward
                 }
                 existing.waiters.getOrPut(waiter) { Pending(now) }.requestedAt = now
@@ -157,14 +145,16 @@ internal class DnsCache(
                 return@synchronized QueryAction.Coalesced
             }
 
-            if (inFlight.size < MAX_IN_FLIGHT) {
+            if (capacity > 0 && inFlight.size < MAX_IN_FLIGHT) {
                 inFlight[key] = InFlight(now, ednsLimit, waiter)
             }
             QueryAction.Forward
         }
     }
 
-    fun onReply(packet: ByteArray, size: Int): List<ByteArray> {
+    fun onReply(packet: ByteArray, size: Int) = acceptReply(packet, size, moved = false)
+
+    private fun acceptReply(packet: ByteArray, size: Int, moved: Boolean): List<ByteArray> {
         if (!isReply(packet, size)) return emptyList()
         val srcIp = packIp(packet, 12)
 
@@ -196,14 +186,14 @@ internal class DnsCache(
             // Ignore ambiguous RTTs after retransmission, errors and truncation.
             // Smooth each resolver independently and forget stale observations.
             val sent = flight.sentAt
-            if (sent != null && !flight.retried && (flags and 0x020f == 0 || flags and 0x020f == 3)) {
+            if (!moved && sent != null && !flight.retried && (flags and 0x020f == 0 || flags and 0x020f == 3)) {
                 val elapsed = now - sent
                 val old = timings[srcIp]?.takeIf { now - it.at < IN_FLIGHT_EXPIRE_MS }
                 timings[srcIp] = Timing(if (old == null) elapsed else (3 * old.rttMs + elapsed) / 4, now)
             }
             val dnsPayload = packet.copyOfRange(28, size)
             // TC or nonzero RCODE: deliver to waiters, never reuse for later queries.
-            if ((flags and 0x020f) == 0 && size <= MAX_CACHED_PACKET) {
+            if (!moved && (flags and 0x020f) == 0 && size <= MAX_CACHED_PACKET) {
                 cacheEntry(packet, end, size, dnsPayload, flight.ednsLimit, now)?.let { cache[key] = it }
             }
             val extras = ArrayList<ByteArray>(flight.waiters.size)
@@ -235,7 +225,7 @@ internal class DnsCache(
                     if (waiters.size < 2 || copy.groups.size >= MAX_IN_FLIGHT ||
                         (allowed != null && key.serverIp !in allowed)) return
                     val live = waiters.filterValues { !it.expired(now) }
-                    if (live.size < 2 || live.values.none { it.sentAt != null }) return
+                    if (live.size < 2 || live.values.none { it.mayCopy } || live.values.none { it.sentAt != null }) return
                     copy.groups.add(Group(key, limit, live.mapValuesTo(LinkedHashMap()) { it.value.copy() }))
                 }
                 if (cache != null) synchronized(cache) {
@@ -250,33 +240,72 @@ internal class DnsCache(
             }
         }
 
-        // A new request owns its tuple and transaction ID. It follows the new
-        // link's normal policy and must not receive a synthetic stale reply.
-        @Synchronized fun onQuery(packet: ByteArray, size: Int) {
-            if (groups.isEmpty() || !isDnsUdp(packet, size, reply = false) || packet[30] < 0) return
+        // Serialize reassignment with reply matching on both links. The new
+        // request owns its tuple, but an identical retry of a sent request
+        // remains evidence for the other old callers until its original expiry.
+        @JvmOverloads @Synchronized fun onQuery(
+            packet: ByteArray, size: Int, cache: DnsCache? = null
+        ): QueryAction {
+            if (groups.isEmpty()) return cache?.onQuery(packet, size) ?: QueryAction.Forward
+            if (!isDnsUdp(packet, size, reply = false) || packet[30] < 0) return QueryAction.Forward
             val waiter = Waiter(packIp(packet, 12), word(packet, 20), packIp(packet, 16), word(packet, 28))
-            for (group in groups) group.waiters.remove(waiter)
+            val query = parseQuery(packet, size)
+            for (group in groups) {
+                val previous = group.waiters[waiter] ?: continue
+                if (previous.sentAt != null && query != null &&
+                    group.key == query.key && group.limit == query.ednsLimit) {
+                    previous.mayCopy = false
+                } else group.waiters.remove(waiter)
+            }
             prune()
+            if (cache == null || query == null || query.key.serverIp !in cache.addresses) return QueryAction.Forward
+            // Successive moves must not multiply fan-out. Forward overflow
+            // queries normally instead of coalescing more than 16 callers.
+            var capacity = MAX_WAITERS
+            for (group in groups) {
+                if (group.key == query.key) capacity -= group.waiters.values.count { it.mayCopy }
+            }
+            return cache.acceptQuery(query, capacity)
         }
 
-        @Synchronized fun onReply(packet: ByteArray, size: Int): List<ByteArray> {
-            if (groups.isEmpty() || !isDnsUdp(packet, size, reply = true)) return emptyList()
+        @JvmOverloads @Synchronized fun onReply(
+            packet: ByteArray, size: Int, cache: DnsCache? = null
+        ): List<ByteArray> {
+            val callers = match(packet, size)
+            // A retransmission can belong to a new LE group as well. Consume
+            // both, without caching a possibly old answer or measuring its RTT.
+            val current = cache?.acceptReply(packet, size, moved = callers != null).orEmpty()
+            if (callers.isNullOrEmpty()) return current
+            for (copy in current) {
+                callers.remove(Waiter(packIp(copy, 16), word(copy, 22), packIp(copy, 12), word(copy, 28)))
+            }
+            val payload = packet.copyOfRange(28, size)
+            return current + callers.map { synthesize(it, payload, nextIpId++) }
+        }
+
+        private fun match(packet: ByteArray, size: Int): MutableSet<Waiter>? {
+            if (groups.isEmpty() || !isDnsUdp(packet, size, reply = true)) return null
             val flags = word(packet, 30)
-            if (flags and 0xf800 != 0x8000 || word(packet, 32) != 1) return emptyList()
-            val end = questionEnd(packet, size) ?: return emptyList()
+            if (flags and 0xf800 != 0x8000 || word(packet, 32) != 1) return null
+            val end = questionEnd(packet, size) ?: return null
             val key = keyFor(packIp(packet, 12), packet, end, flags)
             val incoming = Waiter(packIp(packet, 16), word(packet, 22), key.serverIp, word(packet, 28))
             val now = clock()
-            val group = groups.firstOrNull {
-                it.key == key && it.waiters[incoming]?.sentAt?.let { at -> now - at < IN_FLIGHT_EXPIRE_MS } == true
-            } ?: return emptyList()
-            if (size - 28 > maxOf(CLASSIC_DNS_MAX, group.limit) ||
-                !compatibleReply(packet, end, size, group.limit)) return emptyList()
-            groups.remove(group)
-            val payload = packet.copyOfRange(28, size)
-            return group.waiters.mapNotNull { (waiter, pending) ->
-                if (waiter == incoming || pending.expired(now)) null else synthesize(waiter, payload, nextIpId++)
+            var callers: MutableSet<Waiter>? = null
+            val it = groups.iterator()
+            while (it.hasNext()) {
+                val group = it.next()
+                if (group.key != key) continue
+                val sent = group.waiters[incoming]?.sentAt ?: continue
+                if (now - sent >= IN_FLIGHT_EXPIRE_MS || size - 28 > maxOf(CLASSIC_DNS_MAX, group.limit) ||
+                    !compatibleReply(packet, end, size, group.limit)) continue
+                it.remove()
+                if (callers == null) callers = linkedSetOf()
+                for ((waiter, pending) in group.waiters) {
+                    if (waiter != incoming && pending.mayCopy && !pending.expired(now)) callers.add(waiter)
+                }
             }
+            return callers
         }
 
         @Synchronized fun prune() {
@@ -284,7 +313,8 @@ internal class DnsCache(
             val now = clock()
             groups.removeAll { group ->
                 group.waiters.values.removeAll { it.expired(now) }
-                group.waiters.size < 2 || group.waiters.values.none { it.sentAt != null }
+                group.waiters.size < 2 || group.waiters.values.none { it.mayCopy } ||
+                    group.waiters.values.none { it.sentAt != null }
             }
         }
 
@@ -302,7 +332,7 @@ internal class DnsCache(
                 pos = skipName(packet, pos, end) ?: return false
                 if (pos + 10 > end) return false
                 if (word(packet, pos) == 41) {
-                    return limit > 0 && additional > 0 && index == count - 1 &&
+                    return limit != NO_EDNS && additional > 0 && index == count - 1 &&
                         basicEdnsLimit(packet, name, end) != null
                 }
                 pos += 10 + word(packet, pos + 8)
@@ -338,6 +368,7 @@ internal class DnsCache(
         const val IN_FLIGHT_EXPIRE_MS = 30_000L
         const val MAX_TTL_S = 300
         const val CLASSIC_DNS_MAX = 512
+        const val NO_EDNS = -1
         const val MAX_CACHED_PACKET = 1500
 
         fun resolverIps(servers: List<InetAddress>) = servers.mapNotNull { addr ->
@@ -388,6 +419,29 @@ internal class DnsCache(
             return word(packet, if (reply) 20 else 22) == 53
         }
 
+        fun parseQuery(packet: ByteArray, size: Int): Query? {
+            if (word(packet, 32) != 1) return null
+            val end = questionEnd(packet, size) ?: return null
+            val dstIp = packIp(packet, 16)
+            val flags = word(packet, 30)
+            // RD, optionally CD. Forward requests with other flags or EDNS options unchanged.
+            if (flags != 0x0100 && flags != 0x0110) return null
+            if (word(packet, 34) != 0 || word(packet, 36) != 0) return null
+            val ednsLimit = when (word(packet, 38)) {
+                0 -> if (end == size) NO_EDNS else return null
+                1 -> basicEdnsLimit(packet, end, size) ?: return null
+                else -> return null
+            }
+            val key = keyFor(dstIp, packet, end, flags)
+            val waiter = Waiter(
+                clientIp = packIp(packet, 12),
+                clientPort = word(packet, 20),
+                serverIp = dstIp,
+                txId = word(packet, 28)
+            )
+            return Query(key, waiter, ednsLimit)
+        }
+
         // One byte per character keeps label boundaries, exact case (including
         // randomized case), QTYPE and QCLASS intact when the TUN buffer is reused.
         fun keyFor(serverIp: Int, packet: ByteArray, end: Int, flags: Int) =
@@ -408,7 +462,9 @@ internal class DnsCache(
         fun basicEdnsLimit(packet: ByteArray, start: Int, end: Int): Int? {
             if (start + 11 != end || packet[start] != 0.toByte() || word(packet, start + 1) != 41) return null
             if (word(packet, start + 5) != 0 || word(packet, start + 7) != 0 || word(packet, start + 9) != 0) return null
-            return maxOf(CLASSIC_DNS_MAX, word(packet, start + 3))
+            // Match the original advertised value exactly, including zero.
+            // Apply the protocol's 512-byte floor only when sizing replies.
+            return word(packet, start + 3)
         }
 
         // Cache only complete positive answers. NODATA and NXDOMAIN would need
@@ -431,7 +487,7 @@ internal class DnsCache(
                 if (pos + 10 > end) return null
                 val type = word(packet, pos)
                 if (type == 41) {
-                    if (ednsLimit == 0 || additional == 0 || i != count - 1) return null
+                    if (ednsLimit == NO_EDNS || additional == 0 || i != count - 1) return null
                     if (basicEdnsLimit(packet, name, end) == null) return null
                     pos = end
                     break

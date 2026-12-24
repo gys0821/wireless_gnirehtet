@@ -68,8 +68,9 @@ class CodedStandbyTest {
     private val id = UUID.randomUUID()
     private val main = Handler(Looper.getMainLooper())
     private val failures = mutableListOf<Fault>()
+    private val errors = mutableListOf<Exception?>()
     private val link = CodedLink(RuntimeEnvironment.getApplication(), main, true, id,
-        {}, {}, { fault, _ -> failures.add(fault) })
+        {}, {}, { fault, error -> failures.add(fault); errors.add(error) })
 
     // Substitute the controller's listener with a known dynamic PSM.
     private fun start(): AdvertisingSetCallback {
@@ -79,6 +80,23 @@ class CodedStandbyTest {
     }
 
     @After fun close() = link.close()
+
+    @Test fun explicitAdvertisingErrorsPreserveControllerStatusAndClassifyOnlyTransientCodes() {
+        val events = start()
+        val status = AdvertisingSetCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS
+        events.onAdvertisingSetStarted(null, 0, status)
+        events.onAdvertisingSetStarted(set, 0, 0)
+        assertEquals(listOf(Fault.BT_ADVERTISE), failures)
+        val failure = errors.single() as CodedAdvertisingFailure
+        assertEquals(status, failure.status)
+        assertTrue(failure.transient)
+        assertTrue(CodedAdvertisingFailure(AdvertisingSetCallback.ADVERTISE_FAILED_INTERNAL_ERROR).transient)
+        assertFalse(CodedAdvertisingFailure(AdvertisingSetCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED).transient)
+        assertFalse(CodedAdvertisingFailure(AdvertisingSetCallback.ADVERTISE_FAILED_DATA_TOO_LARGE).transient)
+        assertFalse(CodedAdvertisingFailure(AdvertisingSetCallback.ADVERTISE_FAILED_ALREADY_STARTED).transient)
+        assertFalse(CodedAdvertisingFailure(99).transient)
+        assertEquals(1, requests.stops)
+    }
 
     @Test fun advertisingPowerTracksOnlyValidCallbacksForTheCurrentSet() {
         val events = start()

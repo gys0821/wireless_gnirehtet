@@ -22,7 +22,7 @@ class PeerWireTest {
     private val companionCode = "A".repeat(43)
 
     // Advance directly to the wake-up time. The watchdog never uses wall time in these tests.
-    private class Timer : ScheduledThreadPoolExecutor(1) {
+    internal class Timer : ScheduledThreadPoolExecutor(1) {
         var now = 0L
         private val checks = PriorityQueue<Pair<Long, Runnable>>(compareBy { it.first })
 
@@ -30,6 +30,15 @@ class PeerWireTest {
             if (delay == 0L) return super.schedule(command, delay, unit)
             checks.add(now + unit.toMillis(delay) to command)
             return super.schedule(command, 1, TimeUnit.DAYS)
+        }
+
+        fun advanceTo(target: Long) {
+            while (!isShutdown) {
+                val due = checks.peek()?.first ?: break
+                if (due > target) break
+                advance(due - now)
+            }
+            now = target
         }
 
         fun advance(ms: Long) {
@@ -105,6 +114,25 @@ class PeerWireTest {
             Peer(broken).wire().use { wire ->
                 assertThrows(EOFException::class.java) { wire.read(ByteArray(40)) }
             }
+        }
+    }
+
+    @Test fun bufferedPlaintextAloneNeverExtendsTheCodedTimeout() {
+        val peer = Peer()
+        val bytes = packet(65535)
+        val input = object : InputStream() {
+            var offset = 0
+            override fun read(): Int {
+                if (offset % 16384 == 0) peer.timer.advanceTo((offset / 16384 + 1) * 21000L)
+                if (peer.events.isNotEmpty()) return -1
+                return bytes[offset++].toInt() and 255
+            }
+        }
+        PeerWire(PeerStream(peer, input, peer.output, buffered = true),
+            { peer.events.add("timeout") }, { fail() }, { peer.timer.now }, peer.timer, coded = true).use {
+            it.start()
+            assertThrows(EOFException::class.java) { it.read(ByteArray(bytes.size)) }
+            assertEquals("timeout", peer.events.poll())
         }
     }
 

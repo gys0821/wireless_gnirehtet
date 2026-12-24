@@ -41,6 +41,11 @@ internal object CodedDiscovery {
     }
 }
 
+internal class CodedAdvertisingFailure(val status: Int) : Exception() {
+    val transient get() = status == AdvertisingSetCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS ||
+        status == AdvertisingSetCallback.ADVERTISE_FAILED_INTERNAL_ERROR
+}
+
 // Android requires advertising to be disabled before a parameter change.
 // Reuse the set, its service data and the listening socket throughout.
 @SuppressLint("MissingPermission")
@@ -106,7 +111,8 @@ internal class CodedAdvertiser(
 
     override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, status: Int) {
         if (state != State.STARTING) return
-        if (status != ADVERTISE_SUCCESS || set == null) return failed()
+        if (status != ADVERTISE_SUCCESS) return failed(CodedAdvertisingFailure(status))
+        if (set == null) return failed()
         current = set
         if (txPower in -127..20) advertisingDbm = txPower
         active()
@@ -116,13 +122,13 @@ internal class CodedAdvertiser(
         if (set == null || set !== current) return
         if (enable && state != State.ENABLING) return
         if (!enable && state != State.DISABLING && state != State.ACTIVE) return
-        if (status != ADVERTISE_SUCCESS) return failed()
+        if (status != ADVERTISE_SUCCESS) return failed(CodedAdvertisingFailure(status))
         if (enable) active() else disabled(set)
     }
 
     override fun onAdvertisingParametersUpdated(set: AdvertisingSet?, txPower: Int, status: Int) {
         if (set == null || set !== current || state != State.UPDATING) return
-        if (status != ADVERTISE_SUCCESS) return failed()
+        if (status != ADVERTISE_SUCCESS) return failed(CodedAdvertisingFailure(status))
         if (txPower in -127..20) advertisingDbm = txPower
         disabled(set)
     }
@@ -181,6 +187,8 @@ internal class CodedLink(
     private var lastRssiAt = 0L
     private var readingRssi = false
     var scanBudget: ScanWindow? = null
+    var allowSetup: () -> Boolean = { true }
+    var onPhyCheck: () -> Unit = {}
     var canRediscover = false
         private set
     private var details = CodedStats()
@@ -197,10 +205,31 @@ internal class CodedLink(
     }
     // Main handler only. Reuse the actual bounded setup stages, so repeated
     // callbacks and GATT retries cannot restart a separate grace timer.
-    val confirmingPath get() = (!policy.retried && main.hasCallbacks(gattTimeout)) ||
-        main.hasCallbacks(phyTimeout) || main.hasCallbacks(channelTimeout)
+    private var stageEndsAt = 0L
+    val confirmingPath get() = SystemClock.elapsedRealtime() < stageEndsAt &&
+        ((!policy.retried && main.hasCallbacks(gattTimeout)) ||
+            main.hasCallbacks(phyTimeout) || main.hasCallbacks(channelTimeout))
+
+    // A Handler timeout excludes deep sleep. Check the same absolute end on
+    // progress, before a late callback can start a new stage or use its socket.
+    private fun setupAllowed(): Boolean {
+        if (closed) return false
+        if (channelReady) return true
+        if (!allowSetup()) return false
+        if (stageEndsAt == 0L || SystemClock.elapsedRealtime() < stageEndsAt) return true
+        when {
+            main.hasCallbacks(gattTimeout) -> gattTimeout.run()
+            main.hasCallbacks(phyTimeout) -> phyTimeout.run()
+            main.hasCallbacks(channelTimeout) -> channelTimeout.run()
+        }
+        return false
+    }
 
     private val connector = BluetoothConnector(main, { socket ->
+        if (!setupAllowed()) {
+            runCatching { socket.close() }
+            return@BluetoothConnector
+        }
         main.removeCallbacks(channelTimeout)
         channelReady = true
         details = details.copy(
@@ -328,6 +357,7 @@ internal class CodedLink(
         if (host) {
             connector.listen(adapter::listenUsingInsecureL2capChannel) { channel ->
                 guarded(Fault.BT_ADVERTISE) {
+                    if (!setupAllowed()) return@guarded
                     val radio = checkNotNull(adapter.bluetoothLeAdvertiser)
                     advertising.start(radio, CodedDiscovery.data(service, channel))
                 }
@@ -352,14 +382,14 @@ internal class CodedLink(
 
     private val discovery = object : ScanCallback() {
         override fun onScanFailed(errorCode: Int) {
-            if (scanner == null) return
+            if (scanner == null || !setupAllowed()) return
             scanBudget?.failed(SystemClock.elapsedRealtime(), errorCode)
             details = details.copy(scanError = errorCode)
             report(Fault.BT_SCAN, rediscover = CodedPolicy.transientScan(errorCode))
         }
 
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            if (scanner == null) return
+            if (scanner == null || !setupAllowed()) return
             psm = CodedDiscovery.channel(service, result) ?: return
             val signal = result.rssi.takeIf { it in -127..-1 }
             lastRssiAt = SystemClock.elapsedRealtime()
@@ -378,6 +408,7 @@ internal class CodedLink(
 
     private fun connect(device: BluetoothDevice) = guarded(Fault.BT_CONNECT) {
         reconnect = null
+        if (!setupAllowed()) return@guarded
         if (!context.hasTransportPermissions(Transport.CODED, false)) throw SecurityException()
         phyReads = 0
         failedReads = 0
@@ -385,6 +416,7 @@ internal class CodedLink(
         // callback or usable GATT handle exists.
         gatt = device.connectGatt(context, false, observer, TRANSPORT_LE, PHY_LE_CODED_MASK, main)
             ?: return@guarded report(Fault.BT_CONNECT, rediscover = true)
+        stageEndsAt = SystemClock.elapsedRealtime() + CodedPolicy.GATT_TIMEOUT_MS
         main.postDelayed(gattTimeout, CodedPolicy.GATT_TIMEOUT_MS)
     }
 
@@ -393,6 +425,7 @@ internal class CodedLink(
     // Once a PHY is confirmed, discard its dynamic PSM on loss. A pending
     // channel can use fresh discovery, a delivered channel belongs to Transfer.
     private fun connectionFailed(link: BluetoothGatt, status: Int?) {
+        stageEndsAt = 0
         main.removeCallbacks(gattTimeout)
         stopPhyCheck()
         if (status != null && status != BluetoothGatt.GATT_SUCCESS) details = details.copy(gattStatus = status)
@@ -414,7 +447,7 @@ internal class CodedLink(
     private val readPhy: Runnable = object : Runnable {
         override fun run() {
             val link = gatt ?: return
-            if (!main.hasCallbacks(phyTimeout) || confirmed) return
+            if (!main.hasCallbacks(phyTimeout) || confirmed || !setupAllowed()) return
             if (++phyReads == 1) main.postDelayed(this, 3_000)
             try {
                 link.readPhy()
@@ -457,15 +490,17 @@ internal class CodedLink(
 
     private val observer: BluetoothGattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(link: BluetoothGatt, status: Int, newState: Int) {
-            if (link !== gatt) return
+            if (link !== gatt || !setupAllowed()) return
             if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectionFailed(link, status)
             } else if (newState == BluetoothProfile.STATE_CONNECTED && !confirmed &&
                 !main.hasCallbacks(phyTimeout)) guarded(Fault.BT_PHY) {
                 main.removeCallbacks(gattTimeout)
+                stageEndsAt = SystemClock.elapsedRealtime() + 10_000L
                 main.postDelayed(phyTimeout, 10_000)
                 main.postDelayed(readPhy, 2_000)
                 prefer(link)
+                onPhyCheck()
             }
         }
 
@@ -490,7 +525,7 @@ internal class CodedLink(
         }
 
         override fun onPhyUpdate(link: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
-            if (link !== gatt) return
+            if (link !== gatt || !setupAllowed()) return
             policy.preferenceUpdate(SystemClock.elapsedRealtime(), status)
             val coded = status == BluetoothGatt.GATT_SUCCESS && txPhy == PHY_LE_CODED && rxPhy == PHY_LE_CODED
             if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -506,7 +541,7 @@ internal class CodedLink(
         }
 
         override fun onPhyRead(link: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
-            if (link !== gatt) return
+            if (link !== gatt || !setupAllowed()) return
             if (status != BluetoothGatt.GATT_SUCCESS) details = details.copy(phyStatus = status)
             val denied = status == BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED ||
                 status == BluetoothGatt.GATT_READ_NOT_PERMITTED ||
@@ -534,6 +569,7 @@ internal class CodedLink(
             }
             stopPhyCheck()
             confirmed = true
+            stageEndsAt = SystemClock.elapsedRealtime() + CodedPolicy.COC_TIMEOUT_MS
             main.postDelayed(channelTimeout, CodedPolicy.COC_TIMEOUT_MS)
             connector.connect { link.device.createInsecureL2capChannel(psm) }
         }

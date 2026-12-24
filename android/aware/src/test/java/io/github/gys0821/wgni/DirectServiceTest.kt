@@ -549,12 +549,12 @@ class DirectServiceTest {
         assertFalse(tun.closed)
     }
 
-    private fun lateAwareReply(reply: Boolean = true): DirectReceiver {
+    private fun lateAwareReply(reply: Boolean = true, onlyAlternative: Boolean = false): DirectReceiver {
         app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
         enableAware()
-        offered = 7
+        offered = if (onlyAlternative) 5 else 7
         lose(startCodedWithSavedClassic())
-        main.idleFor(Duration.ofMillis(38_900))
+        main.idleFor(Duration.ofMillis(if (onlyAlternative) 42_900L else 38_900L))
         assertEquals(Transport.AWARE, Link.inspect?.invoke()?.switchTarget)
         val move = getField<Any>(service, "receiverMove")
         val radio = getField<DirectReceiver>(move, "radio")
@@ -581,6 +581,68 @@ class DirectServiceTest {
         currentCoded() // t=70. The late LE attempt still has twenty seconds.
         main.idleFor(Duration.ofSeconds(20))
         assertEquals(R.string.recovering, Link.message)
+    }
+
+    @Test fun onlyAwareAlternativeGetsFiveSecondsFromValidReplyInsideItsLongerSlot() {
+        val radio = lateAwareReply(onlyAlternative = true)
+        assertEquals(Stage.PATH, getField<Stage>(service, "stage"))
+        main.idleFor(Duration.ofMillis(4_999))
+        assertFalse(getField<Boolean>(radio, "closed"))
+        assertEquals(1L, radio.awareGraceMs)
+        main.idleFor(Duration.ofMillis(1))
+        assertTrue(getField<Boolean>(radio, "closed"))
+        assertEquals(Transport.AWARE, Link.inspect?.invoke()?.switchTarget)
+        main.idleFor(Duration.ofMillis(5_100))
+        currentCoded() // The original automatic slot still ends at t=53 s.
+        main.idleFor(Duration.ofSeconds(37))
+        assertEquals(R.string.recovering, Link.message)
+    }
+
+    @Test fun lateConnectedGattHandsOffToBoundedPhyThenClaimsTheSameVpn() {
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofMillis(45_900))
+        val link = currentCoded()
+        val observer = getField<BluetoothGattCallback>(link, "observer")
+        val gatt = requireNotNull(device.connectGatt(app, false, observer))
+        setField(link, "gatt", gatt)
+        setField(link, "psm", 0x81)
+        getField<() -> Unit>(link, "progress")()
+        observer.onConnectionStateChange(gatt, 0, BluetoothProfile.STATE_CONNECTED)
+        main.idleFor(Duration.ofMillis(9_999))
+        assertSame(link, currentCoded())
+        assertTrue(link.confirmingPath)
+        assertFalse(shadowOf(gatt).isClosed)
+        observer.onPhyRead(gatt, BluetoothDevice.PHY_LE_CODED, BluetoothDevice.PHY_LE_CODED, 0)
+        val move = getField<Any>(service, "receiverMove")
+        await { getField<Transfer?>(move, "task") != null }
+        val task = getField<Transfer>(move, "task")
+        val socket = synchronized(task) {
+            getField<List<Closeable>>(task, "resources").filterIsInstance<BluetoothSocket>().single()
+        }
+        val peer = handshake(socket, Transport.CODED, session.secret(Transport.CODED))
+        assertEquals(1, Link.recoveries)
+        deliverPacket(peer)
+    }
+
+    @Test fun wakeDuringExpiredAlternateRestoresReservedCodedScanAndOriginalDeadline() {
+        val radio = lateAwareReply()
+        ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(31_100)) // t=70 seconds
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+        main.idle()
+        assertTrue(getField<Boolean>(radio, "closed"))
+        assertNull(Link.cancelSwitch)
+        val last = currentCoded()
+        // Robolectric idleFor would discard the simulated 31.1 s of deep sleep.
+        val wake = android.os.SystemClock.elapsedRealtime()
+        android.os.SystemClock.sleep(19_999)
+        main.idle()
+        assertSame(last, currentCoded())
+        android.os.SystemClock.sleep(1)
+        main.idle()
+        assertEquals(wake + 20_000L, android.os.SystemClock.elapsedRealtime())
+        assertEquals(R.string.recovering, Link.message)
+        assertNull(Link.switchTransport)
+        assertFalse(tun.closed)
     }
 
     @Test fun unansweredAwareDiscoveryDoesNotBorrowTime() {
@@ -714,6 +776,74 @@ class DirectServiceTest {
         assertFalse(tun.closed)
         assertTrue(history.any { it.event == LogEvent.SWITCH_FAILED })
         assertEquals(LogEvent.RETRY, history.last().event)
+    }
+
+    @Test fun firstCodedCallbackAfterDeepSleepCannotReviveAnExpiredSession() {
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofSeconds(2))
+        val link = currentCoded()
+        val stale = requireNotNull(Link.switchTransport)
+        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(95))
+        val socket = codedSocket(link)
+        main.idle()
+        stale(Transport.CLASSIC)
+        assertFalse(socket.isConnected)
+        assertNull(getField<StandbySession?>(service, "direct"))
+        assertNull(Link.switchTransport)
+        assertNull(getField<Any?>(service, "receiverMove"))
+        assertEquals(0, Link.recoveries)
+        assertEquals(R.string.recovering, Link.message)
+        assertEquals(emptyList<Network>(), routes.single())
+        assertFalse(tun.closed)
+    }
+
+    @Test fun receiverRejectsRelayIdArrivingAfterRecoveryExpiresEvenWithoutWakeBroadcast() {
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofSeconds(2))
+        val peer = offerWindow(codedSocket(currentCoded()), Transport.CODED, session.secret(Transport.CODED))
+        assertEquals(1, peer.control())
+        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(88))
+        peer.output.writeInt(42)
+        peer.output.flush()
+        await { Link.message == R.string.recovering }
+        assertNull(getField<StandbySession?>(service, "direct"))
+        assertEquals(0, Link.recoveries)
+        assertEquals(emptyList<Network>(), routes.single())
+        assertFalse(tun.closed)
+    }
+
+    @Test fun expiredManualSelectionAfterSleepNeverClosesHealthyClassic() {
+        val original = classic()
+        val task = getField<Transfer>(service, "transfer")
+        val link = selectCoded()
+        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(46))
+        val late = codedSocket(link)
+        assertFalse(late.isConnected)
+        assertEquals(R.string.active, Link.message)
+        assertSame(task, getField<Transfer>(service, "transfer"))
+        assertTrue(routes.isEmpty())
+        assertNull(Link.cancelSwitch)
+        ping(original)
+        deliverPacket(original)
+    }
+
+    @Test fun suspendedRouteUpdateAtRecoveryEndRestoresOfflineVpnAndRejectsClaim() {
+        lose(startCodedWithSavedClassic())
+        main.idleFor(Duration.ofSeconds(2))
+        val peer = offerWindow(codedSocket(currentCoded()), Transport.CODED, session.secret(Transport.CODED))
+        assertEquals(1, peer.control())
+        val routing = Shadow.extract<BluetoothServiceTest.Routes>(service)
+        routing.duringUpdate = {
+            routing.duringUpdate = null
+            ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(88))
+        }
+        peer.output.writeInt(42)
+        peer.output.flush()
+        await { Link.message == R.string.recovering }
+        assertEquals(listOf(emptyList<Network>(), null, emptyList()), routes)
+        assertNull(getField<StandbySession?>(service, "direct"))
+        assertEquals(0, Link.recoveries)
+        assertFalse(tun.closed)
     }
 
     @Test fun cancelKeepsOriginalTrafficAndRejectsLateCallbacksEvenAfterReselection() {

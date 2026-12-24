@@ -7,7 +7,8 @@ internal data class QueueStats(
     val limit: Int = 0, val queuedBytes: Int = 0, val maxQueuedBytes: Int = 0, val inFlightBytes: Int = 0,
     val waits: Long = 0, val p95Ms: Long = 0, val p99Ms: Long = 0, val maxMs: Long = 0,
     val packets: Long = 0, val residenceP95Ms: Long = 0, val residenceP99Ms: Long = 0,
-    val lastWriteBytes: Int = 0, val lastWriteMs: Long = 0
+    val lastWriteBytes: Int = 0, val lastWriteMs: Long = 0,
+    val bufferedAcks: Long = 0
 ) {
     companion object {
         const val WINDOW = 256
@@ -88,10 +89,10 @@ internal class QueueMetrics(private val clock: () -> Long) {
         lastWriteMs = elapsedMs.coerceAtLeast(0)
     }
 
-    fun sample(limit: Int, queuedBytes: Int, inFlightBytes: Int): QueueStats {
+    fun sample(limit: Int, queuedBytes: Int, inFlightBytes: Int, bufferedAcks: Long = 0): QueueStats {
         val (wait95, wait99) = waits.percentiles()
         val (residence95, residence99) = residence.percentiles()
         return QueueStats(limit, queuedBytes, peak, inFlightBytes, waits.count, wait95, wait99, waits.max,
-            residence.count, residence95, residence99, lastWriteBytes, lastWriteMs)
+            residence.count, residence95, residence99, lastWriteBytes, lastWriteMs, bufferedAcks)
     }
 }

@@ -21,6 +21,24 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DiagnosticsTest {
+    @Test fun recoveryCountersAndAdvertisingStatusAreOptionalAndBounded() {
+        val snapshot = Snapshot(
+            error = ErrorInfo.from(CodedAdvertisingFailure(4)),
+            traffic = TrafficSample(tunDrain = TunDrainStats(3100, 2, 1, 1),
+                queue = QueueStats(bufferedAcks = 3_000_000_000L)))
+        assertEquals(snapshot, Snapshot.read(JSONObject(snapshot.json().toString())))
+        assertTrue(snapshot.error!!.label().contains("LE ADV 4"))
+        val json = snapshot.json()
+        json.getJSONObject("error").put("advertisingStatus", "private")
+        val traffic = json.getJSONObject("traffic")
+        traffic.getJSONObject("queue").put("bufferedAcks", -1)
+        traffic.getJSONObject("tunDrain").put("aborted", 3)
+        val read = Snapshot.read(json)
+        assertNull(read.error?.advertisingStatus)
+        assertNull(read.traffic?.tunDrain)
+        assertEquals(0L, read.traffic?.queue?.bufferedAcks)
+    }
+
     @Test fun routeDistinguishesVpnAndValidationFromPhysicalTransport() {
         assertEquals(Route.NONE, Route.from(null))
         val caps = ShadowNetworkCapabilities.newInstance()

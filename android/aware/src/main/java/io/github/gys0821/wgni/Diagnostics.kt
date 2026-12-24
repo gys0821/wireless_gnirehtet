@@ -35,7 +35,7 @@ internal enum class Route {
 internal enum class Stage { PREPARE, DISCOVERY, REPLY, PATH, TRANSFER, ACTIVE, WAITING }
 
 // Only these categories can enter the history, even for custom exception subclasses.
-internal data class ErrorInfo(val type: Type, val errno: Errno?) {
+internal data class ErrorInfo(val type: Type, val errno: Errno?, val advertisingStatus: Int? = null) {
     enum class Type(val standard: Class<out Exception>) {
         TIMEOUT(SocketTimeoutException::class.java), CONNECT(ConnectException::class.java),
         BIND(BindException::class.java), ROUTE(NoRouteToHostException::class.java),
@@ -53,9 +53,11 @@ internal data class ErrorInfo(val type: Type, val errno: Errno?) {
         ENOTSOCK, EPERM, EPIPE, EPROTO, ETIMEDOUT
     }
 
-    fun label(): String = listOfNotNull(type.standard.simpleName, errno?.name).joinToString(" · ")
+    fun label(): String = listOfNotNull(type.standard.simpleName, errno?.name,
+        advertisingStatus?.let { "LE ADV $it" }).joinToString(" · ")
 
     fun json(): JSONObject = JSONObject().put("type", type.standard.simpleName).put("errno", errno?.name)
+        .put("advertisingStatus", advertisingStatus)
 
     companion object {
         fun from(error: Exception?): ErrorInfo? {
@@ -64,14 +66,16 @@ internal data class ErrorInfo(val type: Type, val errno: Errno?) {
                 .take(5).filterIsInstance<ErrnoException>().firstOrNull()?.errno
             val name = number?.let(OsConstants::errnoName)
             return ErrorInfo(Type.entries.first { it.standard.isInstance(error) },
-                Errno.entries.firstOrNull { it.name == name })
+                Errno.entries.firstOrNull { it.name == name },
+                (error as? CodedAdvertisingFailure)?.status?.takeIf { it in 1..255 })
         }
 
         fun read(json: JSONObject): ErrorInfo {
             val type = json.getString("type")
             val errno = json.optString("errno")
             return ErrorInfo(Type.entries.first { it.standard.simpleName == type },
-                Errno.entries.firstOrNull { it.name == errno })
+                Errno.entries.firstOrNull { it.name == errno },
+                (json.opt("advertisingStatus") as? Int)?.takeIf { it in 1..255 })
         }
     }
 }
@@ -253,9 +257,20 @@ private fun readTcpDrops(data: JSONObject, total: Long): TcpDropStats? {
     ).takeIf { left == 0L }
 }
 
+private fun readTunDrain(data: JSONObject): TunDrainStats? {
+    val stats = TunDrainStats(
+        discarded = data.measurement("discarded") ?: return null,
+        reachedLimit = data.measurement("reachedLimit") ?: return null,
+        emptied = data.measurement("emptied") ?: return null,
+        aborted = data.measurement("aborted") ?: return null
+    )
+    return stats.takeIf { it.aborted <= it.reachedLimit && it.reachedLimit <= it.discarded / 1024 }
+}
+
 private fun QueueStats.json() = JSONObject()
     .put("limit", limit).put("queuedBytes", queuedBytes).put("maxQueuedBytes", maxQueuedBytes)
     .put("inFlightBytes", inFlightBytes).put("waits", waits)
+    .put("bufferedAcks", bufferedAcks.takeIf { it > 0 })
     .put("p95Ms", p95Ms).put("p99Ms", p99Ms).put("maxMs", maxMs)
     .apply {
         if (packets > 0) {
@@ -277,6 +292,7 @@ private fun readQueueStats(data: JSONObject): QueueStats? {
         maxQueuedBytes = bytes("maxQueuedBytes") ?: return null,
         inFlightBytes = bytes("inFlightBytes") ?: return null,
         waits = data.measurement("waits") ?: return null,
+        bufferedAcks = data.measurement("bufferedAcks") ?: 0L,
         p95Ms = data.measurement("p95Ms") ?: return null,
         p99Ms = data.measurement("p99Ms") ?: return null,
         maxMs = data.measurement("maxMs") ?: return null
@@ -356,6 +372,10 @@ internal data class Snapshot(
                 .put("relayReused", it.relayReused.takeIf { reused -> reused })
                 .put("tunAgeMs", it.tunAgeMs)
                 .put("tunDelivered", it.tunDelivered)
+                .put("tunDrain", it.tunDrain?.let { drain ->
+                    JSONObject().put("discarded", drain.discarded).put("reachedLimit", drain.reachedLimit)
+                        .put("emptied", drain.emptied).put("aborted", drain.aborted)
+                })
                 .put("tunTcpRefused", it.tunTcpRefused.takeIf { count -> count > 0 })
                 .put("tunTcpRecovered", it.tunTcpRecovered.takeIf { count -> count > 0 })
                 .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
@@ -408,6 +428,7 @@ internal data class Snapshot(
                         relayReused = it.opt("relayReused") == true,
                         tunAgeMs = it.measurement("tunAgeMs"),
                         tunDelivered = it.measurement("tunDelivered"),
+                        tunDrain = it.optJSONObject("tunDrain")?.let(::readTunDrain),
                         tunTcpRefused = it.measurement("tunTcpRefused") ?: 0L,
                         tunTcpRecovered = it.measurement("tunTcpRecovered") ?: 0L,
                         tunTcpDropped = tcpDropped,

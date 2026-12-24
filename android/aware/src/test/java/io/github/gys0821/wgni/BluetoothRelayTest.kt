@@ -5,6 +5,7 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -108,6 +109,74 @@ class BluetoothRelayTest {
             assertEquals(1, reads)
             assertEquals(40, Frames.read(input, buf))
             assertArrayEquals(ack, buf.copyOf(40))
+        }
+    }
+
+    private fun data(size: Int, port: Short = 444) = sealRelayPacket(
+        relayTcpPacket(size).apply { ByteBuffer.wrap(this).putShort(20, port) }
+    )
+
+    // A packet read has already filled the cache. No second read is
+    // permitted during look-ahead, even when the next frame is truncated.
+    private fun checkAhead(prefix: ByteArray, found: Boolean, ackBytes: Int = 40, accept: Boolean = true) {
+        val held = data(100)
+        val tail = if (ackBytes == 40) data(101) else byteArrayOf()
+        val input = held + prefix + ack.copyOf(ackBytes) + tail
+        var reads = 0
+        val source = object : InputStream() {
+            override fun read(): Int = error("Unexpected single byte read")
+            override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                if (++reads > 1) return -1
+                input.copyInto(bytes, off)
+                return input.size
+            }
+        }
+        val relay = BluetoothRelay(source, Transport.CODED)
+        val stream = DataInputStream(relay)
+        assertEquals(held.size, Frames.read(stream, buf))
+        var attempts = 0
+        relay.takeBufferedAck { bytes, offset ->
+            attempts++
+            assertArrayEquals(ack, bytes.copyOfRange(offset, offset + ack.size))
+            accept
+        }
+        assertEquals(if (found) 1 else 0, attempts)
+        assertEquals(1, reads)
+        // A move must expose exactly the original prefix and suffix.
+        relay.transport(Transport.AWARE)
+        val expected = if (found && accept) prefix + tail else input.copyOfRange(held.size, input.size)
+        assertArrayEquals(expected, stream.readBytes())
+    }
+
+    @Test fun codedAckMayPassTwoPlainTcpPacketsWithinOneMtuOnlyOnAcceptance() {
+        val a = data(100)
+        val b = data(1400, 445)
+        for (accept in listOf(false, true)) {
+            checkAhead(a, true, accept = accept)
+            checkAhead(a + b, true, accept = accept)
+            checkAhead(a + data(1401), false, accept = accept)
+            checkAhead(a + a + a, false, accept = accept)
+        }
+        for (n in 0..39) checkAhead(a + b, false, ackBytes = n)
+    }
+
+    @Test fun codedAckStopsAtSameFlowOptionsControlPacketsAndUnclearHeaders() {
+        val ordinary = data(100)
+        val barriers = listOf(
+            data(100, 443), codedDnsPacket(false),
+            ordinary.clone().apply { this[0] = 0x46 },
+            ordinary.clone().apply { this[6] = 0x20 },
+            ordinary.clone().apply { this[7] = 1 },
+            ordinary.clone().apply { this[32] = 0x60 },
+            ordinary.clone().apply { this[33] = 0x11 },
+            ordinary.clone().apply { this[33] = 0x12 },
+            ordinary.clone().apply { this[33] = 0x14 },
+            ordinary.clone().apply { this[39] = 1 },
+            ordinary.clone().apply { this[2] = 0x7f }
+        )
+        for (barrier in barriers) {
+            checkAhead(ordinary + barrier, false)
+            checkAhead(barrier + ordinary, false)
         }
     }
 

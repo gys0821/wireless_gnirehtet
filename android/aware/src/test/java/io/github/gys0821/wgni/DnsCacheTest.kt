@@ -233,6 +233,119 @@ class DnsCacheTest {
         assertTrue(pending.onReply(r, r.size).isEmpty())
     }
 
+    @Test fun exactLeaderRetryStillMatchesOnceWithoutExtendingOldDeadlines() {
+        val original = pendingQueries(edns = true)
+        fun move() = requireNotNull(DnsCache.PendingReplies.snapshot(original, null, listOf(primary)))
+        val live = move()
+        val expires = move()
+        val q = query("late.test", edns = true)
+        val r = reply("late.test", edns = true)
+        now += 29_999
+        for (pending in listOf(live, expires)) repeat(2) {
+            assertSame(DnsCache.QueryAction.Forward, pending.onQuery(q, q.size))
+        }
+        val copy = live.onReply(r, r.size).single()
+        assertEquals(51001, word(copy, 22))
+        assertEquals(2, word(copy, 28))
+        assertEquals(0, udpChecksum(copy))
+        assertTrue(live.onReply(r, r.size).isEmpty())
+        now++
+        assertTrue(expires.onReply(r, r.size).isEmpty())
+    }
+
+    @Test fun leaderTupleReuseWithDifferentQuestionOrOptionsInvalidatesTheMatch() {
+        val source = pendingQueries(edns = true)
+        val q = query("late.test", edns = true)
+        val r = reply("late.test", edns = true)
+        val changed = listOf(query("Late.test", edns = true), query("late.test", qtype = 28, edns = true),
+            query("late.test", cd = true, edns = true), query("late.test"),
+            q.clone().apply { this[size - 8] = 2 }, // EDNS size
+            q.clone().apply { this[size - 4] = 0x80.toByte() }, // DO
+            q.clone().apply { this[31] = 0x20 }, // AD
+            q.clone().apply { this[size - 1] = 1 }, // unknown options
+            q.clone().apply { this[41] = 'x'.code.toByte() })
+        for (variant in changed) {
+            val pending = requireNotNull(DnsCache.PendingReplies.snapshot(source, null, listOf(primary)))
+            pending.onQuery(q, q.size)
+            pending.onQuery(variant, variant.size)
+            pending.onQuery(q, q.size) // Cannot resurrect an invalidated binding.
+            assertTrue(pending.onReply(r, r.size).isEmpty())
+        }
+    }
+
+    @Test fun retryAndNewLeCallersConsumeEveryMatchingGroupOnceEvenAcrossAnotherMove() {
+        val q = query("late.test")
+        val q3 = query("late.test", txId = 3, clientPort = 51003)
+        val r = reply("late.test")
+        for (moveAgain in listOf(false, true)) {
+            val pending = requireNotNull(DnsCache.PendingReplies.snapshot(pendingQueries(), null, listOf(primary)))
+            val cache = newCache()
+            assertSame(DnsCache.QueryAction.Forward, pending.onQuery(q, q.size, cache))
+            cache.sent(q, q.size)
+            assertSame(DnsCache.QueryAction.Coalesced, pending.onQuery(q3, q3.size, cache))
+            val moved = if (moveAgain) {
+                requireNotNull(DnsCache.PendingReplies.snapshot(cache, pending, listOf(primary))).also {
+                    pending.close()
+                    cache.close()
+                }
+            } else pending
+            val current = if (moveAgain) null else cache
+            val extras = moved.onReply(r, r.size, current)
+            assertEquals(listOf(2, 3), extras.map { word(it, 28) }.sorted())
+            assertTrue(moved.onReply(r, r.size, current).isEmpty())
+            if (!moveAgain) {
+                // No late response copied into the new path's cache.
+                assertSame(DnsCache.QueryAction.Forward, pending.onQuery(q, q.size, cache))
+            }
+        }
+    }
+
+    @Test fun advertisedEdnsSizesRemainDistinctEvenBelowTheReplySizeFloor() {
+        fun withLimit(limit: Int, txId: Int = 0x1234) = query("late.test", txId = txId, edns = true).apply {
+            ByteBuffer.wrap(this).putShort(size - 8, limit.toShort())
+        }
+        val source = newCache()
+        val q = withLimit(0)
+        val other = withLimit(0, 2)
+        val r = reply("late.test", edns = true)
+        source.onQuery(q, q.size)
+        source.sent(q, q.size)
+        assertSame(DnsCache.QueryAction.Coalesced, source.onQuery(other, other.size))
+        for (retry in listOf(q, withLimit(1), withLimit(512), query("late.test"))) {
+            val pending = requireNotNull(DnsCache.PendingReplies.snapshot(source, null, listOf(primary)))
+            pending.onQuery(retry, retry.size)
+            assertEquals(if (retry === q) 1 else 0, pending.onReply(r, r.size).size)
+        }
+    }
+
+    @Test fun callersWhoAlsoRetryOnTheNewPathAreNotSynthesizedTwice() {
+        val pending = requireNotNull(DnsCache.PendingReplies.snapshot(pendingQueries(), null, listOf(primary)))
+        val cache = newCache()
+        val q = query("late.test")
+        val q2 = query("late.test", txId = 2, clientPort = 51001)
+        val r = reply("late.test")
+        assertSame(DnsCache.QueryAction.Forward, pending.onQuery(q, q.size, cache))
+        assertSame(DnsCache.QueryAction.Coalesced, pending.onQuery(q2, q2.size, cache))
+        cache.sent(q, q.size)
+        assertEquals(2, word(pending.onReply(r, r.size, cache).single(), 28))
+        assertTrue(pending.onReply(r, r.size, cache).isEmpty())
+    }
+
+    @Test fun freshAndInheritedWaitersShareTheFanOutBound() {
+        val pending = requireNotNull(DnsCache.PendingReplies.snapshot(pendingQueries(), null, listOf(primary)))
+        val cache = newCache()
+        val q = query("late.test")
+        assertSame(DnsCache.QueryAction.Forward, pending.onQuery(q, q.size, cache))
+        cache.sent(q, q.size)
+        for (id in 3..17) {
+            val another = query("late.test", txId = id)
+            val expected = if (id <= 16) DnsCache.QueryAction.Coalesced else DnsCache.QueryAction.Forward
+            assertSame(expected, pending.onQuery(another, another.size, cache))
+        }
+        val r = reply("late.test")
+        assertEquals((2..16).toList(), pending.onReply(r, r.size, cache).map { word(it, 28) }.sorted())
+    }
+
     @Test fun newQueriesOwnReusedIdsAndPortsEvenWithDifferentEdnsSettings() {
         val cache = pendingQueries(edns = true)
         val r = reply("late.test", edns = true)

@@ -20,6 +20,7 @@ internal class PeerStream(
     val companionCode: String? = null, val buffered: Boolean = false
 ) {
     constructor(socket: Socket) : this(socket, socket.getInputStream(), socket.getOutputStream())
+    val verifiedRecords = input is BluetoothProtocol.VerifiedInput
     val input = DataInputStream(input)
     val output = DataOutputStream(output)
 
@@ -105,6 +106,8 @@ internal class PeerWire(
     private var switching: Switch? = null
     private val expired = mutableSetOf<Transport>()
     private var lastReceived = clock()
+    private var datagramProgress: Long? = null
+    private val onChunk: (() -> Unit)? = if (coded && peer.verifiedRecords) ::verifiedChunk else null
     private var nextBoost = lastReceived
     private var nextCompanion = lastReceived
     private var lastCoding = 0
@@ -166,7 +169,7 @@ internal class PeerWire(
                     return -1
                 }
                 in 0x45..0x4f -> {
-                    val n = Frames.read(input, buf, first)
+                    val n = Frames.read(input, buf, first, onChunk)
                     validate(buf, n)
                     received(first)
                     return n
@@ -336,9 +339,14 @@ internal class PeerWire(
         }
     }
 
+    @Synchronized private fun verifiedChunk() {
+        if (state == State.OPEN) datagramProgress = clock()
+    }
+
     @Synchronized private fun received(first: Int): Boolean {
         if (state != State.OPEN) return false
         lastReceived = clock()
+        datagramProgress = null
         deadline = lastReceived + IDLE_MS
         probes = 0
         unansweredPings = 0
@@ -364,6 +372,16 @@ internal class PeerWire(
             }
             expired = probes >= maxMisses
             if (expired) {
+                // PONG cannot interrupt a datagram. Recent verified progress
+                // may use the remaining 95 s ceiling once, without resetting
+                // peer age or clearing any unanswered probes.
+                val progress = datagramProgress
+                val limit = lastReceived + CODED_LIMIT_MS
+                if (progress != null && now - progress < 2 * responseMs && now < limit) {
+                    deadline = limit
+                    scheduleCheck(limit - now)
+                    return
+                }
                 state = State.CLOSED
             } else {
                 probes++

@@ -58,6 +58,7 @@ class LinkService : VpnService() {
     private var standbyProvider: AutoProvider? = null
     private var earlyCoded = false
     private var earlyCodedFailed = false
+    private var earlyCodedRetried = false
     private var standbyPolicy = StandbyPolicy()
     private var boostedUntil = 0L
     private var nextBoost = 0L
@@ -209,7 +210,7 @@ class LinkService : VpnService() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = checkRoute(ProviderRoute(caps))
         private fun checkRoute(reported: ProviderRoute) {
             main.post {
-                if (!running || stopping || !monitoring) return@post
+                if (!running || stopping || !monitoring || expireRecovery()) return@post
                 val current = providerRoute()
                 // Preserve brief changes even when the default route has already recovered.
                 // Only the current route can interrupt the session.
@@ -252,6 +253,12 @@ class LinkService : VpnService() {
     private val availability = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!running || stopping || !watchingRadio) return
+            if (expireRecovery()) return
+            if (direct != null && !host) {
+                checkSelection()
+                receiverMove?.checkSetup()
+            }
+            if (intent.action == Intent.ACTION_SCREEN_ON) return
             if (intent.action == BluetoothAdapter.ACTION_SCAN_MODE_CHANGED) {
                 // Never trust scan mode values from an exported receiver.
                 visibility?.refresh()
@@ -447,6 +454,8 @@ class LinkService : VpnService() {
                 window = SecureRandom().nextLong()
             }
             val filter = IntentFilter().apply {
+                // Reconcile elapsed deadlines after sleep without a wakeup alarm.
+                addAction(Intent.ACTION_SCREEN_ON)
                 if (visibility != null) addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
                 if (auto || !host || bluetooth) addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
                 if (auto || !host || !bluetooth) addAction(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED)
@@ -702,12 +711,15 @@ class LinkService : VpnService() {
 
     private fun updateStandby(refresh: Boolean = false) {
         val session = direct ?: return
-        if (!host || !running || stopping) return
+        if (!host || !running || stopping || expireRecovery()) return
         val fast = standbyPolicy.fastDiscovery(transport, !active || SystemClock.elapsedRealtime() < boostedUntil)
         // Only a WG03 host has this listener and its session-specific secret.
         // Start at the normal standby interval without boosting Classic.
         val silent = active && transport == Transport.CODED && transfer?.needsCodedStandby() == true
-        if (!silent) earlyCodedFailed = false
+        if (!silent) {
+            earlyCodedFailed = false
+            earlyCodedRetried = false
+        }
         val listenEarly = silent && !earlyCodedFailed
         val changed = Link.standbyFast != fast
         if (!changed && !refresh && earlyCoded == listenEarly) return
@@ -735,9 +747,11 @@ class LinkService : VpnService() {
         var task: Transfer? = null
         var channels = emptyList<Int>()
         fun live() = running && !stopping && link === provider
-        fun pending() = running && !stopping && standbyProvider === provider
+        fun pending() = running && !stopping && standbyProvider === provider &&
+            direct === session && !expireRecovery()
         provider = AutoProvider(this, main, requireNotNull(secret), requireNotNull(window), all,
             standby = session, direct = true,
+            allowSetup = ::pending, recoveryExpired = ::recoveryExpired,
             previous = { if (pending() && active) transfer else null },
             assisted = { helper, target ->
                 if (pending()) {
@@ -791,11 +805,15 @@ class LinkService : VpnService() {
                     if (fault != null) disconnected(fault, error) else directLoss(reason, null, error)
                 } else if (pending()) {
                     // A failed alternate must not take down the current relay.
-                    // Some controllers cannot advertise alongside a live CoC.
-                    // Don't repeatedly restart one until recovery or real loss.
+                    // Permit one fresh listener for explicit controller resource
+                    // failures. Unsupported or unclassified failures must not
+                    // churn a radio alongside the working CoC.
                     if (earlyCoded && method == Transport.CODED &&
                         (fault == Fault.BT_ADVERTISE || fault == Fault.BT_LISTEN || fault == Fault.BT_PERMISSION)) {
-                        earlyCodedFailed = true
+                        if (fault == Fault.BT_ADVERTISE && error is CodedAdvertisingFailure &&
+                            error.transient && !earlyCodedRetried) {
+                            earlyCodedRetried = true
+                        } else earlyCodedFailed = true
                     }
                     if (provider.chosen != null) {
                         // B may have cancelled between ACK and READY. Do not
@@ -819,8 +837,9 @@ class LinkService : VpnService() {
         if (!running || stopping || direct == null || !active) return
         record(LogEvent.PAUSED, reason, fault, snapshot = snapshot(error))
         recoveryReason = fault?.diagnostic(host, error) ?: labels.getString(reason)
-        closeAttempt(keepDirect = true)
         armRecoveryDeadline()
+        closeAttempt(keepDirect = true)
+        if (expireRecovery()) return
         if (host) updateStandby(refresh = true) else {
             enableDirect()
             startAssistance()
@@ -838,19 +857,37 @@ class LinkService : VpnService() {
             host)
     }
 
-    private var recoveryEndsAt = 0L
+    // The worker checks only this volatile deadline. All state transitions
+    // and disposal of a timed-out generation stay on the main handler.
+    @Volatile private var recoveryEndsAt = 0L
 
-    private fun armRecoveryDeadline() {
-        recoveryEndsAt = SystemClock.uptimeMillis() + 90_000L
-        main.postAtTime(directDeadline, recoveryEndsAt)
+    private fun recoveryExpired(): Boolean {
+        val end = recoveryEndsAt
+        return end != 0L && SystemClock.elapsedRealtime() >= end
     }
 
-    private val directDeadline = Runnable {
-        if (running && !stopping && direct != null && !active) {
-            record(LogEvent.SWITCH_FAILED, R.string.switch_failed, method = requested ?: transport)
-            clearDirect()
-            endAttempt(R.string.switch_failed)
+    private fun armRecoveryDeadline() {
+        recoveryEndsAt = SystemClock.elapsedRealtime() + 90_000L
+        main.removeCallbacks(directDeadline)
+        main.postDelayed(directDeadline, 90_000L)
+    }
+
+    private val directDeadline = Runnable { expireRecovery() }
+
+    private fun expireRecovery(): Boolean {
+        if (recoveryEndsAt == 0L || !running || stopping || direct == null || active) return false
+        val left = recoveryEndsAt - SystemClock.elapsedRealtime()
+        if (left > 0) {
+            // A delayed callback may still have its pre-sleep uptime target.
+            main.removeCallbacks(directDeadline)
+            main.postDelayed(directDeadline, left)
+            return false
         }
+        record(LogEvent.SWITCH_FAILED, R.string.switch_failed, method = requested ?: transport)
+        if (receiverMove?.claiming == true) runCatching { setUnderlyingNetworks(emptyArray()) }
+        clearDirect()
+        endAttempt(R.string.switch_failed)
+        return true
     }
 
     private fun clearDirect() {
@@ -866,6 +903,8 @@ class LinkService : VpnService() {
         Link.standbyFast = null
         if (!host && !bluetooth && direct != null && running && !stopping) receiverForeground(false)
         discardMove()
+        recoveryEndsAt = 0
+        selectionEndsAt = 0
         requested = null
         direct = null
     }
@@ -888,7 +927,9 @@ class LinkService : VpnService() {
     private fun startAssistance() {
         val target = requested ?: return
         val session = direct ?: return
-        if (host || !running || stopping || receiverMove?.claiming == true) return
+        if (host || !running || stopping || receiverMove?.claiming == true || expireRecovery()) return
+        checkSelection()
+        if (requested != target || direct !== session) return
         if (!session.supportsProbe) return // Older WG03 peers only understand BOOST.
         val helpers = receivedOffers.filter { method ->
             method != target && method != Transport.AUTO && !(active && method == transport) &&
@@ -899,7 +940,8 @@ class LinkService : VpnService() {
             lateinit var job: AssistSearch
             job = AssistSearch(this, main, session, requireNotNull(window), classicProvider,
                 target, { protect(it) }) { method, found ->
-                if (assistance === job && requested == target && direct === session && running && !stopping) {
+                if (assistance === job && requested == target && direct === session && running && !stopping &&
+                    !expireRecovery()) {
                     if (found && method == Transport.CLASSIC) job.knownClassic?.let { classicProvider = it }
                     record(if (found) LogEvent.ASSIST_FOUND else LogEvent.ASSIST_FAILED,
                         method = method, snapshot = snapshot())
@@ -918,7 +960,7 @@ class LinkService : VpnService() {
             // Stop competing discovery as soon as it reaches socket setup.
             if (target.isBluetooth && method.isBluetooth) {
                 if (receiverMove?.negotiating == true) continue
-                val delay = bluetoothAssistAt - SystemClock.uptimeMillis()
+                val delay = bluetoothAssistAt - SystemClock.elapsedRealtime()
                 if (delay > 0) {
                     main.removeCallbacks(startBluetoothAssist)
                     main.postDelayed(startBluetoothAssist, delay)
@@ -965,7 +1007,7 @@ class LinkService : VpnService() {
         lateinit var action: (Transport) -> Unit
         action = choose@{ target ->
             if (Link.switchTransport !== action || !current(attempt) || direct !== session || target == transport ||
-                target !in receivedOffers || requested != null || !usable(target)) return@choose
+                target !in receivedOffers || requested != null || expireRecovery() || !usable(target)) return@choose
             stopAutoSwitch()
             switchDirect(target, automatic = false)
         }
@@ -977,7 +1019,7 @@ class LinkService : VpnService() {
     // A probe on that radio cannot claim the VPN.
     private fun alternateTimeLeft(): Long {
         val reserve = if (transport == Transport.CODED && usable(transport)) 20_000L else 0L
-        return (recoveryEndsAt - SystemClock.uptimeMillis() - reserve).coerceAtLeast(0L)
+        return (recoveryEndsAt - SystemClock.elapsedRealtime() - reserve).coerceAtLeast(0L)
     }
 
     // Scoped to a single WG03 outage. Each offered alternative gets one
@@ -986,7 +1028,7 @@ class LinkService : VpnService() {
     private val autoSwitch = object : Runnable {
         override fun run() {
             if (!running || stopping || active || host || direct == null ||
-                requested != null || alternates.isEmpty()) return
+                requested != null || alternates.isEmpty() || expireRecovery()) return
             if (alternateTimeLeft() == 0L) return stopAutoSwitch()
             val target = alternates.firstOrNull { it in receivedOffers && usable(it) }
             // A matched Aware reply and a Coded setup in progress may finish
@@ -1021,7 +1063,7 @@ class LinkService : VpnService() {
         // Give a real handover (including its Aware discovery helper)
         // priority on devices with only one available Aware data path.
         stopControlLink(clearUnderlying = true)
-        bluetoothAssistAt = SystemClock.uptimeMillis() + 3_000L
+        bluetoothAssistAt = SystemClock.elapsedRealtime() + 3_000L
         record(if (automatic) LogEvent.AUTO_SWITCH else LogEvent.DIRECT_REQUEST, method = target)
         record(LogEvent.SWITCHING, method = target)
         if (active && transfer?.boost() == true) {
@@ -1040,6 +1082,7 @@ class LinkService : VpnService() {
             minOf(if (others > 0) 35_000L else 45_000L, alternateTimeLeft() / (others + 1))
         } else 45_000L
         allowAwareGrace = automatic && target == Transport.AWARE
+        selectionEndsAt = SystemClock.elapsedRealtime() + budget
         main.postDelayed(directRollback, budget)
         tryDirect()
     }
@@ -1048,8 +1091,18 @@ class LinkService : VpnService() {
     // can only spend its own opportunity, never that of the next selection.
     private var tryLiveMove = AtomicBoolean()
     private var allowAwareGrace = false
+    private var selectionEndsAt = 0L
+
+    private fun checkSelection() {
+        if (selectionEndsAt == 0L) return
+        val left = selectionEndsAt - SystemClock.elapsedRealtime()
+        main.removeCallbacks(directRollback)
+        if (left <= 0) directRollback.run() else main.postDelayed(directRollback, left)
+    }
+
     private val directRollback: Runnable = object : Runnable {
         override fun run() {
+            if (expireRecovery()) return
             val move = receiverMove
             if (allowAwareGrace && move != null && move.awareGraceMs > 0 &&
                 usable(Transport.AWARE) && alternates.any(::usable)) {
@@ -1059,6 +1112,7 @@ class LinkService : VpnService() {
                 if (extra > 0) {
                     allowAwareGrace = false
                     move.extendAwarePath()
+                    selectionEndsAt = SystemClock.elapsedRealtime() + extra
                     main.postDelayed(this, extra)
                     return
                 }
@@ -1069,13 +1123,14 @@ class LinkService : VpnService() {
 
     private fun rollbackDirect(cancelled: Boolean = false) {
         val target = requested ?: return
-        if (!running || stopping || direct == null) return
+        if (!running || stopping || direct == null || expireRecovery()) return
         val details = snapshot()
         if (cancelled) stopAutoSwitch()
         Link.cancelSwitch = null
         main.removeCallbacks(directRollback)
         stopAssistance()
         discardMove()
+        selectionEndsAt = 0
         requested = null
         if (!bluetooth) receiverForeground(false)
         if (cancelled) record(LogEvent.SWITCH_CANCELLED, method = target, snapshot = details)
@@ -1119,7 +1174,12 @@ class LinkService : VpnService() {
 
     private fun tryDirect() {
         val session = direct ?: return
-        if (!running || stopping || host || receiverMove != null || (active && requested == null)) return
+        if (!running || stopping || host || receiverMove != null || (active && requested == null) ||
+            expireRecovery()) return
+        if (selectionEndsAt != 0L && SystemClock.elapsedRealtime() >= selectionEndsAt) {
+            checkSelection()
+            return
+        }
         val target = requested ?: transport
         if (!usable(target)) {
             if (requested != null) directRollback.run() else scheduleDirectRetry(5_000)
@@ -1162,34 +1222,72 @@ class LinkService : VpnService() {
             // The earlier 35 s discovery timer yields to directRollback.
             // A transfer that already started retains its handshake timeout.
             borrowedTime = true
-            if (task == null) main.removeCallbacks(deadline)
+            if (task == null) stopDeadline()
         }
 
         // Give the first GATT attempt its full watchdog. Only real progress
         // into PHY readback or CoC can defer switching beyond this interval.
         val awaitingCodedPath get() = method == Transport.CODED && negotiationStarted?.let {
-            SystemClock.uptimeMillis() - it < CodedPolicy.GATT_TIMEOUT_MS || radio.confirmingCodedPath
+            SystemClock.elapsedRealtime() - it < CodedPolicy.GATT_TIMEOUT_MS || radio.confirmingCodedPath
         } == true
         val classicStats: ClassicStats? get() = radio.classicStats
         val codedStats: CodedStats? get() = radio.codedStats
         private val usingKnown = method == Transport.CLASSIC && classicProvider != null
         private var monitor: DnsMonitor? = null
-        private val deadline = Runnable { fail(R.string.timeout, null, null) }
-        private fun pending() = receiverMove === this && running && !stopping
+        private var setupEndsAt = 0L
+        private val deadline = Runnable { checkSetup() }
+        private fun pending() = receiverMove === this && direct === session && running && !stopping
         private fun live() = link === radio && running && !stopping
+
+        private fun stopDeadline() {
+            setupEndsAt = 0
+            main.removeCallbacks(deadline)
+        }
+
+        private fun armDeadline(duration: Long) {
+            stopDeadline()
+            setupEndsAt = SystemClock.elapsedRealtime() + duration
+            main.postDelayed(deadline, duration)
+        }
+
+        private fun pendingSelection(): Boolean {
+            if (!pending() || expireRecovery()) return false
+            checkSelection()
+            return pending()
+        }
+
+        fun checkSetup(): Boolean {
+            if (!pendingSelection()) return false
+            if (setupEndsAt != 0L) {
+                val left = setupEndsAt - SystemClock.elapsedRealtime()
+                if (left <= 0) {
+                    fail(R.string.timeout, null, null)
+                    return false
+                }
+                main.removeCallbacks(deadline)
+                main.postDelayed(deadline, left)
+            }
+            return true
+        }
+
         private val radio: DirectReceiver = DirectReceiver(this@LinkService, main, method,
             session.secret(method), classicProvider,
             stage = {
-                if (pending()) {
+                if (checkSetup()) {
                     if (!active) stage = it
                     if (method.isBluetooth && (it == Stage.PATH || it == Stage.TRANSFER)) {
-                        if (!negotiating) negotiationStarted = SystemClock.uptimeMillis()
+                        if (!negotiating) negotiationStarted = SystemClock.elapsedRealtime()
                         main.removeCallbacks(startBluetoothAssist)
                         assistance?.stopBluetooth()
                     }
+                    // One valid enhanced reply can outlive the discovery timer.
+                    // A duplicate cannot reset its five-second allowance.
+                    if (it == Stage.PATH && method == Transport.AWARE && awareGraceMs > 0 &&
+                        !borrowedTime && setupEndsAt - SystemClock.elapsedRealtime() < awareGraceMs) {
+                        armDeadline(awareGraceMs)
+                    }
                     if (it == Stage.TRANSFER) {
-                        main.removeCallbacks(deadline)
-                        main.postDelayed(deadline, method.handshakeTimeoutMs)
+                        armDeadline(method.handshakeTimeoutMs)
                     }
                 }
             },
@@ -1202,6 +1300,11 @@ class LinkService : VpnService() {
         fun start() {
             if (!active) stage = Stage.DISCOVERY
             radio.scanBudget = leScans
+            radio.allowSetup = ::checkSetup
+            // Only a real GATT connection retires the search timer. The
+            // bounded PHY and CoC watchdogs now own this setup. Selection
+            // and recovery deadlines continue independently.
+            radio.onPhyCheck = { if (pending() && task == null) stopDeadline() }
             if (method == Transport.CLASSIC) {
                 // An old SDP response can identify a likely peer, but the socket
                 // and all verification still use the new session's credential.
@@ -1211,7 +1314,7 @@ class LinkService : VpnService() {
                 }
                 radio.previousService = secret?.let { BluetoothProtocol.serviceId(method, it) }
             }
-            main.postDelayed(deadline, when {
+            armDeadline(when {
                 usingKnown -> 12_000L
                 method == Transport.CLASSIC -> 42_000L
                 method == Transport.CODED -> 45_000L
@@ -1223,7 +1326,7 @@ class LinkService : VpnService() {
         private fun fail(reason: Int, issue: Fault?, error: Exception?) {
             if (live()) {
                 if (issue != null) disconnected(issue, error) else directLoss(reason, null, error)
-            } else if (pending()) {
+            } else if (pendingSelection()) {
                 val stats = classicStats
                 if (stats != null) {
                     lastMoveClassic = stats
@@ -1265,7 +1368,7 @@ class LinkService : VpnService() {
         // the window, token and relay ID. Cancel and claim are serialized.
         private fun takeTunnel(network: Network?): Boolean {
             val candidate = task ?: return false
-            if (!pending() || direct !== session) return false
+            if (!checkSetup()) return false
             candidate.checkRouteOwner(transfer)
             if (!setUnderlyingNetworks(network?.let { arrayOf(it) })) {
                 fail(Fault.VPN_ROUTE.message, Fault.VPN_ROUTE, null)
@@ -1276,10 +1379,12 @@ class LinkService : VpnService() {
             try {
                 candidate.checkRouteOwner(transfer)
             } catch (e: IOException) {
-                runCatching {
-                    setUnderlyingNetworks(if (active) activeNetwork?.let { arrayOf(it) } else emptyArray())
-                }
+                restoreRoute()
                 throw e
+            }
+            if (!checkSetup()) {
+                restoreRoute()
+                return false
             }
             Link.cancelSwitch = null
             if (active) {
@@ -1290,10 +1395,17 @@ class LinkService : VpnService() {
             Link.switchTransport = null
             claiming = true
             stopAssistance()
+            selectionEndsAt = 0
             main.removeCallbacks(directRollback)
             stage = Stage.TRANSFER
             Link.listener?.invoke()
             return true
+        }
+
+        private fun restoreRoute() {
+            runCatching {
+                setUnderlyingNetworks(if (active) activeNetwork?.let { arrayOf(it) } else emptyArray())
+            }
         }
 
         private fun open(network: Network?): Transfer {
@@ -1307,6 +1419,7 @@ class LinkService : VpnService() {
                 protect = { protect(it) }, establish = { vpnBuilder(network, servers).establish() },
                 tunnel = requireNotNull(tunnel), enhanced = true, window = requireNotNull(window),
                 standby = session, beforeAttach = { takeTunnel(network) },
+                recoveryExpired = ::recoveryExpired,
                 postAttach = { main.post(it) }, moveClock = SystemClock::elapsedRealtime,
                 previous = previous, onMoveRequested = { opportunity.set(false) },
                 allowCompanion = method.isBluetooth && companionAvailable(host = false),
@@ -1315,8 +1428,8 @@ class LinkService : VpnService() {
                 checkQuality = { main.post { if (live()) checkQuality() } },
                 failure = { issue, error -> main.post { fail(issue.message, issue, error) } },
                 active = { main.post {
-                    if (pending()) {
-                        main.removeCallbacks(deadline)
+                    if (checkSetup()) {
+                        stopDeadline()
                         val from = transport
                         receiverMove = null
                         link = radio
@@ -1333,7 +1446,7 @@ class LinkService : VpnService() {
         }
 
         override fun close() {
-            main.removeCallbacks(deadline)
+            stopDeadline()
             task?.close()
             radio.close()
         }
@@ -1588,6 +1701,8 @@ class LinkService : VpnService() {
         val cancelled = move != null && cancelledLegacy
         val switched = directFrom != null && directFrom != transport
         if (directFrom != null && !switched && !host) recoveries++
+        recoveryEndsAt = 0
+        selectionEndsAt = 0
         main.removeCallbacks(directDeadline)
         main.removeCallbacks(directRollback)
         main.removeCallbacks(directRetry)
@@ -1870,6 +1985,7 @@ class LinkService : VpnService() {
         generation++
         earlyCoded = false
         earlyCodedFailed = false
+        earlyCodedRetried = false
         // A handover may already have applied the next VPN route.
         stopControlLink(clearUnderlying = false)
         main.removeCallbacks(poll)

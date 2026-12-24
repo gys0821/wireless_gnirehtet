@@ -96,6 +96,8 @@
     <string name="diag_tun_tcp_drops">VPN에서 폐기된 TCP 패킷 · SYN-ACK %1$d개, 순수 ACK %2$d개, 데이터 %3$d개, FIN/RST %4$d개, 기타 %5$d개</string>
     <string name="diag_classic_acks">Classic TCP ACK 송신 %1$d개 · 최대 지연 %2$d ms</string>
     <string name="diag_classic_ack_delay">Classic ACK 송신 지연(최근 %1$d개) · P95 %2$d ms · P99 %3$d ms</string>
+    <string name="diag_buffered_acks">릴레이 버퍼 · ACK %1$d건 앞당김</string>
+    <string name="diag_tun_drain">VPN 재연결 · %1$d개 폐기 · 1,024개 도달 %2$d회 · 비움 %3$d회 · 중단 %4$d회</string>
     <string name="diag_queue_bytes">송신 대기열 · 현재 %1$d바이트 · 목표 한도 %2$d바이트</string>
     <string name="diag_queue_peak">최대 대기량 %1$d바이트 · 전송 중 %2$d바이트</string>
     <string name="diag_queue_wait">대기열 진입 대기 중 · %1$d ms</string>

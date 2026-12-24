@@ -33,6 +33,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowVpnService
@@ -164,8 +165,10 @@ class BluetoothServiceTest {
     @Implements(VpnService::class)
     class Routes : ShadowVpnService() {
         val updates = mutableListOf<List<Network>?>()
+        var duringUpdate: (() -> Unit)? = null
         @Implementation fun setUnderlyingNetworks(networks: Array<Network>?): Boolean {
             updates.add(networks?.toList())
+            duringUpdate?.invoke()
             return true
         }
     }
@@ -680,8 +683,27 @@ class BluetoothServiceTest {
                 }
                 received(1)
                 silent()
-                val cancelled = requireNotNull(listener())
+                val busy = requireNotNull(listener())
+                fun resourceFailure(link: CodedLink) {
+                    val status = android.bluetooth.le.AdvertisingSetCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS
+                    getField<(Fault, Exception?) -> Unit>(link, "fail")(Fault.BT_ADVERTISE,
+                        CodedAdvertisingFailure(status))
+                }
+                resourceFailure(busy)
+                main.idleFor(Duration.ofMillis(1_999))
+                assertNull(listener())
+                main.idleFor(Duration.ofMillis(1))
+                val retried = requireNotNull(listener())
+                assertNotSame(busy, retried)
+                assertEquals(getField<ParcelUuid>(busy, "service"), getField<ParcelUuid>(retried, "service"))
+                resourceFailure(retried)
+                main.idleFor(Duration.ofSeconds(5))
+                assertNull(listener())
+                assertSame(task, getField<Transfer>(service, "transfer"))
                 received(2)
+                silent()
+                val cancelled = requireNotNull(listener())
+                received(3)
                 assertTrue(getField<Boolean>(cancelled, "closed"))
                 silent()
                 val next = authenticate(requireNotNull(listener()), key)
@@ -750,7 +772,15 @@ class BluetoothServiceTest {
     fun automaticProviderAcceptsAwareAfterLosingClassicWithoutAControlMessage() =
         automaticProviderMove(dropClassic = true)
 
-    private fun automaticProviderMove(dropClassic: Boolean) {
+    @Test @Config(shadows = [AwareTest.Messages::class])
+    fun sleepingProviderRejectsLateWindowAckBeforeOpeningRelay() =
+        automaticProviderMove(dropClassic = true, suspendBefore = "ACK")
+
+    @Test @Config(shadows = [AwareTest.Messages::class])
+    fun sleepingProviderRejectsLateReadyAndReleasesUnclaimedRelay() =
+        automaticProviderMove(dropClassic = true, suspendBefore = "READY")
+
+    private fun automaticProviderMove(dropClassic: Boolean, suspendBefore: String? = null) {
         val service = controller.get()
         val cm = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
         val caps = ShadowNetworkCapabilities.newInstance()
@@ -850,6 +880,15 @@ class BluetoothServiceTest {
                     assertEquals(window, aware.input.readLong())
                     assertEquals(3, aware.input.readUnsignedByte())
                     assertArrayEquals(token, ByteArray(StandbySession.SIZE).also(aware.input::readFully))
+                    if (suspendBefore == "ACK") {
+                        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(90))
+                        aware.output.writeByte(1)
+                        await { Link.message == R.string.fixed_restarting }
+                        relay.soTimeout = 150
+                        assertThrows(java.net.SocketTimeoutException::class.java) { relay.accept().close() }
+                        assertNull(getField<StandbySession?>(service, "direct"))
+                        return
+                    }
                     aware.output.writeByte(1)
                     relay.accept().use { client ->
                         DataOutputStream(client.getOutputStream()).writeInt(13)
@@ -860,6 +899,16 @@ class BluetoothServiceTest {
                         if (!dropClassic) {
                             oldRelay.soTimeout = 150
                             assertThrows(java.net.SocketTimeoutException::class.java) { oldRelay.getInputStream().read() }
+                        }
+                        if (suspendBefore == "READY") {
+                            ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(90))
+                            aware.output.writeByte(2)
+                            await { Link.message == R.string.fixed_restarting }
+                            client.soTimeout = 3000
+                            assertEquals(-1, client.getInputStream().read())
+                            assertNull(getField<StandbySession?>(service, "direct"))
+                            assertTrue(history.none { it.event == LogEvent.SWITCHED })
+                            return
                         }
                         aware.output.writeByte(2)
                         await { Link.message == R.string.active && Link.transport == Transport.AWARE }

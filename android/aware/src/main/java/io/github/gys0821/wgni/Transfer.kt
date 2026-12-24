@@ -40,16 +40,29 @@ internal object Frames {
         return readPayload(input, buf)
     }
 
-    fun read(input: DataInputStream, buf: ByteArray, first: Int): Int {
+    fun read(input: DataInputStream, buf: ByteArray, first: Int): Int = read(input, buf, first, null)
+
+    fun read(input: DataInputStream, buf: ByteArray, first: Int, onChunk: (() -> Unit)?): Int {
         buf[0] = first.toByte()
         input.readFully(buf, 1, 19)
-        return readPayload(input, buf)
+        return readPayload(input, buf, onChunk)
     }
 
-    private fun readPayload(input: DataInputStream, buf: ByteArray): Int {
+    private fun readPayload(input: DataInputStream, buf: ByteArray, onChunk: (() -> Unit)? = null): Int {
         val size = length(buf)
         if (byte(buf[0]) shr 4 != 4 || size !in 20..buf.size) throw IOException("IPv4 length")
-        input.readFully(buf, 20, size - 20)
+        var offset = 20
+        // Never expose partial datagrams or interpret controls inside them.
+        if (onChunk != null && size > 16_384 && byte(buf[0]) == 0x45 && byte(buf[9]) == 17 &&
+            byte(buf[6]) and 0xbf == 0 && byte(buf[7]) == 0) {
+            for (end in 16_384 until size step 16_384) {
+                input.readFully(buf, offset, end - offset)
+                offset = end
+                if (byte(buf[24]) * 256 + byte(buf[25]) != size - 20) break
+                onChunk()
+            }
+        }
+        input.readFully(buf, offset, size - offset)
         return size
     }
 
@@ -115,7 +128,8 @@ internal data class TrafficSample(
     val classicSplits: Long = 0,
     val tcpAckStalls: Long = 0,
     val tcpDrops: TcpDropStats? = null,
-    val tunDelivered: Long? = null
+    val tunDelivered: Long? = null,
+    val tunDrain: TunDrainStats? = null
 )
 
 internal class Transfer(
@@ -149,6 +163,7 @@ internal class Transfer(
     private val onProbe: ((Transport) -> Unit)? = null,
     private val onProbeReady: (() -> Unit)? = null,
     previous: Transfer? = null,
+    private val recoveryExpired: () -> Boolean = { false },
     private val onMoveRequested: () -> Unit = {}
 ) : Closeable {
     // The service owns the old transfer until the route changes. Do not
@@ -243,6 +258,7 @@ internal class Transfer(
             tunAgeMs = age(lastTunWrite), tunTcpRefused = tunRetry?.refused ?: 0L,
             tunTcpRecovered = tunRetry?.recovered ?: 0L, tunTcpDropped = tcpDrops?.total ?: 0L,
             tcpDrops = tcpDrops,
+            tunDrain = tunnel?.drainStats()?.takeIf { it.discarded > 0 || it.emptied > 0 },
             tunDelivered = if (tunRetry != null) tunDelivered else null,
             relayReused = relayReused,
             classicSplits = batcher?.splitPackets ?: 0L,
@@ -543,10 +559,17 @@ internal class Transfer(
     private fun moveTimeLeft(reserve: Long = 0L): Long {
         val deadline = move?.deadlineMs
         if (ended) throw IOException("Closed")
+        // This also runs after READY on both peers. The recovery window
+        // includes deep sleep even when the worker or main queue was blocked.
+        checkRecovery()
         if (deadline == null) return MOVE_TIMEOUT_MS
         val left = deadline - moveClock()
         if (left <= reserve) throw SocketTimeoutException("Handover")
         return left
+    }
+
+    private fun checkRecovery() {
+        if (recoveryExpired()) throw SocketTimeoutException("Recovery expired")
     }
 
     @Synchronized private fun finishMove() {
@@ -648,6 +671,7 @@ internal class Transfer(
         // before claiming the sole relay connection. A losing candidate exits quietly.
         if (ended) return
         step = Fault.PEER_CHECK
+        checkRecovery()
         if (!admit()) {
             close()
             return
@@ -832,6 +856,7 @@ internal class Transfer(
             DnsCache.PendingReplies.snapshot(it.dnsCache, it.pendingDns, dnsMonitor?.resolvers)
         } else null
         val attempt = claimTunnel() ?: return
+        checkRecovery()
         pendingDns = inherited?.let { track(it) }
         // All transports deliver the relay's TCP stream through the same
         // nonblocking TUN. Keep the retry budget local to this attempt.
@@ -876,8 +901,10 @@ internal class Transfer(
                     watch?.uplink(packet, size)
                     var fault = Fault.PEER_WRITE
                     try {
-                        if (packet[9].toInt() == 17) inherited?.onQuery(packet, size)
-                        when (val action = dnsCache?.onQuery(packet, size)) {
+                        val action = if (inherited != null && packet[9].toInt() == 17) {
+                            inherited.onQuery(packet, size, dnsCache)
+                        } else dnsCache?.onQuery(packet, size)
+                        when (action) {
                             is DnsCache.QueryAction.Cached -> {
                                 fault = Fault.VPN_WRITE
                                 if (!ended) deliver(action.packet, action.packet.size, synthetic = true)
@@ -910,8 +937,9 @@ internal class Transfer(
             step = Fault.PEER_READ
             val n = peer.read(buf)
             if (ended) return
-            val late = if (buf[9].toInt() == 17) inherited?.onReply(buf, n).orEmpty() else emptyList()
-            val extras = if (late.isEmpty()) dnsCache?.onReply(buf, n).orEmpty() else late
+            val extras = if (inherited != null && buf[9].toInt() == 17) {
+                inherited.onReply(buf, n, dnsCache)
+            } else dnsCache?.onReply(buf, n).orEmpty()
             step = Fault.VPN_WRITE
             deliver(buf, n)
             for (extra in extras) {

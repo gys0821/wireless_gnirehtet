@@ -32,18 +32,26 @@ class CodedQueueBudgetTest {
         assertEquals(32 * 1024, budget.limit)
     }
 
-    @Test fun onlyContiguousSmallDataBurstsContributeAndIdleDoesNotCompleteAWindow() {
+    @Test fun shortDataSurvivesControlsButRealDataSilenceResetsTheWindow() {
         val budget = CodedQueueBudget()
         budget.wrote(700, 10_000, startMs = 0)
+        repeat(5) { budget.wrote(58, 1000, data = false, startMs = 10_000L + 1000 * it) }
         budget.wrote(700, 500, startMs = 15_000)
         assertEquals(32 * 1024, budget.limit)
-        repeat(4) {
-            budget.wrote(558, 2_000, data = false, startMs = 15_500L + 2500 * it)
-            budget.wrote(700, 500, startMs = 17_500L + 2500 * it)
-        }
-        assertEquals(32 * 1024, budget.limit)
-        budget.wrote(700, 500, startMs = 25_500)
+        budget.wrote(558, 2_000, data = false, startMs = 15_500)
+        budget.wrote(700, 500, startMs = 17_500)
         assertEquals(4 * 1024, budget.limit)
+    }
+
+    @Test fun mixedControlsHaveNoWeightInDataRate() {
+        val budget = CodedQueueBudget()
+        repeat(16) {
+            budget.wrote(700, 63, startMs = it * 1063L)
+            budget.wrote(58, 1000, data = false, startMs = it * 1063L + 63)
+        }
+        // 11,200 B in 1008 ms of DATA time. Counting ACK time would
+        // incorrectly shrink this window to the minimum.
+        assertEquals(32 * 1024, budget.limit)
     }
 
     @Test fun smallDataMustAccumulateAtLeastOneFullSample() {

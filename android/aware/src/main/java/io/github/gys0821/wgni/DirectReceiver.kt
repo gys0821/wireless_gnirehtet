@@ -26,13 +26,15 @@ internal class DirectReceiver(
     private var delivered = false
     var remembered: BluetoothDevice? = null
     var scanBudget: ScanWindow? = null
+    var allowSetup: () -> Boolean = { true }
+    var onPhyCheck: () -> Unit = {}
     var previousService: java.util.UUID? = null
     val classicStats: ClassicStats? get() = (link as? ClassicLink)?.stats
     val codedStats: CodedStats? get() = (link as? CodedLink)?.stats
     val confirmingCodedPath get() = (link as? CodedLink)?.confirmingPath == true
     private var awareReplyAt: Long? = null
     val awareGraceMs get() = awareReplyAt?.let {
-        (it + 5_000L - SystemClock.uptimeMillis()).coerceAtLeast(0L)
+        (it + 5_000L - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
     } ?: 0L
     val provider: BluetoothDevice? get() = (link as? ClassicLink)?.provider
 
@@ -58,6 +60,7 @@ internal class DirectReceiver(
                         },
                         fail = { stop(it) }, disconnected = { fault(it) })
                     link = aware
+                    aware.allowSetup = allowSetup
                     aware.start()
                 }
                 Transport.CLASSIC, Transport.CODED -> {
@@ -71,6 +74,8 @@ internal class DirectReceiver(
                     } else {
                         val coded = CodedLink(context, main, false, id, ::progress, ::ready, ::fault)
                         coded.scanBudget = scanBudget
+                        coded.allowSetup = allowSetup
+                        coded.onPhyCheck = onPhyCheck
                         link = coded
                         coded.start()
                     }
@@ -85,17 +90,17 @@ internal class DirectReceiver(
     }
 
     private fun progress() {
-        if (closed) return
+        if (closed || !allowSetup()) return
         // Aware reports progress only after a matching reply and a successful
         // network request. A legacy reply cannot establish a WG03 candidate.
         if (awareReplyAt == null && (link as? AwareLink)?.enhanced == true) {
-            awareReplyAt = SystemClock.uptimeMillis()
+            awareReplyAt = SystemClock.elapsedRealtime()
         }
         stage(Stage.PATH)
     }
 
     private fun ready(socket: BluetoothSocket) {
-        if (closed || delivered) {
+        if (closed || delivered || !allowSetup()) {
             runCatching { socket.close() }
             return
         }

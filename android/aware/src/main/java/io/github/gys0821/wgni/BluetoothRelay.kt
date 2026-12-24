@@ -29,12 +29,39 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
         coded = method == Transport.CODED
     }
 
-    // Inspect exactly one complete ACK, without a refill or available().
-    // The reader advances only if the caller has copied and queued it.
+    // Check for a single ACK behind at most two complete, plain relay
+    // data packets already in memory. Never refill or call available().
     fun takeBufferedAck(accept: (ByteArray, Int) -> Boolean) {
         if (!coded || count - pos < ACK_SIZE) return
         val bytes = buf ?: return
-        if (isAck(bytes, pos) && accept(bytes, pos)) pos += ACK_SIZE
+        var offset = pos
+        var skipped = 0
+        while (count - offset >= ACK_SIZE) {
+            if (isAck(bytes, offset)) {
+                var earlier = pos
+                while (earlier < offset) {
+                    if (sameFlow(bytes, earlier, bytes, offset)) return
+                    earlier += Frames.completeSize(bytes, earlier, offset)
+                }
+                // Only after the sender has copied and queued the ACK may
+                // we fill the gap with the prefix and advance the reader.
+                if (accept(bytes, offset)) {
+                    if (offset > pos) bytes.copyInto(bytes, pos + ACK_SIZE, pos, offset)
+                    pos += ACK_SIZE
+                }
+                return
+            }
+            if (skipped == MAX_SKIPPED) return
+            val size = Frames.completeSize(bytes, offset, count)
+            if (size <= ACK_SIZE || offset - pos + size > CodedTcp.MTU ||
+                !canIdentify(bytes, size, offset) || bytes[offset + 9].toInt() != 6 ||
+                bytes[offset + 32].toInt() != 0x50 || bytes[offset + 38].toInt() != 0 ||
+                bytes[offset + 39].toInt() != 0) return
+            val flags = bytes[offset + 33].toInt()
+            if (flags != 0x10 && flags != 0x18) return
+            offset += size
+            skipped++
+        }
     }
 
     fun appendAcks(packet: ByteArray, size: Int): Int {
@@ -61,6 +88,7 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
     companion object {
         const val ACK_SIZE = 40
         const val CLASSIC_ACK_LIMIT = 8 * ACK_SIZE
+        private const val MAX_SKIPPED = 2
 
         // The caller has validated the complete IPv4 frame. Options on the
         // IPv4 header, fragments and malformed transport headers fence FIFO.
@@ -77,9 +105,11 @@ internal class BluetoothRelay(input: InputStream, transport: Transport) :
 
         // Both packets are TCP or UDP over ordinary IPv4. Compare protocol,
         // addresses and both ports without hashing or allocation.
-        fun sameFlow(a: ByteArray, b: ByteArray, offset: Int = 0): Boolean {
-            if (a[9] != b[offset + 9]) return false
-            for (i in 12..23) if (a[i] != b[offset + i]) return false
+        fun sameFlow(a: ByteArray, b: ByteArray, offset: Int = 0) = sameFlow(a, 0, b, offset)
+
+        private fun sameFlow(a: ByteArray, start: Int, b: ByteArray, offset: Int): Boolean {
+            if (a[start + 9] != b[offset + 9]) return false
+            for (i in 12..23) if (a[start + i] != b[offset + i]) return false
             return true
         }
 

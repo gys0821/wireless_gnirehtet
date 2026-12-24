@@ -21,6 +21,7 @@ internal class ClassicBatcher(
         const val SLOW_MS = 1_000L
         const val RECENT_MS = 10_000L
         const val TCP_HEADERS = 40 // CodedTcp splits only ordinary IPv4 + TCP headers.
+        const val ACK = BluetoothRelay.ACK_SIZE
     }
 
     // Even the smallest frame has a 20-byte IPv4 header. Keep timestamps
@@ -33,6 +34,45 @@ internal class ClassicBatcher(
         var dispatched = 0
         val ackTimes = LongArray(data.size / BluetoothRelay.ACK_SIZE)
         var ackCount = 0
+
+        fun removeAcks(offset: Int, limit: Int, bytes: Int, packet: Int, index: Int) {
+            val count = bytes / ACK
+            data.copyInto(data, offset, offset + bytes, limit)
+            admissions.copyInto(admissions, packet, packet + count, packetCount)
+            packetCount -= count
+            ackTimes.copyInto(ackTimes, index, index + count, ackCount)
+            ackCount -= count
+        }
+    }
+
+    // A single writer owns this scratch group until write() completes. Verify
+    // every checksum and keep duplicate ACKs and window updates in wire order.
+    private class AckRun {
+        val bytes = ByteArray(BluetoothRelay.CLASSIC_ACK_LIMIT)
+        val admitted = LongArray(bytes.size / ACK)
+        val ready = LongArray(admitted.size)
+        private val scratch = ByteArray(ACK)
+        private val validator = CodedTcp()
+        var size = 0
+        var fromSending = 0
+
+        fun collect(buffer: Buffer, offset: Int, limit: Int, packet: Int, index: Int): Boolean {
+            var pos = offset
+            while (limit - pos >= ACK && BluetoothRelay.isAck(buffer.data, pos)) {
+                if (size == bytes.size || (size > 0 && !BluetoothRelay.sameFlow(bytes, buffer.data, pos))) {
+                    return false
+                }
+                buffer.data.copyInto(scratch, 0, pos, pos + ACK)
+                if (!validator.validAck(scratch)) return false
+                scratch.copyInto(bytes, size)
+                val i = (pos - offset) / ACK
+                admitted[size / ACK] = buffer.admissions[packet + i]
+                ready[size / ACK] = buffer.ackTimes[index + i]
+                size += ACK
+                pos += ACK
+            }
+            return true
+        }
     }
 
     private val lock = Object()
@@ -48,6 +88,7 @@ internal class ClassicBatcher(
     // Only the writer changes segmentation mode, between original packets.
     private var lastSlow = Long.MIN_VALUE
     private var splitter: CodedTcp? = null
+    private val priority by lazy(LazyThreadSafetyMode.NONE) { AckRun() }
     @Volatile var splitPackets = 0L
         private set
     @Volatile private var closed = false
@@ -174,6 +215,12 @@ internal class ClassicBatcher(
                     delays.record((finish - sending.ackTimes[ackIndex++]).coerceAtLeast(0), 1, priority = false)
                 }
             }
+            // Even without splitting, a detached buffer can hold many seconds
+            // of traffic. On both devices allow one run between data records
+            // when sustained backpressure has reduced the admission budget.
+            if (end < total && acks == 0 && budget.limit <= LOW_LIMIT) {
+                total = sendPriority(end, total, ackIndex)
+            }
             offset = end
         }
     }
@@ -188,14 +235,8 @@ internal class ClassicBatcher(
         var total = initial
         tcp.forward(data, size, betweenSegments = {
             // CodedTcp invokes this only between two verified TCP segments.
-            // One independent ACK may pass, then the original must advance.
-            val ack = takeAck(tcp, end, total, ackIndex)
-            if (ack != null) {
-                if (ack.fromSending) total -= ack.bytes.size
-                write(ack.bytes, 0, ack.bytes.size, 0, total - end + remaining, 0, ack.admitted) { finish ->
-                    delays.record(finish - ack.ready, 1, priority = true)
-                }
-            }
+            // One independent run may pass, then the original must advance.
+            total = sendPriority(end, total, ackIndex, remaining)
         }) { part, n ->
             val first = remaining == size
             // Only the last segment retires the original packet's headers.
@@ -207,13 +248,21 @@ internal class ClassicBatcher(
         return total
     }
 
-    private class EarlyAck(val bytes: ByteArray, val admitted: Long, val ready: Long, val fromSending: Boolean)
+    private fun sendPriority(end: Int, total: Int, ackIndex: Int, remaining: Int = 0): Int {
+        val run = takeAck(end, total, ackIndex, remaining > 0) ?: return total
+        val left = total - run.fromSending
+        val count = run.size / ACK
+        val saved = if (host) (count - 1) * BluetoothProtocol.RECORD_OVERHEAD else 0
+        write(run.bytes, 0, run.size, saved, left - end + remaining, 0, run) { finish ->
+            repeat(count) { delays.record(finish - run.ready[it], 1, priority = true) }
+        }
+        return left
+    }
 
-    // Consider only the first unsent ACK across both buffers. Never split a
-    // run of ACKs, including a mixed-flow relay group or a run across buffers.
-    // The writer owns sending. Holding lock also freezes the producer's buffer
-    // until we have detached the ACK and transferred its byte accounting.
-    private fun takeAck(tcp: CodedTcp, end: Int, total: Int, ackIndex: Int): EarlyAck? = synchronized(lock) {
+    // Consider only the first unsent run across both buffers. A mixed, damaged
+    // or overlong run stays entirely in FIFO. Freeze the producer until both
+    // the bytes and their packet metadata have transferred to the writer.
+    private fun takeAck(end: Int, total: Int, ackIndex: Int, splitting: Boolean): AckRun? = synchronized(lock) {
         if (closed) return null
         val current = ackIndex < sending.ackCount
         if (!current && staging.ackCount == 0) return null
@@ -229,30 +278,28 @@ internal class ClassicBatcher(
             offset += n
             packet++
         }
-        if (offset == limit) return null
-        val next = offset + BluetoothRelay.ACK_SIZE
-        if (limit - next >= BluetoothRelay.ACK_SIZE && BluetoothRelay.isAck(buffer.data, next)) return null
-        if (current && next == limit && staged >= BluetoothRelay.ACK_SIZE &&
-            BluetoothRelay.isAck(staging.data, 0)) return null
+        if (offset == limit || (!splitting && current && offset == end)) return null
+        val run = priority
+        run.size = 0
+        if (!run.collect(buffer, offset, limit, packet, index)) return null
+        run.fromSending = if (current) run.size else 0
+        if (current && offset + run.size == limit && !run.collect(staging, 0, staged, 0, 0)) return null
+        // A split original still has unsent bytes at offset zero. At a batch
+        // boundary that original is complete, so only the unsent tail fences.
+        if ((splitting && BluetoothRelay.sameFlow(run.bytes, sending.data)) ||
+            !canPass(run.bytes, sending.data, end, if (current) offset else total) ||
+            (!current && !canPass(run.bytes, staging.data, 0, offset))) return null
 
-        val bytes = buffer.data.copyOfRange(offset, next)
-        // The split original lives at offset zero, even after a sent prefix.
-        if (!tcp.validAck(bytes) || BluetoothRelay.sameFlow(bytes, sending.data) ||
-            !canPass(bytes, sending.data, end, if (current) offset else total) ||
-            (!current && !canPass(bytes, staging.data, 0, offset))) return null
-
-        val ack = EarlyAck(bytes, buffer.admissions[packet], buffer.ackTimes[index], current)
-        buffer.data.copyInto(buffer.data, offset, next, limit)
-        buffer.admissions.copyInto(buffer.admissions, packet, packet + 1, buffer.packetCount)
-        buffer.packetCount--
-        buffer.ackTimes.copyInto(buffer.ackTimes, index, index + 1, buffer.ackCount)
-        buffer.ackCount--
-        if (!current) {
-            staged -= bytes.size
-            inFlightBytes += bytes.size
+        if (current) sending.removeAcks(offset, total, run.fromSending, packet, index)
+        val fromStaging = run.size - run.fromSending
+        if (fromStaging > 0) {
+            if (current) staging.removeAcks(0, staged, fromStaging, 0, 0)
+            else staging.removeAcks(offset, staged, fromStaging, packet, 0)
+            staged -= fromStaging
+            inFlightBytes += fromStaging
             lock.notifyAll()
         }
-        ack
+        run
     }
 
     private fun canPass(ack: ByteArray, data: ByteArray, start: Int, end: Int): Boolean {
@@ -268,12 +315,12 @@ internal class ClassicBatcher(
 
     private inline fun write(
         data: ByteArray, offset: Int, size: Int, saved: Int, remaining: Int, packets: Int,
-        earlyAdmission: Long? = null, completed: (Long) -> Unit
+        early: AckRun? = null, completed: (Long) -> Unit
     ) {
         val start = synchronized(lock) {
             if (closed) throw IOException("Closed")
             val now = clock()
-            if (earlyAdmission != null) metrics.dispatch(earlyAdmission, now)
+            if (early != null) repeat(early.size / ACK) { metrics.dispatch(early.admitted[it], now) }
             repeat(packets) { metrics.dispatch(sending.admissions[sending.dispatched++], now) }
             now
         }

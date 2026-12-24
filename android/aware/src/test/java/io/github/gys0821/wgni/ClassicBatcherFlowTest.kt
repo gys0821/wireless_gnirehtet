@@ -25,12 +25,12 @@ class ClassicBatcherFlowTest {
         val now = AtomicLong(0)
         val producer = AtomicReference<Thread>()
         val producerWaiting = CountDownLatch(2) // ACK ready, then admission wait.
-        private val writes = LinkedBlockingQueue<ByteArray>()
+        private val writes = LinkedBlockingQueue<Pair<ByteArray, Int>>()
         private val releases = LinkedBlockingQueue<Unit>()
         private val errors = LinkedBlockingQueue<Exception>()
         private val failure = AtomicReference<IOException>()
-        val batcher = ClassicBatcher(host, { buf, offset, size, _ ->
-            writes.add(buf.copyOfRange(offset, offset + size))
+        val batcher = ClassicBatcher(host, { buf, offset, size, saved ->
+            writes.add(buf.copyOfRange(offset, offset + size) to saved)
             check(releases.poll(5, SECONDS) != null)
             failure.get()?.let { throw it }
         }, { errors.add(it) }) {
@@ -39,8 +39,10 @@ class ClassicBatcherFlowTest {
             ms
         }
 
-        fun expect(bytes: ByteArray) {
-            assertArrayEquals(bytes, writes.poll(3, SECONDS))
+        fun expect(bytes: ByteArray, saved: Int? = null) {
+            val record = requireNotNull(writes.poll(3, SECONDS)) { "No write, errors: $errors" }
+            assertArrayEquals(bytes, record.first)
+            if (saved != null) assertEquals(saved, record.second)
             assertFalse(batcher.isDrained())
         }
 
@@ -84,7 +86,7 @@ class ClassicBatcherFlowTest {
         awaitDrain()
     }
 
-    @Test fun singleIndependentAckPassesTheTailAtTheFirstActualSplitBoundary() {
+    @Test fun independentAckGetsTheBoundaryBeforeTheFirstActualSplit() {
         Sender(true).use { sender ->
             val batcher = sender.batcher
             val large = relayTcpPacket(16_384)
@@ -98,22 +100,137 @@ class ClassicBatcherFlowTest {
             sender.finish(1000)
             sender.expect(large)
             sender.finish(1000)
-            sender.expect(parts.first())
-            sender.finish(91)
             sender.expect(otherAck)
-            val remaining = 2 * large.size - (parts.first().size - 40)
+            val remaining = 2 * large.size
             assertEquals(remaining + otherAck.size, batcher.outstandingBytes())
             assertNull(batcher.ackDelay())
             sender.finish(2)
-            for (part in parts.drop(1) + parts) {
+            for (part in parts + parts) {
                 sender.expect(part)
                 sender.finish(1)
             }
             sender.awaitDrain()
-            assertEquals(AckDelay(1, 1, 2093, 2093, 2093), batcher.ackDelay())
+            assertEquals(AckDelay(1, 1, 2002, 2002, 2002), batcher.ackDelay())
             assertEquals(5L, batcher.queueStats().packets)
             assertEquals(2L, batcher.splitPackets)
             assertEquals(0, batcher.outstandingBytes())
+        }
+    }
+
+    @Test fun slowWholeRecordsYieldEvenWhenIndividualWritesAreBelowOneSecond() {
+        for ((size, count, elapsed) in listOf(Triple(4136, 12, 827L), Triple(16_384, 4, 992L))) {
+            Sender(true).use { sender ->
+                val batcher = sender.batcher
+                val packets = List(count) { i ->
+                    sealRelayPacket(relayTcpPacket(size).apply { ByteBuffer.wrap(this).putInt(24, 100 + i) })
+                }
+                batcher.enqueue(packets.first(), size)
+                sender.expect(packets.first())
+                packets.drop(1).forEach { batcher.enqueue(it, size) }
+                val independent = other(40)
+                batcher.enqueue(independent, independent.size)
+                sender.finish(elapsed)
+                sender.expect(packets[1])
+                sender.finish(elapsed)
+                sender.expect(independent)
+                assertEquals(size * (count - 2) + 40, batcher.outstandingBytes())
+                sender.finish(8)
+                for (next in packets.drop(2)) {
+                    sender.expect(next)
+                    sender.finish(elapsed)
+                }
+                sender.awaitDrain()
+                val delay = elapsed * 2 + 8
+                assertEquals(AckDelay(1, 1, delay, delay, delay), batcher.ackDelay())
+                assertEquals(0L, batcher.splitPackets)
+                assertEquals(count + 1L, batcher.queueStats().packets)
+            }
+        }
+    }
+
+    @Test fun uploadsYieldAnIndependentRunBetweenBatchesAndPreserveWindowUpdates() {
+        Sender(false).use { sender ->
+            val batcher = sender.batcher
+            val data = relayTcpPacket(1500)
+            val independent = other(40)
+            val window = sealRelayPacket(independent.clone().apply { ByteBuffer.wrap(this).putShort(34, 99) })
+            batcher.enqueue(data, data.size)
+            sender.expect(data)
+            repeat(19) { batcher.enqueue(data, data.size) }
+            batcher.enqueue(independent, 40)
+            sender.finish(300)
+            sender.expect(data + data)
+            // The group straddles two buffers. Both ACKs must move together.
+            batcher.enqueue(window, 40)
+            sender.finish(600)
+            sender.expect(data + data)
+            sender.finish(600)
+            sender.expect(independent + window, saved = 0)
+            assertEquals(15 * data.size + 80, batcher.outstandingBytes())
+            assertEquals(0, batcher.queueStats().queuedBytes)
+            sender.finish(16)
+            repeat(7) { sender.expect(data + data); sender.finish(600) }
+            sender.expect(data)
+            sender.finish(300)
+            sender.awaitDrain()
+            assertEquals(AckDelay(2, 2, 1516, 1516, 1516), batcher.ackDelay())
+            assertEquals(22L, batcher.queueStats().packets)
+            assertEquals(0, batcher.outstandingBytes())
+        }
+    }
+
+    @Test fun validGroupedAcksUseOneSlotPerSegmentAndRetainAllAdmissions() {
+        Sender(true).use { sender ->
+            val batcher = sender.batcher
+            val large = relayTcpPacket(6000)
+            val parts = segments(large)
+            val independent = other(40)
+            val run = List(8) { independent }.reduce(ByteArray::plus)
+            repeat(2) { sender.whole(large, 1000) }
+            batcher.enqueue(large, large.size)
+            sender.expect(parts.first())
+            val relay = BluetoothRelay(run.inputStream(), Transport.CLASSIC)
+            val buf = ByteArray(run.size)
+            batcher.enqueue(buf, Frames.read(DataInputStream(relay), buf), relay)
+            assertEquals(-1, relay.read())
+            sender.finish(91)
+            sender.expect(run, 7 * BluetoothProtocol.RECORD_OVERHEAD)
+            assertEquals(large.size - 1460 + run.size, batcher.outstandingBytes())
+            sender.finish(20)
+            for (part in parts.drop(1)) {
+                sender.expect(part)
+                sender.finish(10)
+            }
+            sender.awaitDrain()
+            assertEquals(11L, batcher.queueStats().packets)
+            assertEquals(AckDelay(8, 8, 111, 111, 111), batcher.ackDelay())
+        }
+    }
+
+    @Test fun ordinaryBoundariesFenceSameFlowMixedCorruptAndOverlongRuns() {
+        val data = relayTcpPacket(4136)
+        val independent = other(40)
+        val corrupt = independent.clone().apply { this[34] = 0 }
+        val runs = listOf(listOf(ack), listOf(independent, ack), listOf(independent, corrupt),
+            List(9) { independent })
+        for (host in listOf(false, true)) for (run in runs) Sender(host).use { sender ->
+            val batcher = sender.batcher
+            batcher.enqueue(data, data.size)
+            sender.expect(data)
+            repeat(2) { batcher.enqueue(data, data.size) }
+            run.forEach { batcher.enqueue(it, it.size) }
+            repeat(2) {
+                sender.finish(700)
+                sender.expect(data)
+            }
+            sender.finish(700)
+            for (group in run.chunked(if (host) 8 else 9)) {
+                sender.expect(group.reduce(ByteArray::plus))
+                sender.finish(1)
+            }
+            sender.awaitDrain()
+            assertEquals(0L, batcher.ackDelay()?.prioritized)
+            assertEquals(run.size.toLong(), batcher.ackDelay()?.count)
         }
     }
 

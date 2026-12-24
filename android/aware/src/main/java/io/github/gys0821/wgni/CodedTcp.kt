@@ -94,22 +94,40 @@ internal class CodedTcp(
             return 1
         }
 
-        packet.copyInto(segment, endIndex = HEADERS)
-        val id = packet.word(4)
-        val sequence = (packet.word(24) shl 16) or packet.word(26)
+        val split = Split(packet, size)
+        while (split.hasNext) {
+            if (split.count > 0) betweenSegments()
+            split.sendNext(send)
+        }
+        return split.count
+    }
+
+    // A queued competitor may be resumed later, even as the adaptive cap
+    // changes. No cursor retains a scratch buffer or an extra packet copy.
+    fun splitForTurn(packet: ByteArray): Split? =
+        if (packet.size > limit && eligible(packet, packet.size)) Split(packet, packet.size) else null
+
+    inner class Split internal constructor(private val packet: ByteArray, private val size: Int) {
+        private val id = packet.word(4)
+        private val sequence = (packet.word(24) shl 16) or packet.word(26)
+        private var start = HEADERS
+        private var cap = limit
+        private var payload = payloadLimit(size - start, cap)
         var count = 0
-        var start = HEADERS
-        var cap = limit
-        var payload = payloadLimit(size - start, cap)
-        while (start < size) {
-            // Exclude intervening ACK writes from the segment's adaptive timing.
-            if (count > 0) betweenSegments()
+            private set
+        val hasNext get() = start < size
+
+        // Called only on the writer thread. The previous send consumed
+        // its buffer synchronously, possibly for a different flow.
+        fun sendNext(send: (ByteArray, Int) -> Unit) {
+            check(hasNext)
             if (cap != limit) {
                 cap = limit
                 payload = payloadLimit(size - start, cap)
             }
             val end = minOf(size, start + payload)
             val length = HEADERS + (end - start)
+            packet.copyInto(segment, endIndex = HEADERS)
             packet.copyInto(segment, HEADERS, start, end)
 
             // IP IDs wrap at 16 bits. Only payload advances the 32-bit
@@ -129,7 +147,6 @@ internal class CodedTcp(
             count++
             start = end
         }
-        return count
     }
 
     // Classic may advance only an intact, option-free relay ACK past a

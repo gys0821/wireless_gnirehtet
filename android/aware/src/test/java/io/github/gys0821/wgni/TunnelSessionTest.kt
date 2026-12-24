@@ -118,6 +118,78 @@ class TunnelSessionTest {
         }
     }
 
+    // Freeze the sole reader inside the old callback until the fresh attempt
+    // is waiting for its drain. Disconnected reads must not hide any backlog.
+    private fun withBacklog(count: Int, checkResult: (TunnelSession, FutureTask<Unit>) -> Unit) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        TunnelSession { fault, _ -> faults.add(fault) }.use { vpn ->
+            val tun = Device()
+            vpn.attempt().attach({ tun }) { _, _ ->
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            tun.enqueue(1)
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS))
+                vpn.disconnect()
+                repeat(count) { tun.enqueue(2) }
+                val fresh = vpn.attempt()
+                val attach = FutureTask { fresh.attach({ error("duplicate VPN") }, send) }
+                val worker = thread { attach.run() }
+                val timeout = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (worker.state != Thread.State.WAITING && System.nanoTime() < timeout) Thread.sleep(1)
+                assertEquals(Thread.State.WAITING, worker.state)
+                release.countDown()
+                checkResult(vpn, attach)
+                // A real packet after the drain proves no stale tail crossed
+                // into the active callback, including after an aborted attach.
+                tun.enqueue(3)
+                assertEquals(3, sent.poll(3, TimeUnit.SECONDS))
+                assertEquals(1, tun.readers.size)
+                assertEquals(0, tun.closes)
+                assertTrue(faults.isEmpty())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun freshRelayRequiresAnEmptyReadEvenAtEitherDrainLimit() {
+        for (count in listOf(0, 1023, 1024, 1025, 1100, 2048)) withBacklog(count) { vpn, attach ->
+            attach.get(3, TimeUnit.SECONDS)
+            assertEquals(TunDrainStats(count.toLong(), if (count >= 1024) 1L else 0L, 1, 0), vpn.drainStats())
+        }
+    }
+
+    @Test fun stillBusyAfterExtraDrainRejectsOnlyThatAttemptAndAllowsRecovery() {
+        withBacklog(2049) { vpn, attach ->
+            val error = assertThrows(java.util.concurrent.ExecutionException::class.java) {
+                attach.get(3, TimeUnit.SECONDS)
+            }
+            assertTrue(error.cause is IOException)
+            assertEquals(TunDrainStats(2049, 1, 0, 1), vpn.drainStats())
+            vpn.attempt().attach({ error("duplicate VPN") }, send)
+            assertEquals(TunDrainStats(2049, 1, 1, 1), vpn.drainStats())
+        }
+    }
+
+    @Test fun sameRelayContinuationPreservesAQueueLargerThanTheFreshDrainLimit() {
+        session.use { vpn ->
+            val old = vpn.attempt()
+            old.attach({ device }, send)
+            val token = Any()
+            assertTrue(vpn.pause(old, token))
+            assertTrue(vpn.paused(token))
+            repeat(2050) { device.enqueue(it % 100) }
+            old.close()
+            vpn.attempt(token).attach({ error("duplicate VPN") }, send)
+            repeat(2050) { assertEquals(it % 100, sent.poll(3, TimeUnit.SECONDS)) }
+            assertEquals(TunDrainStats(), vpn.drainStats())
+            assertTrue(faults.isEmpty())
+        }
+    }
+
     @Test fun userStopDuringEstablishClosesLateDescriptorWithoutActivation() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

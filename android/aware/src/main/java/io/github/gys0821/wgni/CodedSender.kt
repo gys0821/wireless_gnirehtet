@@ -55,7 +55,11 @@ internal class CodedSender(
     private class Packet(
         val bytes: ByteArray, val kind: Kind, val flow: Flow?, val reserved: Boolean,
         val admitted: Long, val ready: Long = admitted
-    )
+    ) {
+        var remaining = bytes.size
+        var lastSegment = 0
+        var split: CodedTcp.Split? = null
+    }
     private val lock = Object()
     private val queue = ArrayList<Packet>(MAX_PENDING + 2)
     private val budget = CodedQueueBudget()
@@ -67,8 +71,11 @@ internal class CodedSender(
     // Keep the original flow visible until its final segment has left.
     // A priority write can be in flight alongside that original packet.
     private var active: Packet? = null
-    private var activeRemaining = 0
     private var promoted: Packet? = null
+    // A promoted first segment keeps its original slot until its tail
+    // fits in one record. This also fences every later packet of its flow.
+    private var retained = false
+    private var bufferedAcks = 0L
     @Volatile private var closed = false
     private val download = if (host) CodedTcp(maxTx, clock) else null
     private val queries = if (host) CodedDnsQueries(clock) else null
@@ -81,15 +88,17 @@ internal class CodedSender(
         private set
     private val delays = AckDelays()
     fun ackDelay() = delays.sample()
-    fun pending() = synchronized(lock) { queue.size }
+    fun pending() = synchronized(lock) { queue.size - if (retained) 1 else 0 }
     fun queueWaitMs() = metrics.queueWaitMs()
+    private fun queued() = queuedBytes + reservedBytes - if (retained) checkNotNull(promoted).remaining else 0
+    private fun inFlight() = (active?.remaining ?: 0) + (promoted?.remaining ?: 0)
     // Plaintext remaining, including the single producer blocked on space.
     // Extra headers of future TCP segments are unknown until split time.
     fun outstandingBytes() = synchronized(lock) {
-        queuedBytes + reservedBytes + activeRemaining + (promoted?.bytes?.size ?: 0) + metrics.waitingBytes
+        queued() + inFlight() + metrics.waitingBytes
     }
     fun queueStats(): QueueStats = synchronized(lock) {
-        metrics.sample(budget.limit, queuedBytes + reservedBytes, activeRemaining + (promoted?.bytes?.size ?: 0))
+        metrics.sample(budget.limit, queued(), inFlight(), bufferedAcks)
     }
 
     // A handover freezes the producer before checking this. Closing discards
@@ -168,7 +177,7 @@ internal class CodedSender(
                 queuedPackets++
                 queuedBytes += n
             }
-            metrics.staged(queuedBytes + reservedBytes)
+            metrics.staged(queued())
             if (queue.size == 1) lock.notifyAll()
         }
     }
@@ -197,7 +206,8 @@ internal class CodedSender(
             // No active or queued packet can have this flow after the checks above.
             queue.add(Packet(ack, Kind.ACK, Flow(), reserved = true, admitted = clock()))
             reservedBytes += ack.size
-            metrics.staged(queuedBytes + reservedBytes)
+            bufferedAcks++
+            metrics.staged(queued())
             true
         }
     }
@@ -207,7 +217,7 @@ internal class CodedSender(
         if (packet.reserved) reservedBytes -= packet.bytes.size
         else {
             queuedPackets--
-            queuedBytes -= packet.bytes.size
+            queuedBytes -= packet.remaining
         }
         lock.notifyAll()
         return packet
@@ -217,13 +227,9 @@ internal class CodedSender(
         while (true) {
             val next = synchronized(lock) {
                 active = null
-                activeRemaining = 0
                 while (!closed && queue.isEmpty()) lock.wait()
                 if (closed) return
-                remove(0).also {
-                    active = it
-                    activeRemaining = it.bytes.size
-                }
+                remove(0).also { active = it }
             }
             if (next.kind == Kind.ACK) {
                 writeAcks(next, false)
@@ -232,17 +238,25 @@ internal class CodedSender(
             // Pin the oldest packet. At most one other record may pass
             // before each write, even under continuous competing traffic.
             prioritize(next)
-            sendData(next)
+            sendData(next, pinned = true)
         }
     }
 
-    private fun sendData(next: Packet) {
+    private fun sendData(next: Packet, pinned: Boolean) {
         val data = next.bytes
-        if (download != null && data.size >= CodedTcp.MIN_SEGMENT) {
-            val count = download.forward(data, data.size, { prioritize(next) }) { part, n ->
+        val split = next.split
+        if (split != null) {
+            // A promoted packet gets one record. If its tail later reaches
+            // the FIFO head it takes over as the pinned original.
+            split.sendNext { part, n -> writeData(next, part, n) }
+            while (pinned && split.hasNext) {
+                prioritize(next)
+                split.sendNext { part, n -> writeData(next, part, n) }
+            }
+        } else if (download != null && data.size >= CodedTcp.MIN_SEGMENT) {
+            download.forward(data, data.size, { prioritize(next) }) { part, n ->
                 writeData(next, part, n)
             }
-            if (count > 1) synchronized(lock) { if (!closed) splitPackets++ }
         } else writeData(next, data, data.size)
     }
 
@@ -276,12 +290,16 @@ internal class CodedSender(
                 // Even a later eligible pure ACK wins this boundary.
                 if (candidate.kind == Kind.ACK) break
             }
-            if (reply < 0 && original.kind == Kind.DATA) reply = fairData(original.flow)
+            if (reply < 0 && original.kind == Kind.DATA) reply = fairData(original.flow, original.lastSegment)
             if (reply < 0) return
-            remove(reply).also { promoted = it }
+            val candidate = queue[reply]
+            retained = candidate.split != null && candidate.remaining > checkNotNull(download).limit
+            if (!retained) remove(reply)
+            promoted = candidate
+            candidate
         }
         if (next.kind == Kind.ACK) writeAcks(next, true)
-        else if (next.kind == Kind.DATA) sendData(next)
+        else if (next.kind == Kind.DATA) sendData(next, pinned = false)
         else {
             write(next)
             val cost = next.bytes.size + BluetoothProtocol.RECORD_OVERHEAD
@@ -292,20 +310,26 @@ internal class CodedSender(
 
     // Only after priority traffic has had its turn. Among independent flow
     // heads lagging by a segment, serve the fewest bytes first (FIFO ties).
-    // Never pass a queued control or barrier. The whole packet must fit the
-    // current limit so CodedTcp cannot reuse the pinned segment's scratch.
-    private fun fairData(pinned: Flow): Int {
+    // Never pass a queued control or barrier. An SDU-aligned segment may
+    // be slightly shorter than the nominal cap and still earns a turn.
+    private fun fairData(pinned: Flow, lastSegment: Int): Int {
         val limit = download?.limit ?: CodedTcp.MTU
-        if (pinned.served < limit) return -1
+        val quantum = if (lastSegment == 0) limit else minOf(limit, lastSegment)
+        if (pinned.served < quantum) return -1
         var best = -1
         var least = Long.MAX_VALUE
         for (i in queue.indices) {
             val candidate = queue[i]
             val flow = candidate.flow ?: break
             if (candidate.kind != Kind.DATA) break
-            if (flow === pinned || candidate.bytes.size > limit || flow.served >= least ||
-                pinned.served - flow.served < limit) continue
+            if (flow === pinned || candidate.bytes.size > CodedTcp.MTU || flow.served >= least ||
+                pinned.served - flow.served < quantum) continue
             if ((0 until i).any { queue[it].flow === flow }) continue
+            // UDP stays one complete datagram. Larger TCP candidates must
+            // pass the same integrity checks as an ordinary split download.
+            if (candidate.bytes[9].toInt() == 6 && candidate.remaining > limit && candidate.split == null) {
+                candidate.split = download?.splitForTurn(candidate.bytes) ?: continue
+            }
             best = i
             least = flow.served
             if (least == 0L) break
@@ -325,9 +349,9 @@ internal class CodedSender(
         val start = synchronized(lock) {
             if (closed) throw IOException("Closed")
             val now = clock()
-            // Promoted packets are always sent whole. A pinned packet may
-            // have many segments, only the first ends its queue residence.
-            if (original !== active || activeRemaining == original.bytes.size) {
+            // A partially promoted packet can become the FIFO head later.
+            // Only the first segment ends its queue residence.
+            if (original.remaining == original.bytes.size) {
                 metrics.dispatch(original.admitted, now, packets)
             }
             now
@@ -344,10 +368,24 @@ internal class CodedSender(
             if (closed) throw IOException("Closed")
             if (original.kind == Kind.ACK) delays.record(finish - original.ready, packets, priority)
             metrics.wrote(n, elapsed)
-            if (original === active) {
-                // A non-final split repeats the original 20 + 20 byte headers.
-                activeRemaining = if (n < activeRemaining) activeRemaining - n + 40 else 0
-            } else promoted = null
+            val before = original.remaining
+            // Only the last segment retires the original IPv4 + TCP headers.
+            if (n < before) {
+                original.remaining = before - n + 40
+                original.lastSegment = n
+            } else {
+                original.remaining = 0
+                if (before < original.bytes.size) splitPackets++
+            }
+            if (original === promoted) {
+                promoted = null
+                if (retained) {
+                    retained = false
+                    queuedBytes -= before - original.remaining
+                    metrics.staged(queued())
+                    if (metrics.waiting) lock.notifyAll()
+                }
+            }
             val previous = budget.limit
             budget.wrote(n + BluetoothProtocol.RECORD_OVERHEAD, elapsed, original.kind == Kind.DATA, start)
             if (budget.limit > previous && metrics.waiting) lock.notifyAll()
@@ -363,8 +401,8 @@ internal class CodedSender(
             queuedBytes = 0
             reservedBytes = 0
             active = null
-            activeRemaining = 0
             promoted = null
+            retained = false
             metrics.cancelWait()
             lock.notifyAll()
         }

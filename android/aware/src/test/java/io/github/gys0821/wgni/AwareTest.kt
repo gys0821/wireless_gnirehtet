@@ -744,11 +744,11 @@ class AwareTest {
         main.idle()
         assertEquals(false, Link.provider)
         val first = ReflectionHelpers.getField<AwareLink>(controller.get(), "link")
-        main.idleFor(Duration.ofSeconds(95))
-        enableAware()
+        main.idleFor(Duration.ofSeconds(90))
+        first.events().onServiceDiscovered(peerHandle(7), PeerProtocol.capability, emptyList())
+        enableReceiver()
         val expired = ReflectionHelpers.getField<Runnable>(first, "replyTimeout")
-        expired.run()
-        main.idle()
+        main.idleFor(Duration.ofSeconds(5))
         val next = ReflectionHelpers.getField<AwareLink>(controller.get(), "link")
         assertNotSame(first, next)
         val addresses = ReflectionHelpers.getField<List<InetAddress>>(controller.get(), "dnsServers")
@@ -944,7 +944,8 @@ class AwareTest {
         assertEquals(event, history.last())
         enableReceiver()
         main.idleFor(Duration.ofSeconds(1))
-        ReflectionHelpers.getField<Runnable>(service.path(), "replyTimeout").run()
+        service.path().events().onServiceDiscovered(peerHandle(7), PeerProtocol.capability, emptyList())
+        main.idleFor(Duration.ofSeconds(5))
         assertEquals(Fault.DISCOVERY_REPLY, history.last().fault)
         assertEquals(Stage.REPLY, history.last().snapshot?.stage)
         assertTrue(history.all { it.session == event.session && it.session > 0 })
@@ -1145,6 +1146,106 @@ class AwareTest {
                 assertEquals(1, paths)
                 assertTrue(faults.isEmpty())
             }
+        }
+    }
+
+    @Test fun deepSleepConsumesTheReplyWindowAndLateCallbacksCannotStartAPath() {
+        for (wake in listOf("reply", "retry", "success")) {
+            val faults = mutableListOf<Fault>()
+            val peer = peerHandle(7)
+            discoveryLink(false, faults) { fail("expired reply started a network request") }.use { link ->
+                val events = link.events()
+                events.onServiceDiscovered(peer, PeerProtocol.capability, emptyList())
+                SystemClock.sleep(400)
+                main.idle()
+                ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(10))
+                when (wake) {
+                    "reply" -> events.onMessageReceived(peer, PeerProtocol.reply(true))
+                    "success" -> events.onMessageSendSucceeded(1)
+                    "retry" -> {
+                        // Robolectric idleFor resets elapsed time to uptime after deep sleep.
+                        SystemClock.sleep(600)
+                        main.idle()
+                    }
+                }
+                assertEquals(wake, listOf(Fault.DISCOVERY_REPLY), faults)
+                events.onMessageReceived(peer, PeerProtocol.reply(true))
+                SystemClock.sleep(10_000)
+                main.idle()
+                assertEquals(1, faults.size)
+                assertEquals(1, link.messages().ids.size)
+                assertFalse(ReflectionHelpers.getField<Boolean>(link, "requested"))
+            }
+        }
+    }
+
+    @Test fun publisherOnlyReopensOneEnhancedExchangeAfterDefinitiveNoPath() {
+        for (timeout in listOf(false, true)) {
+            val faults = mutableListOf<Fault>()
+            var paths = 0
+            discoveryLink(true, faults) { paths++ }.use { link ->
+                val events = link.events()
+                val messages = link.messages()
+                val request = PeerProtocol.request(true)
+                fun callback() = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(link, "callback")
+                val old = callback()
+                events.onMessageReceived(peerHandle(7), request)
+                events.onMessageSendSucceeded(1)
+                for (id in 8..11) {
+                    main.idleFor(Duration.ofSeconds(6))
+                    events.onMessageReceived(peerHandle(id), request)
+                }
+                assertEquals(listOf(peerHandle(7)), messages.peers)
+                assertSame(old, callback())
+                if (timeout) main.idleFor(Duration.ofSeconds(6)) else old.onUnavailable()
+                assertNotSame(old, callback())
+                val renewed = peerHandle(12)
+                events.onMessageReceived(peerHandle(11), PeerProtocol.request(false))
+                events.onMessageReceived(renewed, request)
+                assertEquals(listOf(peerHandle(7), renewed), messages.peers)
+                assertEquals(listOf(1, 2), messages.ids)
+                assertEquals(1, paths) // The service's original setup budget was not restarted.
+                old.onLost(network)
+                old.onUnavailable()
+                events.onMessageSendFailed(1)
+                main.idleFor(Duration.ofSeconds(5))
+                assertTrue(faults.isEmpty())
+                callback().onUnavailable()
+                events.onMessageReceived(peerHandle(13), request)
+                assertEquals(2, messages.ids.size)
+                assertEquals(listOf(Fault.DATA_UNAVAILABLE), faults)
+            }
+        }
+    }
+
+    @Test fun publisherRetainsAnAvailableNetworkAndBoundsTheSecondSearch() {
+        for (available in listOf(false, true)) {
+            val faults = mutableListOf<Fault>()
+            discoveryLink(true, faults).use { link ->
+                val events = link.events()
+                val callback = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(link, "callback")
+                val request = PeerProtocol.request(true)
+                events.onMessageReceived(peerHandle(7), request)
+                if (available) callback.onAvailable(network) else callback.onUnavailable()
+                main.idleFor(Duration.ofSeconds(36))
+                assertEquals(if (available) emptyList() else listOf(Fault.DATA_UNAVAILABLE), faults)
+                events.onMessageReceived(peerHandle(8), request)
+                assertEquals(1, link.messages().ids.size)
+            }
+        }
+    }
+
+    @Test fun sleptThroughPublisherNetworkAndRetryDeadlinesCannotReopenTheSearch() {
+        val faults = mutableListOf<Fault>()
+        discoveryLink(true, faults).use { link ->
+            val events = link.events()
+            events.onMessageReceived(peerHandle(7), PeerProtocol.request(true))
+            events.onMessageSendSucceeded(1)
+            ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(36))
+            events.onMessageReceived(peerHandle(8), PeerProtocol.request(true))
+            main.idleFor(Duration.ofSeconds(40))
+            assertEquals(listOf(Fault.DATA_UNAVAILABLE), faults)
+            assertEquals(1, link.messages().ids.size)
         }
     }
 
