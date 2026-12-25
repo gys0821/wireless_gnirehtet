@@ -155,6 +155,7 @@ class TransferSessionTest {
                                     val sample = transfer.sample()
                                     assertEquals(enhanced, sample.peerAgeMs != null)
                                     assertNull(sample.dataAgeMs)
+                                    assertNull(sample.awareDownload)
                                     assertEquals(0L, sample.sent)
                                     assertEquals(0L, sample.received)
                                     assertEquals(0L, sample.dropped)
@@ -200,6 +201,10 @@ class TransferSessionTest {
                                     assertEquals(2L, guest.sample().awareWrites)
                                     assertEquals(2L, guest.sample().awarePackets)
                                     assertEquals(1L, guest.sample().awareTunTcp)
+                                    val start = requireNotNull(guest.sample().awareDownload)
+                                    assertTrue(start.firstMs >= 0)
+                                    assertNull(start.at16Ms)
+                                    assertNull(host.sample().awareDownload)
                                     assertNull(host.sample().awareTunTcp)
                                     val down = host.sample()
                                     assertEquals(6L, down.awarePackets)
@@ -210,11 +215,13 @@ class TransferSessionTest {
                                     assertNull(sample.awareWrites)
                                     assertNull(sample.awarePackets)
                                     assertNull(sample.awareTunTcp)
+                                    assertNull(sample.awareDownload)
                                 }
                                 assertNull(quality.poll())
                                 assertNull(tun.incoming.poll())
                                 if (round == 0) {
                                     verifyRelayDownload(relay, tun, transport)
+                                    if (transport == null) assertNotNull(guest.sample().awareDownload?.at16Ms)
                                     val delay = host.sample().ackDelay
                                     if (transport != null) {
                                         assertEquals(9L, delay?.count)

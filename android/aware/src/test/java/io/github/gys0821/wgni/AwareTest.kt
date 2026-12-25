@@ -1434,7 +1434,13 @@ class AwareTest {
 
     // Exercise the real provider TCP listener and both bridge workers, replacing
     // only Android's Aware network callback and the relay's outbound connection.
-    @Test fun twoSuccessiveConnectionsReuseTheProviderWithoutAnotherStartCommand() {
+    @Test fun twoSuccessiveConnectionsReuseTheProviderWithoutAnotherStartCommand() =
+        successiveConnections(start, "127.0.0.1")
+
+    @Test fun explicitlyFixedAwareKeepsItsLocalHintThroughRediscovery() =
+        successiveConnections(Intent(start).putExtra("transport", "AWARE"), "127.0.0.2")
+
+    private fun successiveConnections(intent: Intent, source: String) {
         val local = InetAddress.getByName("::1") as Inet6Address
         val relay = ServerSocket()
         try {
@@ -1448,7 +1454,7 @@ class AwareTest {
             relay.soTimeout = 3000
             enableProvider()
             codes.save(true, PairCode.generate())
-            val controller = Robolectric.buildService(LinkService::class.java, start).create()
+            val controller = Robolectric.buildService(LinkService::class.java, intent).create()
             val service = controller.get()
             ReflectionHelpers.setField(service, "codes", codes)
             controller.startCommand(0, 1)
@@ -1463,6 +1469,7 @@ class AwareTest {
                     ready(requireNotNull(cm.activeNetwork), local, local)
                     val peer = connectToProvider(local)
                     relay.accept().use { client ->
+                        assertEquals(source, client.inetAddress.hostAddress)
                         peer.use {
                             peer.soTimeout = 3000
                             DataOutputStream(client.getOutputStream()).writeInt(round)

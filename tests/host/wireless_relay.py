@@ -68,13 +68,13 @@ def quiet(*sockets, seconds=0.04):
     assert not ready, f"unexpected data or close on {ready}"
 
 
-def open_flow(ctx, tunnel, isn=100, retry_syn=False):
+def open_flow(ctx, tunnel, isn=100, retry_syn=False, window=32768):
     listener = ctx.enter_context(socket())
     listener.bind((LOOPBACK, 0))
     listener.listen()
     listener.settimeout(4)
     port = listener.getsockname()[1]
-    syn = tcp(port, isn, 0, SYN)
+    syn = tcp(port, isn, 0, SYN, window=window)
     tunnel.sendall(syn)
     server = ctx.enter_context(listener.accept()[0])
     server.settimeout(4)
@@ -91,7 +91,7 @@ def open_flow(ctx, tunnel, isn=100, retry_syn=False):
         assert reply(tunnel) == first
         quiet(tunnel, listener)
     ack = (first[1] + 1) & MASK
-    tunnel.sendall(tcp(port, isn + 1, ack))
+    tunnel.sendall(tcp(port, isn + 1, ack, window=window))
     return port, server, ack
 
 
@@ -474,9 +474,7 @@ def fill_udp(udp, peer):
     time.sleep(0.1)
 
 
-def dns_starters(ctx, tunnel):
-    flows = [open_flow(ctx, tunnel) for _ in range(6)]
-    bases = {port: base for port, _, base in flows}
+def dns_burst(tunnel):
     # Non-recursive root questions sent only to a loopback address. No DNS
     # service needed. Use separate ports to tolerate asynchronous ICMP errors.
     target = inet_aton("127.29.44.53")
@@ -487,6 +485,13 @@ def dns_starters(ctx, tunnel):
     tunnel.sendall(b"".join(ip + pack("!HHHH", PORT + i, 53, 25, 0) + question
                             for i in range(3)))
     quiet(tunnel)
+    return start
+
+
+def dns_starters(ctx, tunnel):
+    flows = [open_flow(ctx, tunnel) for _ in range(6)]
+    bases = {port: base for port, _, base in flows}
+    start = dns_burst(tunnel)
     for _, server, _ in flows:
         server.sendall(b"d" * INITIAL)
 
@@ -511,6 +516,135 @@ def dns_starters(ctx, tunnel):
     assert not bases
     quiet(tunnel)
     print("PASS · DNS burst limits six fresh flows to two starts, wakes on ACK and deadline")
+
+
+def aware_client(ctx, address, source="127.0.0.2"):
+    tunnel = ctx.enter_context(create_connection(address, 4, source_address=(source, 0)))
+    tunnel.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
+    read(tunnel, 4)
+    return tunnel
+
+
+def aware_ack_tail(address):
+    with ExitStack() as ctx:
+        tunnel = aware_client(ctx, address)
+        port, server, base = open_flow(ctx, tunnel, window=65535)
+        size = 48 * 1024
+        server.sendall(b"t" * size)
+        seen = first = 0
+        while seen < size:
+            p, seq, ack, flags, body = reply(tunnel)
+            assert (p, seq, ack, flags) == (port, (base + seen) & MASK, 101, PUSH | ACK)
+            assert body and body == b"t" * len(body)
+            seen += len(body)
+            if not first:
+                first = seen
+        # All packets were sent before the first ACK. No further payload
+        # can provide another timing sample before the delayed tail ACK.
+        assert 0 < first < seen == size
+        tunnel.sendall(tcp(port, 101, base + first, window=65535))
+        quiet(tunnel, seconds=.12)
+        tunnel.sendall(tcp(port, 101, base + size, window=65535))
+        fresh, peer, offset = open_flow(ctx, tunnel, window=65535)
+        peer.sendall(b"x" * (INITIAL * 2))
+        p, seq, ack, flags, data = reply(tunnel)
+        assert (p, seq, ack, flags) == (fresh, offset, 101, PUSH | ACK)
+        assert data == b"x" * INITIAL, ("late tail ACK", first, seen, len(data))
+        quiet(tunnel)
+    print("PASS · Slow cumulative tail ACK cancels Aware startup after a quick first ACK")
+
+
+def aware_dns_backoff(address):
+    with ExitStack() as ctx:
+        tunnel = aware_client(ctx, address)
+        port, server, base = open_flow(ctx, tunnel)
+        flows = [open_flow(ctx, tunnel) for _ in range(6)]
+        bases = {p: seq for p, _, seq in flows}
+        dns_burst(tunnel)
+        server.sendall(b"a" * 1024)
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"a" * 1024)
+        quiet(tunnel, seconds=.12)
+        tunnel.sendall(tcp(port, 101, base + 1024))
+        # Use the SYN-ACK as a barrier before making all six sockets readable.
+        open_flow(ctx, tunnel)
+        for _, peer, _ in flows:
+            peer.sendall(b"d" * INITIAL)
+        for _ in range(2):
+            p, seq, ack, flags, data = reply(tunnel)
+            assert (seq, ack, flags, data) == (bases.pop(p), 101, PUSH | ACK, b"d" * 1460)
+        quiet(tunnel, seconds=.08)
+    print("PASS · Aware backoff during a DNS burst restores the two-start gate")
+
+
+def aware_startup(address):
+    # All clients connect to the same listener. Only A's explicit Aware
+    # hint on the outer loopback socket may opt in to a large first flight.
+
+    def first_flight(ctx, tunnel, count, expected, size=65536):
+        flows = [open_flow(ctx, tunnel, window=65535) for _ in range(count)]
+        bases = {p: base for p, _, base in flows}
+        bodies = {p: bytes([i]) * size for i, (p, _, _) in enumerate(flows)}
+        for p, server, _ in flows:
+            server.sendall(bodies[p])
+        # Withhold all ACKs. Validate each flow independently of packet
+        # boundaries and interleaving, including a possible sequence wrap.
+        seen = dict.fromkeys(bases, 0)
+        while min(seen.values()) < expected:
+            p, seq, ack, flags, data = reply(tunnel)
+            offset = seen[p]
+            assert (seq, ack, flags) == ((bases[p] + offset) & MASK, 101, PUSH | ACK)
+            assert data and data == bodies[p][offset:offset + len(data)]
+            seen[p] += len(data)
+            assert seen[p] <= expected, (p, seen[p], expected)
+        quiet(tunnel)
+
+    with ExitStack() as ctx:
+        fixed = aware_client(ctx, address)
+        normal = aware_client(ctx, address, LOOPBACK)
+        other = aware_client(ctx, address, "127.0.0.5")
+        first_flight(ctx, fixed, 4, 65535)
+        first_flight(ctx, normal, 4, INITIAL)
+        first_flight(ctx, other, 1, INITIAL)
+    print("PASS · Four full Aware windows isolated from concurrent ordinary and unknown clients")
+
+    with ExitStack() as ctx:
+        tunnel = aware_client(ctx, address)
+        dns_burst(tunnel)
+        first_flight(ctx, tunnel, 6, INITIAL, size=INITIAL)
+    with ExitStack() as ctx:
+        tunnel = aware_client(ctx, address)
+        port, server, base = open_flow(ctx, tunnel, window=0)
+        server.sendall(b"w" * INITIAL)
+        quiet(tunnel)
+        tunnel.sendall(tcp(port, 101, base, window=1733))
+        assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"w" * 1733)
+        quiet(tunnel)
+    print("PASS · Fixed Aware bypasses DNS start limits and respects zero and small windows")
+
+    # A 1 KiB reply cannot qualify for LR7's sustained fast mode. Only a
+    # clean ACK can preserve startup eligibility across a 250 ms lease.
+    for case in ("clean", "missing", "slow", "repeat", "reset"):
+        with ExitStack() as ctx:
+            tunnel = aware_client(ctx, address)
+            port, server, base = open_flow(ctx, tunnel, window=65535)
+            body = b"r" * 1024
+            server.sendall(body)
+            packet = port, base, 101, PUSH | ACK, body
+            assert reply(tunnel) == packet
+            if case == "repeat":
+                tunnel.sendall(tcp(port, 101, base, window=65535) * 3)
+                assert reply(tunnel) == packet
+            if case == "slow":
+                quiet(tunnel, seconds=.12)
+            if case == "reset":
+                tunnel.sendall(tcp(port, 101, base, flags=4))
+                assert server.recv(1) == b""
+            elif case != "missing":
+                tunnel.sendall(tcp(port, 101, base + len(body), window=65535))
+            if case in ("clean", "missing", "reset"):
+                quiet(tunnel, seconds=.32)
+            first_flight(ctx, tunnel, 1, 65535 if case == "clean" else INITIAL)
+    print("PASS · Aware idle restart, fallback after missing or late ACK, retransmission and reset")
 
 
 def udp_expiry(ctx, tunnel):
@@ -712,6 +846,40 @@ def queued_reconnects(proc, address):
     print("PASS · All queued reconnects received their four-byte IDs")
 
 
+def aware_stats(binary):
+    # A new process so the first change does not wait for the 30 s interval.
+    with socket() as temp:
+        temp.bind((LOOPBACK, 0))
+        address = temp.getsockname()
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen([str(binary), "relay", "-p", str(address[1])],
+                                env=dict(os.environ, WGNI_UDP_STATS="1"),
+                                stdout=log, stderr=subprocess.STDOUT)
+        try:
+            with ExitStack() as ctx:
+                with connect(proc, address) as probe:
+                    read(probe, 4)
+                tunnel = ctx.enter_context(create_connection(address, 4, source_address=("127.0.0.2", 0)))
+                read(tunnel, 4)
+                dns_burst(tunnel)
+                port, server, base = open_flow(ctx, tunnel, window=65535)
+                server.sendall(b"s" * INITIAL)
+                assert reply(tunnel) == (port, base, 101, PUSH | ACK, b"s" * INITIAL)
+                tunnel.sendall(tcp(port, 101, base + INITIAL))
+                quiet(tunnel, seconds=.1)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+        log.seek(0)
+        lines = log.read().splitlines()
+    assert all(re.fullmatch(rb"[0-9:. -]+ INFO (?:Tcp|Udp|Aware)Stats: (?:[a-z_]+=\d+ ?)+", line)
+               for line in lines)
+    aware = [line for line in lines if b"AwareStats" in line]
+    assert len(aware) == 1 and aware[0].endswith(
+        b"starts=1 clean_idle=0 slow_ack=0 retransmit=0 expired_busy=0 aborted=0 dns_bypass=1")
+    print("PASS · Fixed Aware reports the first start and DNS bypass with numeric counters")
+
+
 def stats_only(binary):
     with socket() as temp:
         temp.bind((LOOPBACK, 0))
@@ -789,6 +957,9 @@ def main():
                     tunnel.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)
                     read(tunnel, 4)  # gnirehtet client ID
                     test(ctx, tunnel)
+            aware_startup(address)
+            aware_ack_tail(address)
+            aware_dns_backoff(address)
             queued_reconnects(proc, address)
         finally:
             proc.terminate()
@@ -804,6 +975,7 @@ def main():
             assert reports and int(reports[-1]) > 0, "Missing UDP client saturation counter"
             print(f"PASS · {count} TCP deferrals and at least {int(reports[-1])} UDP drops reported")
             stats_only(binary)
+            aware_stats(binary)
 
 
 if __name__ == "__main__":

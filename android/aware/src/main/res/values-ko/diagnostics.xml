@@ -77,6 +77,13 @@
     <string name="diag_rate">최근 송신 %1$s/s  ·  수신 %2$s/s</string>
     <string name="diag_aware_rate">5~10초간 IPv4 · 송신 %1$.3f Mbps · 수신 %2$.3f Mbps\n헤더와 재전송을 포함합니다. 파일 전송 속도는 따로 측정해야 합니다.</string>
     <string name="diag_aware_writes">IPv4 송신 · 패킷 %1$d개, 로컬 소켓 쓰기 %2$d회 · 회당 %3$.2f개</string>
+    <string name="diag_aware_hint">릴레이에 초기 가속을 요청했습니다. 적용 여부는 릴레이 통계에서 확인하세요.</string>
+    <string name="diag_aware_default">기본 릴레이 주소 사용 · 초기 가속 요청 없음</string>
+    <string name="diag_aware_setup">Aware 연결 구간별 시간(ms) · 탐색 %1$d · 네트워크 및 주소 준비 %2$d · TCP 연결 %3$d · 릴레이 ID 수신 %4$d · VPN 활성화 %5$d</string>
+    <string name="diag_aware_first">연결 활성화부터 첫 TCP 본문 수신까지 · %1$d ms</string>
+    <string name="diag_aware_milestones">첫 TCP 본문 수신 후 누적 수신 시간(ms, 재전송 포함) · 16 KiB %1$s · 128 KiB %2$s · 256 KiB %3$s</string>
+    <string name="diag_relay_move">현재 릴레이 연결에서 경로 전환 %1$d회 · 직전 전환 시 대기 데이터 처리 %2$d ms</string>
+    <string name="diag_move_pending">직전 전환 시작 시 Bluetooth 전송 대기량 · %1$d바이트</string>
     <string name="diag_aware_tun">VPN(TUN) · TCP 패킷 %1$d개 중 첫 쓰기 거부 %2$.3f%%</string>
     <string name="diag_aware_tun_results">처음 거부된 TCP 패킷 중 복구 %1$.2f%% · 폐기 %2$.2f%%</string>
     <string name="log_technical">연결 세부 정보</string>

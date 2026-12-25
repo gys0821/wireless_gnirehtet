@@ -101,6 +101,10 @@ private const val MOVE_TIMEOUT_MS = 8_000L
 private const val MOVE_READY_MARGIN_MS = 1_000L
 private const val RELAY_PORT = 31416
 
+// Local drain cost on a completed MOVE, with the old Bluetooth sender's
+// outstanding plaintext bytes at the beginning of that drain if applicable.
+internal data class RelayMove(val hop: Long, val drainMs: Long, val pendingBluetooth: Int?)
+
 // One transfer attempt. Byte counts include only complete IPv4 frames on the
 // peer stream, excluding handshakes, record overhead and control signals.
 internal data class TrafficSample(
@@ -132,7 +136,11 @@ internal data class TrafficSample(
     val tunDrain: TunDrainStats? = null,
     val awareWrites: Long? = null,
     val awarePackets: Long? = null,
-    val awareTunTcp: Long? = null
+    val awareTunTcp: Long? = null,
+    val awareHintSent: Boolean? = null,
+    val awareDownload: AwareDownload? = null,
+    val relayMove: RelayMove? = null,
+    val awareSetup: AwareSetup? = null
 )
 
 internal class Transfer(
@@ -167,12 +175,15 @@ internal class Transfer(
     private val onProbeReady: (() -> Unit)? = null,
     previous: Transfer? = null,
     private val recoveryExpired: () -> Boolean = { false },
+    private val fixedAware: Boolean = false,
     private val onMoveRequested: () -> Unit = {}
 ) : Closeable {
     // The service owns the old transfer until the route changes. Do not
     // retain its buffers for the lifetime of every later handover.
     private val previous = previous?.let(::WeakReference)
     private val offers = offers.toSet()
+    @Volatile internal var awareHintSent = false
+        private set
     private val workers = Executors.newSingleThreadExecutor()
     private val resources = mutableListOf<Closeable>()
     private val vpn = tunnel ?: TunnelSession(::fail)
@@ -219,6 +230,11 @@ internal class Transfer(
     @Volatile private var awareWrites = 0L
     @Volatile private var awarePackets = 0L
     @Volatile private var awareTunTcp = 0L
+    private var setupTracker: AwareSetupTracker? = null
+    @Volatile private var awareSetup: AwareSetup? = null
+    @Volatile private var awareDownload: AwareDownloadTracker? = null
+    private var drained: RelayMove? = null
+    @Volatile private var activeMove: RelayMove? = null
     @Volatile private var received = 0L
     @Volatile private var filtered = 0L
     @Volatile private var dropped = 0L
@@ -273,6 +289,10 @@ internal class Transfer(
             awareWrites = if (bluetoothTransport == null) awareWrites else null,
             awarePackets = if (bluetoothTransport == null) awarePackets else null,
             awareTunTcp = if (bluetoothTransport == null && tunRetry != null) awareTunTcp else null,
+            awareHintSent = if (fixedAware && bluetoothTransport == null && !relayReused && path != null) awareHintSent else null,
+            awareSetup = awareSetup,
+            awareDownload = awareDownload?.sample,
+            relayMove = activeMove,
             relayReused = relayReused,
             classicSplits = batcher?.splitPackets ?: 0L,
             tcpAckStalls = dropWatch?.stalled()?.toLong() ?: 0L
@@ -323,6 +343,9 @@ internal class Transfer(
         if (ended) return
         session?.let(onStandby)
         id?.let(accepted)
+        activeMove = drained
+        awareSetup = setupTracker?.activated()
+        if (bluetoothTransport == null && tunRetry != null) awareDownload = AwareDownloadTracker(nowMs())
         active()
     }
 
@@ -478,8 +501,12 @@ internal class Transfer(
         }
     }
 
-    fun start(host: Boolean, network: Network, local: Inet6Address, peer: Inet6Address) {
+    fun start(
+        host: Boolean, network: Network, local: Inet6Address, peer: Inet6Address,
+        setup: AwareSetupTracker? = null
+    ) {
         if (!host) {
+            setupTracker = setup
             connect(InetSocketAddress(peer, DATA_PORT), network::bindSocket)
             return
         }
@@ -522,6 +549,7 @@ internal class Transfer(
                 Thread.sleep(300)
                 continue
             }
+            setupTracker?.connected()
             receive(tcp(socket))
             return@runIo
         }
@@ -609,13 +637,17 @@ internal class Transfer(
     }
 
     private fun drain(old: Transfer, peer: PeerStream, paused: () -> Boolean) {
-        val budget = DrainBudget(nowMs())
+        val start = nowMs()
+        val budget = DrainBudget(start)
+        var pendingBluetooth: Int? = null
         val drops = old.dropped
         fun await(condition: () -> Boolean) {
             while (true) {
                 moveTimeLeft(MOVE_READY_MARGIN_MS)
-                if (ended || old.ended || old.dropped != drops ||
-                    !budget.canWait(nowMs(), old.sent, old.processed, old.outstandingBytes())) {
+                if (ended || old.ended || old.dropped != drops) throw IOException("Cannot drain active transfer")
+                val pending = old.outstandingBytes()
+                if (pendingBluetooth == null && old.bluetoothTransport != null) pendingBluetooth = pending
+                if (!budget.canWait(nowMs(), old.sent, old.processed, pending)) {
                     throw IOException("Cannot drain active transfer")
                 }
                 if (condition()) return
@@ -636,6 +668,7 @@ internal class Transfer(
             old.processed == target && old.dropped == drops && !old.ended
         }
         hop = old.hop + 1
+        drained = RelayMove(hop, (nowMs() - start).coerceAtLeast(0), pendingBluetooth)
     }
 
     private fun outstandingBytes() = batcher?.outstandingBytes() ?: codedSender?.outstandingBytes() ?: 0
@@ -723,8 +756,10 @@ internal class Transfer(
         } else {
             if (requestedId != null) peer.output.writeByte(MOVE_FRESH)
             step = Fault.RELAY_CONNECT
-            val relay = track(Socket())
-            relay.connect(InetSocketAddress("127.0.0.1", relayPort), 3000)
+            val hint = fixedAware && bluetooth == null && requestedId == null && previous == null &&
+                standby == null && onProbe == null && offers.isEmpty()
+            val relay = LocalRelay.connect(relayPort, hint) { track(Socket()) }
+            awareHintSent = hint && relay.localAddress.hostAddress == LocalRelay.AWARE_SOURCE
             relay.tcpNoDelay = true
             step = Fault.RELAY_ID
             relay.soTimeout = 5000
@@ -869,6 +904,7 @@ internal class Transfer(
         } else null
         // Unmodified gnirehtet client ID.
         clientId = peer.input.readInt()
+        setupTracker?.identified()
         if (relayReused && clientId != previous?.get()?.clientId) throw IOException("Relay ID changed")
         moveTimeLeft(MOVE_READY_MARGIN_MS)
         peer.readTimeout(0)
@@ -895,7 +931,13 @@ internal class Transfer(
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
             // Use exactly the same eligible TCP population as the refusal counter.
-            if (bluetoothTransport == null && tunTcpHeaderSize(packet, size) != 0) awareTunTcp++
+            if (bluetoothTransport == null) {
+                val tcpHeader = tunTcpHeaderSize(packet, size)
+                if (tcpHeader != 0) {
+                    awareTunTcp++
+                    if (!synthetic) awareDownload?.record(size - 20 - tcpHeader, lastData)
+                }
+            }
             if (!attempt.write(packet, size)) {
                 // Classic and Wi-Fi have a resolver monitor but no LE cache.
                 val dns = dnsMonitor?.isReply(packet, size) ?: (dnsCache?.isReply(packet, size) == true)

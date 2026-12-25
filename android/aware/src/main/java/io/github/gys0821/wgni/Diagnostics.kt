@@ -277,6 +277,41 @@ private fun readTcpDrops(data: JSONObject, total: Long): TcpDropStats? {
     ).takeIf { left == 0L }
 }
 
+private fun AwareSetup.json() = JSONObject()
+    .put("discoveryMs", discoveryMs).put("pathMs", pathMs).put("connectMs", connectMs)
+    .put("idMs", idMs).put("vpnMs", vpnMs)
+
+private fun readAwareSetup(data: JSONObject): AwareSetup? {
+    return AwareSetup(
+        discoveryMs = data.measurement("discoveryMs") ?: return null,
+        pathMs = data.measurement("pathMs") ?: return null,
+        connectMs = data.measurement("connectMs") ?: return null,
+        idMs = data.measurement("idMs") ?: return null,
+        vpnMs = data.measurement("vpnMs") ?: return null
+    )
+}
+
+private fun AwareDownload.json() = JSONObject()
+    .put("firstMs", firstMs).put("at16Ms", at16Ms).put("at128Ms", at128Ms).put("at256Ms", at256Ms)
+
+private fun readAwareDownload(data: JSONObject): AwareDownload? {
+    // A live session may have reached only the first few marks. Stop at
+    // the first missing or out-of-order measurement and keep the rest of the log.
+    val first = data.measurement("firstMs") ?: return null
+    val at16 = data.measurement("at16Ms")
+    val at128 = data.measurement("at128Ms")?.takeIf { at16 != null && it >= at16 }
+    val at256 = data.measurement("at256Ms")?.takeIf { at128 != null && it >= at128 }
+    return AwareDownload(first, at16, at128, at256)
+}
+
+private fun readRelayMove(data: JSONObject): RelayMove? {
+    return RelayMove(
+        hop = data.measurement("hop")?.takeIf { it > 0 } ?: return null,
+        drainMs = data.measurement("drainMs") ?: return null,
+        pendingBluetooth = data.measurement("pendingBluetooth")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+    )
+}
+
 private fun readTunDrain(data: JSONObject): TunDrainStats? {
     val stats = TunDrainStats(
         discarded = data.measurement("discarded") ?: return null,
@@ -390,6 +425,10 @@ internal data class Snapshot(
                 .put("relayWriteMs", it.relayWriteMs.takeIf { ms -> ms > 0 })
                 .put("relayWritten", it.relayWritten.takeIf { bytes -> bytes > 0 })
                 .put("relayReused", it.relayReused.takeIf { reused -> reused })
+                .put("relayMove", it.relayMove?.let { move ->
+                    JSONObject().put("hop", move.hop).put("drainMs", move.drainMs)
+                        .put("pendingBluetooth", move.pendingBluetooth)
+                })
                 .put("tunAgeMs", it.tunAgeMs)
                 .put("tunDelivered", it.tunDelivered)
                 .put("tunDrain", it.tunDrain?.let { drain ->
@@ -401,6 +440,9 @@ internal data class Snapshot(
                 .put("tunTcpDropped", it.tunTcpDropped.takeIf { count -> count > 0 })
                 .put("tcpDrops", it.tcpDrops?.json())
                 .put("tcpAckStalls", it.tcpAckStalls.takeIf { count -> count > 0 })
+                .put("awareHintSent", it.awareHintSent.takeIf { transport == Transport.AWARE })
+                .put("awareSetup", it.awareSetup?.takeIf { transport == Transport.AWARE }?.json())
+                .put("awareDownload", it.awareDownload?.takeIf { transport == Transport.AWARE }?.json())
                 .put("awareWrites", it.awareWrites.takeIf { transport == Transport.AWARE })
                 .put("awarePackets", it.awarePackets.takeIf { transport == Transport.AWARE })
                 .put("awareTunTcp", it.awareTunTcp.takeIf { transport == Transport.AWARE })
@@ -464,6 +506,8 @@ internal data class Snapshot(
                         relayWriteMs = it.measurement("relayWriteMs") ?: 0L,
                         relayWritten = it.measurement("relayWritten") ?: 0L,
                         relayReused = it.opt("relayReused") == true,
+                        relayMove = if (it.opt("relayReused") == true)
+                            it.optJSONObject("relayMove")?.let(::readRelayMove) else null,
                         tunAgeMs = it.measurement("tunAgeMs"),
                         tunDelivered = it.measurement("tunDelivered"),
                         tunDrain = it.optJSONObject("tunDrain")?.let(::readTunDrain),
@@ -473,6 +517,9 @@ internal data class Snapshot(
                         tcpDrops = it.optJSONObject("tcpDrops")?.let { fields -> readTcpDrops(fields, tcpDropped) },
                         tcpAckStalls = it.measurement("tcpAckStalls") ?: 0L,
                         classicSplits = it.measurement("classicSplits") ?: 0L,
+                        awareHintSent = aware?.opt("awareHintSent") as? Boolean,
+                        awareSetup = aware?.optJSONObject("awareSetup")?.let(::readAwareSetup),
+                        awareDownload = aware?.optJSONObject("awareDownload")?.let(::readAwareDownload),
                         awareWrites = writes.takeIf { validWrites },
                         awarePackets = packets.takeIf { validWrites },
                         awareTunTcp = aware?.measurement("awareTunTcp")?.takeIf { count -> count >= tcpRefused }

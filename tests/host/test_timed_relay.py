@@ -188,6 +188,9 @@ class TimedRelayTest(unittest.TestCase):
             b"last_ack_ms=20 max_ack_ms=55 fast_clients=1 fast_entries=3 fast_exits=2"
         )
         tcp_line = prefix.replace(b"UdpStats", b"TcpStats") + tcp + b"\n"
+        aware = (b"starts=7 clean_idle=1 slow_ack=2 retransmit=1 "
+                 b"expired_busy=1 aborted=1 dns_bypass=12")
+        aware_line = prefix.replace(b"UdpStats", b"AwareStats") + aware + b"\n"
         private = b"client.example.invalid:31416"
         output = b"".join([
             private + b"\n", private + line, line.replace(b"=10", b"=" + private),
@@ -196,7 +199,10 @@ class TimedRelayTest(unittest.TestCase):
             tcp_line.replace(b"=20 ", b"=" + private + b" "),
             tcp_line.replace(b"=20 ", b"=-20 "), tcp_line.replace(b"=20 ", b"=20.0 "),
             b"Y" * 512 + tcp_line, tcp_line[:-1] + b" " + private + b"\n",
-            prefix + tcp + b"\n", tcp_line, tcp_line[:-1],
+            prefix + tcp + b"\n", tcp_line, aware_line,
+            aware_line.replace(b"=12", b"=" + private),
+            aware_line.replace(b"=12", b"=-12"), b"X" * 512 + aware_line,
+            aware_line[:-1] + b" " + private + b"\n", tcp_line[:-1],
         ])
         arm = self.home / "arm64"
         relay = arm / "gnirehtet"
@@ -214,7 +220,8 @@ class TimedRelayTest(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(run.stderr, b"")
             self.assertNotIn(private, run.stdout)
-            self.assertEqual(run.stdout.splitlines()[2:], [b"UdpStats " + counters, b"TcpStats " + tcp] if opts else [])
+            expected = [b"UdpStats " + counters, b"TcpStats " + tcp, b"AwareStats " + aware]
+            self.assertEqual(run.stdout.splitlines()[2:], expected if opts else [])
             self.assertFalse(self.pin_file.exists())
 
     def test_rejects_invalid_option_combinations(self):

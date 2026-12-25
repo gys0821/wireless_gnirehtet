@@ -648,6 +648,7 @@ class BluetoothServiceTest {
             val token = ByteArray(StandbySession.SIZE).also(first.input::readFully)
             first.sendControl(1)
             relay.accept().use { old ->
+                assertEquals("127.0.0.1", old.inetAddress.hostAddress)
                 DataOutputStream(old.getOutputStream()).writeInt(42)
                 assertEquals(42, first.readNumber())
                 first.sendControl(2)
@@ -829,6 +830,7 @@ class BluetoothServiceTest {
             val token = ByteArray(StandbySession.SIZE).also(peer.input::readFully)
             peer.output.writeByte(1)
             relay.accept().use { oldRelay ->
+                assertEquals("127.0.0.1", oldRelay.inetAddress.hostAddress)
                 DataOutputStream(oldRelay.getOutputStream()).writeInt(12)
                 assertEquals(12, peer.input.readInt())
                 peer.output.writeByte(2)
@@ -891,6 +893,8 @@ class BluetoothServiceTest {
                     }
                     aware.output.writeByte(1)
                     relay.accept().use { client ->
+                        // An Aware path chosen by AUTO can still move back to Bluetooth.
+                        assertEquals("127.0.0.1", client.inetAddress.hostAddress)
                         DataOutputStream(client.getOutputStream()).writeInt(13)
                         assertEquals(13, aware.input.readInt())
                         main.idle()

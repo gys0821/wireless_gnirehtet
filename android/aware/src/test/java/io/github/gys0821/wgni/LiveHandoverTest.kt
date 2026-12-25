@@ -113,12 +113,23 @@ class LiveHandoverTest {
                 relay.getOutputStream().write(down, 0, 7)
                 Link(Transport.CLASSIC, first) { tun.send(up); true }.use { second ->
                     second.ready()
+                    for (task in listOf(second.host, second.guest)) {
+                        val move = requireNotNull(task.sample().relayMove)
+                        assertEquals(1L, move.hop)
+                        assertNull(move.pendingBluetooth)
+                        assertTrue(move.drainMs >= 0)
+                    }
                     first.host.close()
                     relay.expectUp()
                     relay.getOutputStream().write(down, 7, down.size - 7)
                     assertArrayEquals(down, tun.incoming.poll(4, TimeUnit.SECONDS))
                     Link(Transport.CODED, second).use { third ->
                         third.ready()
+                        for (task in listOf(third.host, third.guest)) {
+                            val move = requireNotNull(task.sample().relayMove)
+                            assertEquals(2L, move.hop)
+                            assertNotNull(move.pendingBluetooth)
+                        }
                         second.host.close()
                         relay.exchange()
                         assertNull(tun.incoming.poll())
@@ -140,6 +151,8 @@ class LiveHandoverTest {
                     relay.expectUp()
                     assertArrayEquals(down, tun.incoming.poll(4, TimeUnit.SECONDS))
                     assertEquals("PEER_READ", cancelled.a.poll(4, TimeUnit.SECONDS))
+                    assertNull(cancelled.host.sample().relayMove)
+                    assertNull(cancelled.guest.sample().relayMove)
                     assertNull(cancelled.b.poll())
                     relay.exchange()
                     assertNull(original.a.poll())

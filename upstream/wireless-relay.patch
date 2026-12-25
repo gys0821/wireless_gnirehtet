@@ -20,7 +20,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -43,16 +47,551 @@
+@@ -43,16 +47,654 @@
  // 20 bytes for IP headers, 20 bytes for TCP headers
  const MAX_PAYLOAD_LENGTH: u16 = MTU - 20 - 20 as u16;
 
@@ -45,7 +45,9 @@
 +const RESERVE_DELAY: Duration = Duration::from_millis(150);
 +const RESTART_IDLE: Duration = Duration::from_secs(2);
 +
-+// Arm a short lease only after multiple clean rounds on ONE active flow.
++// Ordinary paths earn a lease after multiple clean rounds on ONE flow.
++// Fixed Aware may start a lease on the first payload. Renewal always
++// requires the same delivery evidence, even with the loopback hint.
 +// Small replies and many unrelated SYNs cannot pool evidence. The nominal
 +// 16-bit peer window, including zero, is always the upper bound.
 +const FAST_BULK: usize = 256 * 1024;
@@ -57,7 +59,19 @@
 +const FAST_LEASE: Duration = Duration::from_millis(250);
 +
 +#[derive(Default)]
++struct AwareStats {
++    starts: u64,
++    idle: u64,
++    slow: u64,
++    retries: u64,
++    expired: u64,
++    aborted: u64,
++    dns_skipped: u64,
++}
++
++#[derive(Default)]
 +pub(super) struct TcpStats {
++    aware: AwareStats,
 +    pub enabled: bool,
 +    unacked: u64,
 +    peak: u64,
@@ -101,6 +115,12 @@
 +            "unacked_bytes={} peak_unacked_bytes={} limit_hits={} ack_samples={} last_ack_ms={} max_ack_ms={} fast_clients={} fast_entries={} fast_exits={}",
 +            self.unacked, self.peak, self.hits, self.samples, self.last, self.max,
 +            self.fast, self.entries, self.exits);
++        let a = &self.aware;
++        if a.starts != 0 {
++            info!(target: "AwareStats",
++                "starts={} clean_idle={} slow_ack={} retransmit={} expired_busy={} aborted={} dns_bypass={}",
++                a.starts, a.idle, a.slow, a.retries, a.expired, a.aborted, a.dns_skipped);
++        }
 +    }
 +
 +    pub(super) fn report_after(&self, now: Instant) -> Option<Duration> {
@@ -197,10 +217,29 @@
 +    }
 +}
 +
++// The hint belongs to one accepted socket. Auto and Bluetooth never
++// opt in. Once disarmed, only ordinary per-flow evidence can raise limits.
++#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
++enum AwareStart {
++    #[default]
++    Off,
++    Ready,
++    Active,
++}
++
++enum Backoff {
++    SlowAck,
++    Retransmit,
++    ExpiredBusy,
++    Aborted,
++}
++
 +// Single-threaded selector. Charge payload before reading, including an
 +// unsent deferred packet. The final 16 KiB admits a first KiB on idle flows.
 +#[derive(Default)]
 +pub struct ReadBudget {
++    aware: AwareStart,
++    aware_dns_deadline: Option<Instant>,
 +    fast_until: Option<Instant>,
 +    generation: u64,
 +    downshift_ceiling: usize,
@@ -221,12 +260,57 @@
 +}
 +
 +impl ReadBudget {
++    pub(super) fn new(fixed_aware: bool) -> Self {
++        Self {
++            aware: if fixed_aware { AwareStart::Ready } else { AwareStart::Off },
++            ..Self::default()
++        }
++    }
++
++    fn full_window(&self, evidence: &FastEvidence, now: Instant) -> bool {
++        self.aware == AwareStart::Ready || (self.fast(now) &&
++            (self.aware == AwareStart::Active || evidence.active(self.generation, now)))
++    }
++
++    // Start on a successful payload read, never on accept, SYN, EOF, a
++    // spurious readiness notification or a zero-window update. DNS hints
++    // remain recorded in case the same client has to slow down later.
++    fn aware_payload(&mut self, owner: &Rc<RefCell<Self>>, selector: &mut Selector,
++                     now: Instant, fresh: bool) {
++        if self.aware == AwareStart::Ready {
++            self.aware = AwareStart::Active;
++            selector.tcp.aware.starts += 1;
++            self.boost(owner, selector, now, now + FAST_LEASE);
++        }
++        if fresh && self.dns_until.map_or(false, |until| now < until) {
++            selector.tcp.aware.dns_skipped += 1;
++        }
++    }
++
++    fn backoff(&mut self, stats: &mut TcpStats, reason: Backoff) {
++        if self.aware == AwareStart::Active {
++            match reason {
++                Backoff::SlowAck => stats.aware.slow += 1,
++                Backoff::Retransmit => stats.aware.retries += 1,
++                Backoff::ExpiredBusy => stats.aware.expired += 1,
++                Backoff::Aborted => stats.aware.aborted += 1,
++            }
++            self.aware = AwareStart::Off;
++            // Restore only the unexpired part of the original DNS gate.
++            // start_deadline() ignores an already elapsed deadline.
++            self.starts_until = self.aware_dns_deadline.take();
++            self.starts_used = 0;
++            self.quick_starts = 0;
++        }
++        self.cool(stats);
++    }
++
 +    fn fast(&self, now: Instant) -> bool {
 +        self.fast_until.map_or(false, |end| now < end)
 +    }
 +
 +    fn limits(&self) -> (usize, usize) {
-+        if self.fast_until.is_some() {
++        if self.fast_until.is_some() || self.aware == AwareStart::Ready {
 +            (FAST_BULK, FAST_CLIENT)
 +        } else {
 +            (BULK_LIMIT, CLIENT_LIMIT)
@@ -269,9 +353,21 @@
 +    }
 +
 +    fn expire(&mut self, now: Instant, stats: &mut TcpStats) {
-+        if !self.fast(now) {
-+            self.cool(stats);
++        if self.fast_until.is_none() || self.fast(now) {
++            return;
 +        }
++        if self.aware == AwareStart::Active {
++            // Closed flows with discarded payload disarm this in close()
++            // before releasing their credit. Empty alone is not evidence.
++            if self.used != 0 || !self.waiters.is_empty() || !self.blocked.is_empty() ||
++                !self.starters.is_empty() {
++                self.backoff(stats, Backoff::ExpiredBusy);
++                return;
++            }
++            self.aware = AwareStart::Ready;
++            stats.aware.idle += 1;
++        }
++        self.cool(stats);
 +    }
 +
 +    pub(super) fn wake(&mut self, owner: &Rc<RefCell<Self>>, selector: &mut Selector, now: Instant) {
@@ -289,7 +385,11 @@
 +        if self.recent_queries[0].map_or(false, |old| now.duration_since(old) <= Duration::from_secs(1)) {
 +            // Repeated queries may extend the per-flow hint but can never
 +            // postpone the deadline of an existing FIFO.
-+            if !self.fast(now) && !self.dns_busy(now) && self.starters.is_empty() {
++            if self.aware != AwareStart::Off {
++                if self.dns_until.map_or(true, |end| now >= end) {
++                    self.aware_dns_deadline = Some(now + START_WAIT);
++                }
++            } else if !self.fast(now) && !self.dns_busy(now) && self.starters.is_empty() {
 +                self.starts_until = Some(now + START_WAIT);
 +                self.starts_used = 0;
 +                self.quick_starts = 0;
@@ -300,7 +400,8 @@
 +    }
 +
 +    fn dns_busy(&self, now: Instant) -> bool {
-+        !self.fast(now) && self.dns_until.map_or(false, |end| now < end)
++        self.aware == AwareStart::Off && !self.fast(now) &&
++            self.dns_until.map_or(false, |end| now < end)
 +    }
 +
 +    fn start_deadline(&self, now: Instant) -> Option<Instant> {
@@ -414,8 +515,9 @@
 +            if let Some(rc) = weak.upgrade() {
 +                let mut next = rc.borrow_mut();
 +                next.waiting = false;
++                let now = Instant::now();
++                next.tcb.fast = self.full_window(&next.evidence, now);
 +                if !next.closed && next.may_read() {
-+                    let now = Instant::now();
 +                    let window = if self.dns_busy(now) {
 +                        next.tcb.read_window(now, true).0
 +                    } else {
@@ -560,6 +662,7 @@
 +    credit: usize,
 +    last_turn: Option<u64>,
 +    evidence: FastEvidence,
++    last_payload: Option<Instant>,
 +    parked: bool,
 +    start_slot: Option<Instant>,
 +    control: PendingControl,
@@ -573,7 +676,7 @@
      closed: bool,
      tcb: Tcb,
  }
-@@ -67,6 +606,18 @@
+@@ -67,6 +709,18 @@
      fin_sequence_number: Option<u32>,
      fin_received: bool,
      client_window: u16,
@@ -592,7 +695,7 @@
  }
 
  // See RFC793: <https://tools.ietf.org/html/rfc793#page-23>
-@@ -107,19 +658,167 @@
+@@ -107,21 +761,169 @@
              fin_sequence_number: None,
              fin_received: false,
              client_window: 0,
@@ -662,7 +765,8 @@
 +        self.sequence_number += Wrapping(1);
 +        self.state = if self.state == TcpState::CloseWait {
 +            TcpState::LastAck
-+        } else {
+         } else {
+-            0
 +            TcpState::FinWait1
 +        };
 +    }
@@ -676,17 +780,16 @@
 +        self.sequence_number += Wrapping(u32::from(bytes));
 +        if self.probe.is_none() && self.in_flight() >= u32::from(self.download_limit / 2) {
 +            self.probe = Some((self.sequence_number.0, self.their_acknowledgement_number, now));
-+        }
-+    }
-+
+         }
+     }
+
 +    fn client_ack(&mut self, ack: u32, window: u16, now: Instant) -> bool {
 +        if self.state == TcpState::SynReceived {
 +            if ack != self.sequence_number.0 {
 +                return false;
 +            }
 +            self.last_reply = None;
-         } else {
--            0
++        } else {
 +            // Accept window updates, including reopening at the same ACK.
 +            // Never move the left edge backwards or beyond sent data.
 +            let advance = ack.wrapping_sub(self.their_acknowledgement_number);
@@ -730,7 +833,7 @@
 +                    self.probe = None;
 +                }
 +            }
-         }
++        }
 +        self.client_window = window;
 +        self.their_acknowledgement_number = ack;
 +        true
@@ -764,10 +867,12 @@
 +        }
 +        self.last_reply = Some(now);
 +        true
-     }
-
++    }
++
      fn numbers(&self) -> String {
-@@ -136,6 +835,7 @@
+         format!(
+             "(seq={}, ack={})",
+@@ -136,6 +938,7 @@
          selector: &mut Selector,
          id: ConnectionId,
          client: Weak<RefCell<Client>>,
@@ -775,7 +880,7 @@
          ipv4_header: Ipv4Header,
          transport_header: TransportHeader,
      ) -> io::Result<Rc<RefCell<Self>>> {
-@@ -169,11 +869,26 @@
+@@ -169,11 +972,27 @@
              id,
              client,
              stream,
@@ -791,6 +896,7 @@
 +            credit: 0,
 +            last_turn: None,
 +            evidence: FastEvidence::default(),
++            last_payload: None,
 +            parked: false,
 +            start_slot: None,
 +            control: PendingControl::default(),
@@ -803,7 +909,7 @@
              closed: false,
              tcb: Tcb::new(),
          }));
-@@ -218,7 +933,7 @@
+@@ -218,7 +1037,7 @@
      }
      // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
      fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
@@ -812,7 +918,7 @@
              let ready = event.readiness();
              if ready.is_readable() || ready.is_writable() {
                  if ready.is_writable() {
-@@ -229,7 +944,7 @@
+@@ -229,7 +1048,7 @@
                          self.process_send(selector)?;
                      }
                  }
@@ -821,7 +927,7 @@
                      self.process_receive(selector)?;
                  }
                  if !self.closed {
-@@ -253,7 +968,7 @@
+@@ -253,7 +1072,7 @@
          match self.client_to_network.write_to(&mut self.stream) {
              Ok(w) => {
                  if w != 0 {
@@ -830,7 +936,7 @@
 
                      if self.tcb.fin_received && self.client_to_network.is_empty() {
                          let client_rc = self.client.upgrade().expect("Expected client not found");
-@@ -296,28 +1011,109 @@
+@@ -296,28 +1115,117 @@
          Ok(())
      }
 
@@ -901,7 +1007,7 @@
 +        let dns = {
 +            let mut budget = self.budget.borrow_mut();
 +            budget.expire(now, &mut selector.tcp);
-+            self.tcb.fast = budget.fast(now) && self.evidence.active(budget.generation, now);
++            self.tcb.fast = budget.full_window(&self.evidence, now);
 +            budget.dns_busy(now)
 +        };
 +        let (remaining_client_window, first) = self.tcb.read_window(now, dns);
@@ -940,19 +1046,26 @@
 -        match self
 -            .network_to_client
 -            .packetize_read(&mut self.stream, max_payload_length)
--        {
 +        let read = self.network_to_client.packetize_read(&mut self.stream, max_payload_length);
 +        let used = match read {
 +            Ok(Some(ref p)) => p.payload().unwrap().len(),
 +            _ => 0,
 +        };
 +        self.tcb.read_payload(first, used);
-+        self.budget.borrow_mut().release(selector, reserved - used);
+         {
++            let mut budget = self.budget.borrow_mut();
++            if used != 0 && budget.aware != AwareStart::Off {
++                let fresh = self.tcb.in_flight() == 0 &&
++                    self.tcb.delivery.first == FirstFlight::Unproven;
++                budget.aware_payload(&self.budget, selector, now, fresh);
++            }
++            budget.release(selector, reserved - used);
++        }
 +        match read {
              Ok(Some(ipv4_packet)) => {
                  match Self::send_to_client(&self.client, selector, &ipv4_packet) {
                      Ok(_) => {
-@@ -329,7 +1125,8 @@
+@@ -329,7 +1237,8 @@
                              len,
                              self.tcb.numbers()
                          );
@@ -962,7 +1075,7 @@
                      }
                      Err(_) => {
                          // ask to the client to pull when its buffer is not full
-@@ -337,7 +1134,10 @@
+@@ -337,7 +1246,10 @@
                          let mut client = client_rc.borrow_mut();
                          let self_rc = self.self_weak.upgrade().unwrap();
                          client.register_pending_packet_source(self_rc);
@@ -974,7 +1087,7 @@
                      }
                  };
              }
-@@ -345,8 +1145,8 @@
+@@ -345,8 +1257,8 @@
                  self.eof(selector);
              }
              Err(err) => {
@@ -984,7 +1097,7 @@
                      return Err(err);
                  }
                  cx_error!(
-@@ -367,8 +1167,8 @@
+@@ -367,8 +1279,8 @@
          assert_eq!(self.tcb.state, TcpState::SynSent);
          self.tcb.state = TcpState::SynReceived;
          cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -994,7 +1107,7 @@
      }
 
      fn send_to_client(
-@@ -400,33 +1200,88 @@
+@@ -400,33 +1312,88 @@
          client_channel: &mut ClientChannel,
          flags: u16,
      ) {
@@ -1104,7 +1217,7 @@
      }
 
      #[inline]
-@@ -458,11 +1313,148 @@
+@@ -458,11 +1425,149 @@
 
      fn update_headers(packetizer: &mut Packetizer, tcb: &Tcb, flags: u16) {
          let mut tcp_header = Self::tcp_header_of_transport_mut(packetizer.transport_header_mut());
@@ -1124,6 +1237,7 @@
 +        let now = Instant::now();
 +        self.tcb.sent_payload(len as u16, now);
 +        self.evidence.sent(self.unacked.len(), len, now);
++        self.last_payload = Some(now);
 +        selector.tcp.sent(len);
 +        if self.tcb.remaining_client_window() == 0 &&
 +            self.tcb.in_flight() < u32::from(self.tcb.client_window) {
@@ -1239,7 +1353,7 @@
 +        self.budget.borrow_mut().repeated += len;
 +        self.evidence.lost(self.unacked.len());
 +        self.tcb.fast = false;
-+        self.budget.borrow_mut().cool(&mut selector.tcp);
++        self.budget.borrow_mut().backoff(&mut selector.tcp, Backoff::Retransmit);
 +        self.tcb.last_reply = Some(now);
 +        self.tcb.duplicate_acks = 0;
 +        self.tcb.repeats += 1;
@@ -1254,7 +1368,7 @@
      fn handle_packet(
          &mut self,
          selector: &mut Selector,
-@@ -483,8 +1475,30 @@
+@@ -483,8 +1588,30 @@
          let expected_packet =
              (self.tcb.acknowledgement_number + Wrapping(self.client_to_network.size() as u32)).0;
          if tcp_header.sequence_number() != expected_packet {
@@ -1287,7 +1401,7 @@
              cx_warn!(
                  target: TAG,
                  self.id,
-@@ -497,9 +1511,6 @@
+@@ -497,9 +1624,6 @@
              return;
          }
 
@@ -1297,7 +1411,7 @@
          cx_debug!(
              target: TAG,
              self.id,
-@@ -514,6 +1525,71 @@
+@@ -514,6 +1638,77 @@
          }
 
          if tcp_header.is_ack() {
@@ -1317,16 +1431,22 @@
 +                selector.tcp.retired(advance);
 +                let mut budget = self.budget.borrow_mut();
 +                budget.expire(now, &mut selector.tcp);
-+                if let Some(delay) = self.evidence.advance(advance, now, budget.generation) {
++                // A flight can have a fast prefix and a slow final ACK.
++                // After the sampled packet is covered, the newest payload
++                // still bounds the age of every remaining byte from below.
++                let sample = self.evidence.advance(advance, now, budget.generation);
++                let late_tail = self.last_payload.filter(|_| budget.aware == AwareStart::Active)
++                    .map(|sent| now.duration_since(sent)).filter(|&delay| delay > FAST_DELAY);
++                if let Some(delay) = sample.or(late_tail) {
 +                    selector.tcp.ack(delay);
 +                    budget.confirm_start(selector, self.start_slot, advance, delay, now);
 +                    if delay > FAST_DELAY {
-+                        budget.cool(&mut selector.tcp);
++                        budget.backoff(&mut selector.tcp, Backoff::SlowAck);
 +                    } else if self.evidence.active(budget.generation, now) {
 +                        budget.boost(&self.budget, selector, now, self.evidence.until.unwrap());
 +                    }
 +                }
-+                self.tcb.fast = budget.fast(now) && self.evidence.active(budget.generation, now);
++                self.tcb.fast = budget.full_window(&self.evidence, now);
 +                self.unacked.drain(..advance);
 +                if self.unacked.capacity() > 4096.max(self.unacked.len() * 4) {
 +                    self.unacked.shrink_to_fit();
@@ -1369,7 +1489,7 @@
              cx_debug!(
                  target: TAG,
                  self.id,
-@@ -524,12 +1600,15 @@
+@@ -524,12 +1719,15 @@
              self.handle_ack(selector, client_channel, ipv4_packet);
          }
 
@@ -1387,7 +1507,7 @@
                  cx_debug!(target: TAG, self.id, "Received ACK of FIN");
                  self.handle_fin_ack(selector);
              }
-@@ -593,6 +1672,13 @@
+@@ -593,6 +1791,13 @@
              // duplicate SYN with different sequence number
              self.reply_empty_packet_to_client(selector, client_channel, tcp_header::FLAG_RST);
              self.close(selector);
@@ -1401,7 +1521,7 @@
          }
      }
 
-@@ -605,6 +1691,7 @@
+@@ -605,6 +1810,7 @@
          );
 
          self.tcb.fin_received = true;
@@ -1409,7 +1529,7 @@
          if self.client_to_network.is_empty() {
              cx_debug!(
                  target: TAG,
-@@ -620,24 +1707,23 @@
+@@ -620,24 +1826,23 @@
          self.tcb.acknowledgement_number += Wrapping(1); // received FIN counts for 1 byte
 
          if self.tcb.state == TcpState::Established {
@@ -1445,7 +1565,7 @@
          } else {
              cx_warn!(
                  target: TAG,
-@@ -648,9 +1734,19 @@
+@@ -648,9 +1853,19 @@
          }
      }
 
@@ -1466,7 +1586,7 @@
          } else if self.tcb.state == TcpState::FinWait1 {
              self.tcb.state = TcpState::FinWait2;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
-@@ -674,7 +1770,7 @@
+@@ -674,7 +1889,7 @@
          if self.tcb.state == TcpState::SynReceived {
              self.tcb.state = TcpState::Established;
              cx_debug!(target: TAG, self.id, "State = {:?}", self.tcb.state);
@@ -1475,7 +1595,7 @@
          }
 
          if log_enabled!(target: TAG, Level::Trace) {
-@@ -730,7 +1826,41 @@
+@@ -730,7 +1945,41 @@
          ipv4_packet
      }
 
@@ -1517,7 +1637,7 @@
          assert!(!self.closed);
          let mut ready = Ready::empty();
          if self.tcb.state == TcpState::SynSent {
-@@ -745,7 +1875,20 @@
+@@ -745,7 +1994,20 @@
              }
          }
          cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
@@ -1539,7 +1659,7 @@
              // interests must be changed
              self.interests = ready;
              selector
-@@ -758,7 +1901,8 @@
+@@ -758,7 +2020,8 @@
          if !self.tcb.state.is_connected() || self.tcb.state.is_closed() {
              return false;
          }
@@ -1549,7 +1669,7 @@
              // a packet is already pending
              return false;
          }
-@@ -790,22 +1934,24 @@
+@@ -790,22 +2053,30 @@
      fn close(&mut self, selector: &mut Selector) {
          cx_info!(target: TAG, self.id, "Close");
          self.closed = true;
@@ -1562,7 +1682,6 @@
 -                "Fail to deregister TCP stream: {:?}",
 -                err
 -            );
--        }
 +        self.cancel_retry(selector);
 +        self.release_start(selector);
 +        if self.control.queued {
@@ -1570,6 +1689,12 @@
 +        }
 +        selector.tcp.retired(self.unacked.len());
 +        let held = self.unacked.len() + self.pending_payload.len();
++        if held != 0 {
++            let mut budget = self.budget.borrow_mut();
++            if budget.aware == AwareStart::Active {
++                budget.backoff(&mut selector.tcp, Backoff::Aborted);
++            }
+         }
 +        self.pending_payload = VecDeque::new();
 +        self.release(selector, held);
 +        self.unacked = VecDeque::new();
@@ -1586,7 +1711,7 @@
      }
 
      fn is_closed(&self) -> bool {
-@@ -814,27 +1960,516 @@
+@@ -814,27 +2085,620 @@
  }
 
  impl PacketSource for TcpConnection {
@@ -1602,6 +1727,7 @@
 -        }
 +        // The peer can close or shrink its window after the socket read.
 +        // Rebuild the header for exactly the prefix currently permitted.
++        self.tcb.fast = self.budget.borrow().full_window(&self.evidence, Instant::now());
 +        let window = self.tcb.remaining_client_window() as usize;
 +        if !self.has_pending() || window == 0 {
 +            return None;
@@ -1648,6 +1774,109 @@
 +        assert!(tcb.client_ack(seq, u16::MAX, Instant::now()));
 +        tcb.state = TcpState::Established;
 +        tcb
++    }
++
++    #[test]
++    fn aware_start_waits_for_payload_and_can_restart_after_clean_idle() {
++        let mut selector = Selector::create().unwrap();
++        let owner = Rc::new(RefCell::new(ReadBudget::new(true)));
++        let mut b = owner.borrow_mut();
++        let now = Instant::now();
++        let later = now + RESTART_IDLE;
++        let evidence = FastEvidence::default();
++        assert!(b.full_window(&evidence, now));
++        assert!(!b.fast(now));
++        b.wake(&owner, &mut selector, later);
++        assert_eq!(b.aware, AwareStart::Ready);
++        assert_eq!(selector.tcp.aware.starts, 0);
++        for _ in 0..3 { b.dns_query(later); }
++        assert!(!b.dns_busy(later));
++        assert_eq!(b.start_deadline(later), None);
++        assert_eq!(b.take(65535, true, false), 65535);
++        b.aware_payload(&owner, &mut selector, later, true);
++        b.aware_payload(&owner, &mut selector, later + FAST_DELAY, false);
++        assert_eq!(b.fast_until, Some(later + FAST_LEASE));
++        assert_eq!(selector.tcp.aware.dns_skipped, 1);
++        assert_eq!(selector.tcp.aware.starts, 1);
++        b.release(&mut selector, 65535);
++        b.wake(&owner, &mut selector, later + FAST_LEASE);
++        assert_eq!(b.aware, AwareStart::Ready);
++        assert_eq!(selector.tcp.fast, 0);
++        assert_eq!(selector.tcp.aware.idle, 1);
++        b.aware_payload(&owner, &mut selector, later + FAST_LEASE, true);
++        assert_eq!(selector.tcp.aware.starts, 2);
++        assert_eq!(selector.tcp.fast, 1);
++    }
++
++    #[test]
++    fn aware_deadline_includes_reserved_bytes_and_cannot_rearm_after_a_loss() {
++        for cause in [Backoff::SlowAck, Backoff::Retransmit, Backoff::ExpiredBusy, Backoff::Aborted] {
++            let mut selector = Selector::create().unwrap();
++            let owner = Rc::new(RefCell::new(ReadBudget::new(true)));
++            let mut b = owner.borrow_mut();
++            let now = Instant::now();
++            assert_eq!(b.take(FAST_BULK, true, false), FAST_BULK);
++            assert_eq!(b.take(32768, false, false), 0);
++            b.aware_payload(&owner, &mut selector, now, true);
++            if matches!(cause, Backoff::ExpiredBusy) {
++                b.wake(&owner, &mut selector, now + FAST_LEASE);
++                assert_eq!(selector.tcp.aware.expired, 1);
++            } else {
++                b.backoff(&mut selector.tcp, cause);
++            }
++            assert_eq!(b.aware, AwareStart::Off);
++            assert_eq!(b.turns, DOWNSHIFT_TURNS);
++            assert_eq!(b.used, FAST_BULK);
++            b.release(&mut selector, FAST_BULK);
++            b.wake(&owner, &mut selector, now + RESTART_IDLE);
++            assert!(!b.full_window(&FastEvidence::default(), now + RESTART_IDLE));
++            assert_eq!(b.limits(), (BULK_LIMIT, CLIENT_LIMIT));
++            assert_eq!(selector.tcp.fast, 0);
++            let s = &selector.tcp.aware;
++            assert_eq!(s.slow + s.retries + s.expired + s.aborted, 1);
++            assert_eq!(s.idle, 0);
++        }
++    }
++
++    #[test]
++    fn aware_backoff_restores_only_the_remaining_dns_interval() {
++        for delay in [FAST_DELAY, START_WAIT] {
++            let mut selector = Selector::create().unwrap();
++            let owner = Rc::new(RefCell::new(ReadBudget::new(true)));
++            let mut b = owner.borrow_mut();
++            let now = Instant::now();
++            for _ in 0..3 { b.dns_query(now); }
++            b.aware_payload(&owner, &mut selector, now, true);
++            b.dns_query(now + delay);
++            assert!(!b.dns_busy(now + delay));
++            assert_eq!(b.start_deadline(now + delay), None);
++            b.backoff(&mut selector.tcp, Backoff::SlowAck);
++            assert!(b.dns_busy(now + delay));
++            assert_eq!(b.start_deadline(now + delay),
++                       (delay < START_WAIT).then_some(now + START_WAIT));
++            assert_eq!(b.start_deadline(now + START_WAIT), None);
++        }
++    }
++
++    #[test]
++    fn aware_hint_is_per_client_and_does_not_seed_ordinary_flow_evidence() {
++        let mut selector = Selector::create().unwrap();
++        let ordinary = Rc::new(RefCell::new(ReadBudget::new(false)));
++        let fixed = Rc::new(RefCell::new(ReadBudget::new(true)));
++        let mut a = fixed.borrow_mut();
++        let mut b = ordinary.borrow_mut();
++        let now = Instant::now();
++        let evidence = FastEvidence::default();
++        a.aware_payload(&fixed, &mut selector, now, true);
++        b.boost(&ordinary, &mut selector, now, now + FAST_LEASE);
++        assert!(a.full_window(&evidence, now));
++        assert!(!b.full_window(&evidence, now));
++        a.backoff(&mut selector.tcp, Backoff::SlowAck);
++        a.boost(&fixed, &mut selector, now, now + FAST_LEASE);
++        assert!(!a.full_window(&evidence, now));
++        assert_eq!(selector.tcp.aware.slow, 1);
++        assert_eq!(selector.tcp.aware.starts, 1);
++        assert_eq!(selector.tcp.fast, 2);
 +    }
 +
 +    #[test]
@@ -2255,7 +2484,14 @@
              Err(io::Error::new(
                  io::ErrorKind::WouldBlock,
                  "Client buffer full",
-@@ -119,6 +155,9 @@
+@@ -113,18 +149,22 @@
+         id: u32,
+         selector: &mut Selector,
+         stream: TcpStream,
++        fixed_aware: bool,
+         close_listener: Box<dyn CloseListener<Client>>,
+     ) -> io::Result<Rc<RefCell<Self>>> {
+         // on start, we are interested only in writing (we must first send the client id)
          let interests = Ready::writable();
          let rc = Rc::new(RefCell::new(Self {
              id,
@@ -2265,7 +2501,14 @@
              stream,
              interests,
              token: Token(0), // default value, will be set afterwards
-@@ -133,6 +172,7 @@
+             client_to_network: Ipv4PacketBuffer::new(),
+             network_to_client: StreamBuffer::new(16 * MAX_PACKET_LENGTH),
+-            router: Router::new(),
++            router: Router::new(fixed_aware),
+             closed: false,
+             close_listener,
+             pending_packet_sources: Vec::new(),
+@@ -133,6 +173,7 @@
 
          {
              let mut self_ref = rc.borrow_mut();
@@ -2273,7 +2516,7 @@
              // set client as router owner
              self_ref.router.set_client(Rc::downgrade(&rc));
 
-@@ -166,6 +206,11 @@
+@@ -166,6 +207,11 @@
 
      fn close(&mut self, selector: &mut Selector) {
          self.closed = true;
@@ -2285,7 +2528,7 @@
          selector.deregister(&self.stream, self.token).unwrap();
          // shutdown only (there is no close), the socket will be closed on drop
          if self.stream.shutdown(Shutdown::Both).is_err() {
-@@ -196,7 +241,8 @@
+@@ -196,7 +242,8 @@
              if !self.closed && ready.is_readable() {
                  self.process_receive(selector)?;
              }
@@ -2295,7 +2538,7 @@
                  self.update_interests(selector);
              }
          }
-@@ -222,8 +268,29 @@
+@@ -222,8 +269,29 @@
                  }
              }
          } else {
@@ -2327,7 +2570,7 @@
                  Err(err) => {
                      error!(target: TAG, "Cannot write: [{:?}] {}", err.kind(), err);
                      self.close(selector);
-@@ -258,17 +325,7 @@
+@@ -258,17 +326,7 @@
          selector: &mut Selector,
          ipv4_packet: &Ipv4Packet,
      ) -> io::Result<()> {
@@ -2346,7 +2589,7 @@
      }
 
      pub fn register_pending_packet_source(&mut self, source: Rc<RefCell<dyn PacketSource>>) {
-@@ -291,15 +348,67 @@
+@@ -291,15 +349,67 @@
          self.client_to_network.read_from(&mut self.stream)
      }
 
@@ -2417,7 +2660,7 @@
      }
 
      fn push_one_packet_to_network(&mut self, selector: &mut Selector) -> bool {
-@@ -323,27 +432,18 @@
+@@ -323,27 +433,18 @@
          let mut vec = Vec::new();
          mem::swap(&mut self.pending_packet_sources, &mut vec);
          for pending in vec.into_iter() {
@@ -2474,6 +2717,27 @@
          )?;
          Ok(rc)
      }
+@@ -79,7 +82,10 @@
+     }
+
+     fn accept_client(&mut self, selector: &mut Selector) -> io::Result<()> {
+-        let (stream, _) = self.tcp_listener.accept()?;
++        let (stream, peer) = self.tcp_listener.accept()?;
++        // Performance hint on this local connection only. It grants no
++        // privileges and never changes the client ID or framing.
++        let fixed_aware = peer.ip() == Ipv4Addr::new(127, 0, 0, 2);
+         let client_id = self.next_client_id;
+         self.next_client_id += 1;
+         let weak = self.self_weak.clone();
+@@ -94,7 +100,7 @@
+                 );
+             }
+         });
+-        let client = Client::create(client_id, selector, stream, on_client_closed)?;
++        let client = Client::create(client_id, selector, stream, fixed_aware, on_client_closed)?;
+         self.clients.push(client);
+         info!(target: TAG, "Client #{} connected", client_id);
+         Ok(())
 --- a/relay-rust/src/relay/router.rs
 +++ b/relay-rust/src/relay/router.rs
 @@ -14,10 +14,12 @@
@@ -2489,7 +2753,7 @@
 
  use super::binary;
  use super::client::{Client, ClientChannel};
-@@ -25,13 +27,33 @@
+@@ -25,22 +27,43 @@
  use super::ipv4_header::Protocol;
  use super::ipv4_packet::Ipv4Packet;
  use super::selector::Selector;
@@ -2524,11 +2788,14 @@
      // there are typically only few connections per client, HashMap would be less efficient
      connections: Vec<Rc<RefCell<dyn Connection>>>,
  }
-@@ -41,6 +63,7 @@
+
+ impl Router {
+-    pub fn new() -> Self {
++    pub fn new(fixed_aware: bool) -> Self {
          Self {
              client: Weak::new(),
              connections: Vec::new(),
-+            budget: Rc::default(),
++            budget: Rc::new(RefCell::new(ReadBudget::new(fixed_aware))),
          }
      }
 
@@ -3421,7 +3688,7 @@
      fn enabled(&self, metadata: &Metadata) -> bool {
 -        metadata.level() <= THRESHOLD
 +        static TOTALS_ONLY: OnceLock<bool> = OnceLock::new();
-+        metadata.level() <= THRESHOLD && (matches!(metadata.target(), "UdpStats" | "TcpStats") ||
++        metadata.level() <= THRESHOLD && (matches!(metadata.target(), "UdpStats" | "TcpStats" | "AwareStats") ||
 +            !*TOTALS_ONLY.get_or_init(|| std::env::var("WGNI_UDP_STATS").as_deref() == Ok("1")))
      }
 

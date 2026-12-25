@@ -41,6 +41,7 @@ class LinkService : VpnService() {
     private var watchingRadio = false
     // AUTO is a provider policy. The active transport always names one radio.
     private var auto = false
+    private var fixedAwareProvider = false
     private var autoEnhanced = false
     private var skipClassic = false
     private var visibility: ClassicVisibility? = null
@@ -323,7 +324,11 @@ class LinkService : VpnService() {
         host = intent?.getBooleanExtra("host", false) == true
         running = true
         try {
-            transport = intent?.getStringExtra("transport")?.let(Transport::valueOf) ?: Transport.AWARE
+            val choice = intent?.getStringExtra("transport")?.let(Transport::valueOf)
+            // AUTO can later select Aware and reuse the same relay over Bluetooth.
+            // Legacy intents default to Aware but carry no explicit selection.
+            fixedAwareProvider = host && choice == Transport.AWARE
+            transport = choice ?: Transport.AWARE
             auto = host && transport == Transport.AUTO
             skipClassic = auto && intent?.getBooleanExtra("skipClassic", false) == true
             Link.transport = transport
@@ -586,10 +591,11 @@ class LinkService : VpnService() {
                 startBluetooth(attempt, code, progress)
                 return
             }
+            val setup = if (host || move != null) null else AwareSetupTracker(SystemClock::elapsedRealtime)
             val next = AwareLink(this, main, host, code,
                 frequencies = { if (current(attempt)) Link.updateFrequencies(it) },
                 waitingReply = { if (current(attempt)) stage = Stage.REPLY },
-                progress = progress,
+                progress = { setup?.requested(); progress() },
                 rediscover = { fault ->
                     if (current(attempt) && !host) {
                         stage = Stage.REPLY
@@ -608,6 +614,7 @@ class LinkService : VpnService() {
                 },
                 ready = { network, local, peer ->
                     if (current(attempt)) {
+                        setup?.ready()
                         stage = Stage.TRANSFER
                         if (resumable && !enhanced) {
                             // Never silently drop the pinned allowance on a retry.
@@ -615,7 +622,7 @@ class LinkService : VpnService() {
                         } else {
                             val task = newTransfer(attempt, network, enhanced)
                             transfer = task
-                            task.start(host, network, local, peer)
+                            task.start(host, network, local, peer, setup)
                         }
                     }
                 },
@@ -623,6 +630,7 @@ class LinkService : VpnService() {
                 disconnected = { if (current(attempt)) disconnected(it) }
             )
             link = next
+            setup?.start()
             next.start()
         } catch (e: SecurityException) {
             finish(transport.permissionError, error = e)
@@ -1650,6 +1658,7 @@ class LinkService : VpnService() {
         return Transfer(
             protect = { protect(it) },
             establish = { vpnBuilder(network, servers).establish() },
+            fixedAware = fixedAwareProvider && !auto && network != null && transport == Transport.AWARE,
             tunnel = tunnel,
             enhanced = enhanced,
             window = window,

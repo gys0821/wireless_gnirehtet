@@ -1,6 +1,6 @@
 # WGNI Aware 0.6.2 · Device test checklist
 
-Sections 1–11 cover the published release. For this branch, see [section 12](#12-test-unreleased-transfer-changes).
+Sections 1–11 cover the published release. For this branch, see [section 12](#12-test-unreleased-transfer-changes) and the [LR8 startup checks](#lr8).
 
 **A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. Install the same [0.6.2 APK](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) (version code 16) on A and B. For comparison, test the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8) on the same phones before upgrading or use separate application IDs. Record the version and commit for each run.
 
@@ -208,9 +208,10 @@ For deterministic checks, run `./gradlew :aware:testDebugUnitTest` at the reposi
 
 
 <a id="lr7"></a>
-## LR7 Wi-Fi Aware throughput and fallback
+<a id="lr8"></a>
+## Wi-Fi Aware startup, throughput and fallback
 
-1. Select Wi-Fi Aware explicitly on both phones. Use the same position, frequency, provider connection, DNS, VPN policy and server. Start with the original relay and then run the LR7 relay with `bash relay.sh --stats` on A. Only one relay may run at a time. Verify that the active method is Wi-Fi Aware.
+1. Compare main with its original relay, LR7 with its relay, and LR8 with its relay. Install the matching APK on both phones and enter the same fixed code. Stop the previous relay and run only one on A. Use separate folders under Termux home. Use `bash relay.sh` for the original or `bash relay.sh --stats` with Python for LR7 and LR8. Select **Wi-Fi Aware** explicitly on both phones. Keep position, frequency, provider connection, DNS, VPN policy and server constant.
 2. On B, install Python in Termux, unpack the test kit in a separate folder, and open that folder. Use a direct HTTPS URL for a file you control with a known size and SHA-256. The server must return 200 with Content-Length and no transfer or content encoding. Set URL and SHA256 to the file URL and expected digest. Verify that B's VPN carries Termux traffic by checking the IP counters. Do not start a relay on B.
 
 ```sh
@@ -219,4 +220,6 @@ python3 measure_download.py "$URL" --sha256 "$SHA256" --streams 4
 ```
 
 3. Each stream downloads a full copy. The second run uses four times the data. The tool prints verified payload bytes, wall time including setup, decimal Mbps and one file digest. It discards the bytes after hashing. It rejects empty, short, encoded, redirected or mismatched responses. A reference digest also catches identical error pages. Repeat each case three times and compare medians. Save first visits and warm transfers separately. Check TUN refusals, recoveries, final drops and data writes per direction.
-4. Repeat on Classic and LE Coded with a smaller test file. Check that slow traffic leaves fast mode. During an Aware download, move to Bluetooth and back. Check file integrity, stalled flows and the retained relay ID. A high-speed backlog can take time to drain. A fully occupied client can delay the first small response.
+4. On LR8, check A's [diagnostics](how-it-works.md#reading-transfer-diagnostics) for the startup request. After a download, allow 30 seconds for a change in [`AwareStats starts`](../upstream/README.md#inspecting-relay-counters-on-a) on A. Record ordinary-address fallback separately. Try the LR8 app with the old relay and the LR7 app with the LR8 relay. Both should connect without the new acceleration.
+5. Compare 16, 48 and 256 KiB files and a 1 MiB file. Start a fresh session for each first transfer. On B, record the five setup times separately from the first payload. Exclude previous failed discovery attempts when checking the sum. B's first TCP payload may come from background traffic or a TLS handshake. The 16, 128 and 256 KiB times begin at that first payload and cover the whole path once. Repeat a request after 320 ms and after two idle seconds. Use separate request timings for these repeats and look for `clean_idle` and another `starts` increment on A.
+6. Restart A in **Auto · B chooses** and let B select Wi-Fi Aware. During a download, switch to Bluetooth and back. Record the retained relay ID, drain time and Bluetooth backlog where available. Repeat with Classic and LE Coded using a smaller file and the [range checks](#11-compare-le-long-range-downloads-and-uploads). Verify file hashes, stalled flows, DNS delays and disconnects. The `starts` count should stay unchanged during Auto and Bluetooth trials. A high-speed backlog can still take time to drain.

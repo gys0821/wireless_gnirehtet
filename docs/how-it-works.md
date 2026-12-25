@@ -319,7 +319,7 @@ WGNI keeps up to 100 events in private storage and translates them on display. H
 
 ## Unreleased transfer changes
 
-These changes apply to [builds from this branch](../README.md#build). They work with the existing gnirehtet v2.5.1 Termux relay, IPv4 framing and 1,500-byte VPN MTU. An [optional experimental relay](../upstream/README.md#optional-wireless-relay) uses the same interface. See the [device checklist](aware-test.md#12-test-unreleased-transfer-changes) for comparisons with 0.6.2. This section covers changes through LR6, following LR5 at commit 2145482. Queue timings from simulations and loopback tests do not establish a change in radio range or device throughput.
+These changes apply to [builds from this branch](../README.md#build). They work with the existing gnirehtet v2.5.1 Termux relay, IPv4 framing and 1,500-byte VPN MTU. An [optional experimental relay](../upstream/README.md#optional-wireless-relay) uses the same interface. See the [device checklist](aware-test.md#12-test-unreleased-transfer-changes) for comparisons with 0.6.2. This section covers changes through LR8. Queue timings from simulations and loopback tests do not establish a change in radio range or device throughput.
 
 ### Recovery deadlines and missed Wi-Fi Aware replies
 
@@ -390,6 +390,10 @@ The relay normally adapts each flow between 4 and 32 KiB within the advertised w
 
 LR7 adds a [temporary higher limit](../upstream/README.md#lr7-fast-downloads) for a flow that proves fast delivery. The 64 KiB client budget above describes normal mode. In fast mode the client gets up to 272 KiB including a 16 KiB reserve. The relay retains the receiver's advertised window, retry limits and FIFO wakeups.
 
+With [LR8 on A](../upstream/README.md#lr8-fixed-wi-fi-aware), explicitly selecting Wi-Fi Aware lets a newly approved connection request those higher limits from the first TCP payload. A uses the local source address `127.0.0.2` as a hint. The relay destination, initial client ID and wire format stay the same. Auto can move an existing relay connection onto Bluetooth, so even Auto sessions currently using Aware follow the LR7 policy.
+
+The initial 250 ms interval can renew with LR7 delivery evidence. A clean idle expiry allows another accelerated start. A slow ACK sample, retransmission, closure with outstanding payload or expiry with work still pending returns that client to LR7 behavior for the rest of the connection.
+
 ### Reading transfer diagnostics
 
 Use **Diagnostics** during a transfer and compare snapshots in **Log** for the same attempt. The following readings are local to each phone.
@@ -397,7 +401,10 @@ Use **Diagnostics** during a transfer and compare snapshots in **Log** for the s
 | Reading | What it measures |
 | --- | --- |
 | Aware data writes | Completed data socket writes and complete IPv4 packets per write. Control bytes are excluded. On B, TCP refusal percentages use retry-eligible first attempts. Recovery and drop percentages use refused packets. A retry may still be pending. |
-| Aware IP speed | IPv4 bytes including headers and repeats, averaged over a 5–10 second sample in decimal Mbps. Measure [actual file goodput](aware-test.md#lr7) separately. |
+| Aware IP speed | IPv4 bytes including headers and repeats, averaged over a 5–10 second sample in decimal Mbps. Measure [actual file goodput](aware-test.md#lr8) separately. |
+| Aware startup on A | Whether the app requested acceleration or used the default address. A rise in `AwareStats starts` on the LR8 relay confirms an accelerated start. |
+| Aware setup on B | For a successful direct attempt, the five durations cover discovery and message exchange, network and address acquisition, TCP connect, negotiation through relay ID receipt, then VPN activation. Each includes retries within the stage. Rediscovery starts a new attempt. |
+| Aware TCP arrival on B | Time from link activation to the first payload, then elapsed time from that payload to 16, 128 and 256 KiB. These totals include all TCP flows and retransmissions before TUN delivery. |
 | Bluetooth send queue | Pending plaintext bytes, the admission target, the peak pending bytes and the bytes still being sent. Reserved Long Range slots and oversized packets can take the queue above the target. |
 | Waiting for queue space | Current time blocked before admission. The wait count and maximum cover completed waits on this attempt. P95 and P99 use the last 256 completed waits or fewer if the sample is smaller. |
 | Queue entry to first write | Local P95 and P99 from admission to the first send of each original IP packet, over up to 256 packets. Every packet in a batch counts. A segmented TCP packet contributes one sample at its first segment. |
@@ -408,7 +415,7 @@ Use **Diagnostics** during a transfer and compare snapshots in **Log** for the s
 | Local relay on A | Bytes written to the Termux socket and duration of a write currently blocked there. A separate peer write measures sending over the wireless link. |
 | VPN on B | Network bytes successfully delivered to TUN, excluding synthetic answers. Time since the last successful VPN delivery, TCP packets initially refused, recovered packets and final TCP drops. The breakdown counts each final drop once under SYN-ACK, pure ACK, data, FIN/RST or other. Older logs retain the total. |
 | VPN reattachment on B | Per VPN session, stale packets discarded, drains reaching 1,024 packets, confirmed empty queues and rejected attachments. Same-client moves do not count. |
-| Kept the relay connection during the switch | The new transfer reused the previous gnirehtet client. Verify individual TCP connections separately. |
+| Kept the relay connection during the switch | Successful switches on this relay connection and the last local drain time. For a move from Bluetooth, the pending plaintext byte count is sampled as the drain begins. Verify individual TCP connections separately. |
 
 `QUEUE_STALL`, `WRITE_STALL` and `RELAY_WRITE_STALL` distinguish waits for Bluetooth queue space, a peer write and a local relay write. They use the existing five-second threshold on Aware and Classic and ten seconds on Long Range. Old peaks and time since an idle VPN’s last delivery cannot trigger these warnings. A warning alone does not switch radios.
 

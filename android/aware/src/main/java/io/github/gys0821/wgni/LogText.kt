@@ -416,8 +416,17 @@ internal class LogText(private val context: Context) {
                 add(text(R.string.diag_aware_writes, packets, writes, packets.toDouble() / writes))
             }
             if (s.transport.isBluetooth) addBluetoothTraffic(it, host, s.transport == Transport.CODED)
-            if (it.relayReused) add(text(R.string.diag_relay_reused))
+            if (it.relayReused) {
+                add(text(R.string.diag_relay_reused))
+                it.relayMove?.let { move ->
+                    add(text(R.string.diag_relay_move, move.hop, move.drainMs))
+                    move.pendingBluetooth?.let { bytes -> add(text(R.string.diag_move_pending, bytes)) }
+                }
+            }
             if (host) {
+                if (aware) it.awareHintSent?.let { requested ->
+                    add(text(if (requested) R.string.diag_aware_hint else R.string.diag_aware_default))
+                }
                 if (it.relayWritten > 0 || it.relayWriteMs > 0) add(text(R.string.diag_relay_written, it.relayWritten))
                 if (it.relayWriteMs > 0) add(text(R.string.diag_relay_write, it.relayWriteMs))
                 add(text(R.string.diag_filtered, it.filtered))
@@ -428,7 +437,18 @@ internal class LogText(private val context: Context) {
                 }
                 it.tunDelivered?.let { bytes -> add(text(R.string.diag_tun_delivered, bytes)) }
                 if (it.tunTcpRefused > 0) add(text(R.string.diag_tun_tcp_refused, it.tunTcpRefused))
-                if (aware) addAwareTun(it)
+                if (aware) {
+                    it.awareSetup?.let { setup ->
+                        add(text(R.string.diag_aware_setup, setup.discoveryMs, setup.pathMs,
+                            setup.connectMs, setup.idMs, setup.vpnMs))
+                    }
+                    it.awareDownload?.let { start ->
+                        add(text(R.string.diag_aware_first, start.firstMs))
+                        add(text(R.string.diag_aware_milestones, start.at16Ms?.toString() ?: "—",
+                            start.at128Ms?.toString() ?: "—", start.at256Ms?.toString() ?: "—"))
+                    }
+                    addAwareTun(it)
+                }
                 if (it.tcpAckStalls > 0) add(text(R.string.diag_tcp_ack_stalls, it.tcpAckStalls))
                 // Long Range already reports the outcomes alongside UDP drops.
                 if ((it.tunTcpRecovered > 0 || it.tunTcpDropped > 0) &&

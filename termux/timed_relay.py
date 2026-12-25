@@ -183,6 +183,10 @@ _STATS = (
         b"unacked_bytes peak_unacked_bytes limit_hits ack_samples last_ack_ms "
         b"max_ack_ms fast_clients fast_entries fast_exits",
     ),
+    stats_schema(
+        b"AwareStats",
+        b"starts clean_idle slow_ack retransmit expired_busy aborted dns_bypass",
+    ),
 )
 
 

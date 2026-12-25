@@ -21,6 +21,79 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DiagnosticsTest {
+    @Test fun awareStartupAndCompletedMoveKeepOptionalMeasurementsAcrossVersions() {
+        val move = RelayMove(2, 0, 350)
+        val data = TrafficSample(relayReused = true, relayMove = move, awareDownload = AwareDownload(12, 0, 5, 42))
+        val row = Snapshot(traffic = data)
+        assertEquals(row, Snapshot.read(JSONObject(row.json().toString())))
+        for (requested in listOf(true, false)) {
+            val host = Snapshot(traffic = TrafficSample(awareHintSent = requested))
+            assertEquals(host, Snapshot.read(JSONObject(host.json().toString())))
+        }
+        val json = row.json()
+        val traffic = json.getJSONObject("traffic")
+        traffic.put("awareHintSent", "true")
+        traffic.getJSONObject("relayMove").put("hop", 0)
+        traffic.getJSONObject("awareDownload").put("at16Ms", 7)
+        assertEquals(row.copy(traffic = data.copy(relayMove = null, awareDownload = AwareDownload(12, 7))),
+            Snapshot.read(json))
+        traffic.getJSONObject("awareDownload").put("firstMs", "secret")
+        assertNull(Snapshot.read(json).traffic?.awareDownload)
+        val coded = row.copy(transport = Transport.CODED, traffic = data.copy(awareDownload = null))
+        assertEquals(coded, Snapshot.read(row.json().put("transport", Transport.CODED.name)))
+        assertEquals(coded, Snapshot.read(row.copy(transport = Transport.CODED).json()))
+    }
+
+    @Test fun onlyCompleteAwareSetupTimesAreRestored() {
+        val row = Snapshot(traffic = TrafficSample(awareSetup = AwareSetup(22, 52, 307, 0, 6)))
+        val json = JSONObject(row.json().toString())
+        assertEquals(row, Snapshot.read(json))
+        val setup = json.getJSONObject("traffic").getJSONObject("awareSetup")
+        setup.put("idMs", -1)
+        assertNull(Snapshot.read(json).traffic?.awareSetup)
+        setup.remove("idMs")
+        assertNull(Snapshot.read(json).traffic?.awareSetup)
+        assertNull(Snapshot.read(row.json().put("transport", Transport.CODED.name)).traffic?.awareSetup)
+    }
+
+    @Test fun startupReadingsAreLocalizedAndSeparatedByPeer() {
+        val app = RuntimeEnvironment.getApplication()
+        val data = TrafficSample(awareDownload = AwareDownload(12, 0), awareHintSent = true,
+            awareSetup = AwareSetup(22, 52, 307, 0, 6))
+        val row = Snapshot(stage = Stage.ACTIVE, traffic = data)
+        ConnectionLog(app).record(false, LogEvent.VPN_DROP, snapshot = row)
+        val entry = ConnectionLog(app).entries().single()
+        for (tag in listOf("en", "ko", "zh-CN")) {
+            val context = app.createConfigurationContext(Configuration().apply { setLocale(Locale.forLanguageTag(tag)) })
+            val format = LogText(context)
+            val setup = context.getString(R.string.diag_aware_setup, 22L, 52L, 307L, 0L, 6L)
+            val first = context.getString(R.string.diag_aware_first, 12L)
+            val marks = context.getString(R.string.diag_aware_milestones, "0", "—", "—")
+            val hint = context.getString(R.string.diag_aware_hint)
+            val host = format.readings(row, true, live = true)
+            val receiver = format.readings(row, false, live = true)
+            val exported = format.export(listOf(entry))
+            assertTrue(host.contains(hint))
+            assertFalse(receiver.contains(hint) || exported.contains(hint))
+            val fallback = format.readings(row.copy(traffic = data.copy(awareHintSent = false)), true)
+            assertTrue(fallback.contains(context.getString(R.string.diag_aware_default)))
+            for (line in listOf(setup, first, marks)) {
+                assertTrue(receiver.contains(line) && exported.contains(line))
+                assertFalse(host.contains(line))
+            }
+            for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
+                val bt = row.copy(transport = method)
+                assertFalse(format.readings(bt, true).contains(hint))
+                assertFalse(format.readings(bt, false).contains(first))
+                assertFalse(format.readings(bt, false).contains(setup))
+            }
+            val moved = row.copy(traffic = TrafficSample(relayReused = true, relayMove = RelayMove(2, 32, 0)))
+            val text = format.readings(moved, false)
+            assertTrue(text.contains(context.getString(R.string.diag_relay_move, 2L, 32L)))
+            assertTrue(text.contains(context.getString(R.string.diag_move_pending, 0)))
+        }
+    }
+
     @Test fun awareMeasurementsAreOptionalAndDoNotLeakIntoBluetoothHistory() {
         val old = Snapshot(traffic = TrafficSample(sent = 333, tunTcpRefused = 5))
         val plain = old.json().getJSONObject("traffic")

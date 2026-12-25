@@ -77,6 +77,13 @@
     <string name="diag_rate">近期发送 %1$s/秒  ·  接收 %2$s/秒</string>
     <string name="diag_aware_rate">5–10 秒内的 IPv4 流量 · 发送 %1$.3f Mbps · 接收 %2$.3f Mbps\n包含协议头和重传数据。文件传输速度需另行测量。</string>
     <string name="diag_aware_writes">IPv4 发送 · 通过 %2$d 次本地套接字写入发送 %1$d 个包 · 每次 %3$.2f 个包</string>
+    <string name="diag_aware_hint">已向中继请求加速起传，请查看中继统计信息确认是否生效。</string>
+    <string name="diag_aware_default">使用默认中继地址，未请求加速起传。</string>
+    <string name="diag_aware_setup">Aware 连接各阶段耗时（毫秒）· 发现设备 %1$d · 网络与地址就绪 %2$d · TCP 连接 %3$d · 接收中继 ID %4$d · 激活 VPN %5$d</string>
+    <string name="diag_aware_first">从连接激活到收到首个 TCP 载荷 · %1$d 毫秒</string>
+    <string name="diag_aware_milestones">从收到首个 TCP 载荷起的累计接收时间（毫秒，含重传）· 16 KiB %1$s · 128 KiB %2$s · 256 KiB %3$s</string>
+    <string name="diag_relay_move">当前中继连接已切换 %1$d 次 · 上次排空耗时 %2$d 毫秒</string>
+    <string name="diag_move_pending">上次切换开始时蓝牙待发送数据 · %1$d 字节</string>
     <string name="diag_aware_tun">VPN (TUN) · 共 %1$d 个 TCP 包 · 首次写入受阻 %2$.3f%%</string>
     <string name="diag_aware_tun_results">首次写入受阻的 TCP 包中 · 已恢复 %1$.2f%% · 已丢弃 %2$.2f%%</string>
     <string name="log_technical">连接详情</string>
