@@ -1,0 +1,18 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/app_route_settings" android:visibility="gone"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:background="@drawable/choice" android:paddingHorizontal="14dp" android:paddingVertical="12dp"
+    android:clickable="true" android:focusable="true" android:screenReaderFocusable="true"
+    android:layout_marginTop="14dp" android:minHeight="64dp">
+    <ImageView android:src="@drawable/ic_shield" android:tint="@color/focus"
+        android:importantForAccessibility="no" android:layout_width="24dp" android:layout_height="24dp"/>
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:orientation="vertical" android:layout_marginHorizontal="12dp">
+        <TextView style="@style/Label" android:text="@string/app_routes_title" android:textSize="16sp"/>
+        <TextView android:id="@+id/app_routes_summary" style="@style/Body" android:layout_marginTop="3dp"
+            android:saveEnabled="false" android:accessibilityLiveRegion="polite"/>
+    </LinearLayout>
+    <ImageView android:src="@drawable/ic_next" android:tint="@color/secondary"
+        android:importantForAccessibility="no" android:layout_width="18dp" android:layout_height="18dp"/>
+</LinearLayout>

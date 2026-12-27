@@ -1,6 +1,6 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 22). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 23). For a [local build](../README.md#build), install the same debug APK on both devices.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
@@ -12,7 +12,7 @@ Keep the 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay if already installed. Replace `wgni-
 - For **Use --timer relay**, follow the [sharing timer instructions](../README.md#sharing-timer).
 - On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
 - Adjust [DNS settings](../README.md#dns-settings) on B if needed, then connect with a [fixed code](../README.md#fixed-code). After a successful connection, B [tries to reconnect automatically](../README.md#stop-and-reconnect) if the link drops while A still allows connections.
-- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose **Wi-Fi Aware** explicitly on both phones. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Pick the apps on B before connecting. Automatic reapproval on A requires separate consent each time sharing starts.
+- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose **Wi-Fi Aware** explicitly on both phones. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Tap **Per-app VPN** on the main screen to pick the apps on B before connecting. A must confirm the active VPN when starting each session. Automatic reapproval is preselected in this dialog. Clear it for one session or turn off **Automatic reapproval by default** in A’s per-app VPN settings. The external VPN client handles reconnection.
 
 **Migrating from 0.1.0?** Follow the steps below. A shares internet access with B. Both devices need Android 11 or later. This walkthrough uses Wi-Fi Aware. You can also [connect over Bluetooth](../README.md#connect-the-devices). A also needs the 64-bit ARM build of Termux. Keep Termux and its data.
 

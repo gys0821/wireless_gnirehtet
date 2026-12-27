@@ -1,0 +1,5 @@
+<resources>
+    <string name="vpn_picker_all">全部应用</string>
+    <string name="vpn_picker_clear">清除搜索内容</string>
+    <string name="vpn_picker_no_selection">尚未选择应用。请在“全部应用”中选择。</string>
+</resources>

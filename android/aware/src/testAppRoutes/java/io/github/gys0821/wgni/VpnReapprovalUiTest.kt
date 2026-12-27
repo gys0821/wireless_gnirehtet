@@ -52,6 +52,7 @@ class VpnReapprovalUiTest {
         if (!stopped) controller.pause().stop()
         controller.destroy()
         Link.vpnReapproval = null
+        Link.inspect = null
         Link.inspectRoutes = null
         Link.show(R.string.idle)
     }
@@ -69,6 +70,69 @@ class VpnReapprovalUiTest {
     private fun AlertDialog.click(which: Int = AlertDialog.BUTTON_POSITIVE) {
         getButton(which).performClick()
         main.idle()
+    }
+
+    private fun routedSnapshot(vpnReady: Boolean) = Snapshot(stage = Stage.ACTIVE,
+        traffic = TrafficSample(routes = mapOf(
+            APP_DIRECT_KEY to RouteSample(true, 500, 300),
+            APP_VPN_KEY to RouteSample(vpnReady, 100, 200)
+        )))
+
+    @Test fun providerPanelSeparatesTheLiveGrantFromTheTransferSample() {
+        val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
+        val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
+        val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
+        assertTrue(vpn.text.contains(screen.getString(R.string.vpn_diag_waiting)))
+        assertEquals(screen.getString(R.string.vpn_diag_manual), note.text.toString())
+        Link.inspect = { routedSnapshot(true) }
+        approval.automatic = true
+        refresh()
+        assertTrue(vpn.text.contains(screen.getString(R.string.diag_app_ready)))
+        assertEquals(screen.getColor(R.color.focus), vpn.currentTextColor)
+        assertEquals(View.GONE, note.visibility)
+
+        // The route table may lag one refresh behind a live revocation.
+        approval.state = VpnRecoveryState(null, false, autoPending = true)
+        refresh()
+        assertTrue(vpn.text.contains(screen.getString(R.string.app_routes_blocked)))
+        assertEquals(screen.getColor(R.color.status_warn), vpn.currentTextColor)
+        assertTrue(direct.text.contains(screen.getString(R.string.diag_app_ready)))
+        assertEquals(screen.getColor(R.color.focus), direct.currentTextColor)
+        assertEquals(View.GONE, button.visibility)
+    }
+
+    @Test @Config(qualifiers = "ko-rKR-w320dp-h640dp")
+    fun receiverSeesSeparateRoutesWithoutProviderControlsAndOrdinaryConnectionsHideThePanel() {
+        val panel = screen.findViewById<View>(R.id.vpn_diagnostics)
+        val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
+        Link.show(R.string.active, false)
+        Link.inspect = { Snapshot(stage = Stage.ACTIVE) }
+        refresh()
+        assertEquals(View.GONE, panel.visibility)
+        Link.inspect = { routedSnapshot(false) }
+        refresh()
+        assertTrue(panel.isShown)
+        assertTrue(screen.findViewById<TextView>(R.id.vpn_diagnostics_title).text.contains(
+            screen.getString(R.string.receiver)))
+        assertEquals(screen.getString(R.string.vpn_diag_receiver_blocked), note.text.toString())
+        assertEquals(View.GONE, status.visibility)
+        assertEquals(View.GONE, button.visibility)
+        val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
+        val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
+        assertTrue(direct.width > 0 && direct.right < vpn.left)
+        assertTrue(direct.text.contains(screen.getString(R.string.diag_app_direct)))
+        assertTrue(vpn.text.contains(screen.getString(R.string.app_routes_blocked)))
+        Link.inspect = { routedSnapshot(true) }
+        refresh()
+        assertTrue(vpn.text.contains(screen.getString(R.string.diag_app_ready)))
+        assertEquals(View.GONE, note.visibility)
+        Link.updateAppVpn(false)
+        refresh()
+        assertTrue(vpn.text.contains(screen.getString(R.string.app_routes_blocked)))
+        assertTrue(note.isShown)
+        Link.show(R.string.idle)
+        refresh()
+        assertEquals(View.GONE, panel.visibility)
     }
 
     @Test fun automaticStatusShowsWhenManualActionIsNeeded() {

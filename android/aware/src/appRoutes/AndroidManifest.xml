@@ -6,6 +6,8 @@
         </intent>
     </queries>
     <application android:name=".RoutingApplication">
+        <activity android:name=".VpnSettingsActivity" android:exported="false"
+            android:label="@string/app_routes_title"/>
         <activity android:name=".AppRouteActivity" android:exported="false"
             android:label="@string/app_routes_title" android:windowSoftInputMode="adjustResize"/>
     </application>

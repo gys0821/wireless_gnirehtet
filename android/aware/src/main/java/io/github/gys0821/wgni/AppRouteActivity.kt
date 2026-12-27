@@ -18,6 +18,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ListView
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import java.util.concurrent.Executors
 
@@ -58,11 +60,12 @@ internal class AppRouteDraft(private val apps: List<RouteChoice>, saved: AppRout
         if (enabled) checked.add(app.identity.uid) else checked.remove(app.identity.uid)
     }
 
-    fun search(text: String): List<RouteChoice> {
+    fun search(text: String, selectedOnly: Boolean = false): List<RouteChoice> {
         val term = text.trim()
         // A search result includes the other packages affected by that tap.
         return groups.values.filter { group ->
-            group.any { it.label.contains(term, true) || it.packageName.contains(term, true) }
+            (!selectedOnly || selected(group.first())) &&
+                group.any { it.label.contains(term, true) || it.packageName.contains(term, true) }
         }.sortedByDescending { selected(it.first()) }.flatten()
     }
 
@@ -76,26 +79,54 @@ class AppRouteActivity : WgniActivity() {
     private val message by lazy { findViewById<TextView>(R.id.app_route_message) }
     private val save by lazy { findViewById<Button>(R.id.app_route_save) }
     private val search by lazy { findViewById<EditText>(R.id.app_route_search) }
+    private val selected by lazy { findViewById<RadioButton>(R.id.app_route_selected) }
+    private val clear by lazy { findViewById<View>(R.id.app_route_clear) }
+    private val list by lazy { findViewById<ListView>(R.id.app_route_list) }
     private var draft: AppRouteDraft? = null
+    private var review = false
     private var saving = false
     private var rows: Rows? = null
+
+    // Keep the query in memory across rotation, never in saved instance state.
+    private data class Retained(
+        val selection: AppRouteSelection?, val query: String, val selectedOnly: Boolean, val review: Boolean
+    )
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (!BuildConfig.APP_ROUTES || !Link.canEditAppRoutes) return finish()
         showScreen(R.layout.app_routes)
+        val heading = findViewById<View>(R.id.app_route_heading)
+        findViewById<View>(R.id.root).addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            // Make room for the list in landscape and above the keyboard.
+            val height = view.height - view.paddingTop - view.paddingBottom
+            heading.visibility = if (height < 380 * resources.displayMetrics.density) View.GONE else View.VISIBLE
+        }
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<View>(R.id.app_route_cancel).setOnClickListener { finish() }
         save.setOnClickListener { confirm() }
+        val previous = lastNonConfigurationInstance as? Retained
+        review = previous?.review == true
+        selected.text = getString(R.string.app_route_count, 0)
+        if (previous?.selectedOnly == true) selected.isChecked = true
+        findViewById<RadioGroup>(R.id.app_route_filter).setOnCheckedChangeListener { _, _ ->
+            refresh()
+            list.setSelection(0)
+        }
+        clear.setOnClickListener { search.text.clear() }
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = refresh()
+            override fun afterTextChanged(s: Editable?) {
+                clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                refresh()
+                list.setSelection(0)
+            }
         })
-        val previous = lastNonConfigurationInstance as? AppRouteSelection
+        if (previous != null) search.setText(previous.query)
         worker.execute {
             val loaded = try {
-                AppRouteDraft(resolver.choices(), previous ?: store.readForDisplay())
+                AppRouteDraft(resolver.choices(), previous?.selection ?: store.readForDisplay())
             } catch (_: Exception) {
                 null
             }
@@ -106,33 +137,41 @@ class AppRouteActivity : WgniActivity() {
                     return@runOnUiThread
                 }
                 draft = loaded
+                review = review || loaded.review
                 rows = Rows(loaded)
-                findViewById<ListView>(R.id.app_route_list).adapter = rows
+                list.adapter = rows
                 refresh()
             }
         }
     }
 
-    override fun onRetainNonConfigurationInstance() = draft?.snapshot() ?: lastNonConfigurationInstance
+    override fun onRetainNonConfigurationInstance(): Any? {
+        if (isFinishing) return null
+        val selection = draft?.snapshot() ?: (lastNonConfigurationInstance as? Retained)?.selection
+        return Retained(selection, search.text.toString(), selected.isChecked, review)
+    }
 
     private fun refresh() {
         val edit = draft ?: return
         val enabled = Link.canEditAppRoutes && !saving
-        val shown = edit.search(search.text.toString())
+        val shown = edit.search(search.text.toString(), selected.isChecked)
+        val count = edit.count
+        selected.text = getString(R.string.app_route_count, count)
         rows?.apply {
             data = shown
             notifyDataSetChanged()
         }
-        save.isEnabled = enabled && edit.count > 0
+        save.isEnabled = enabled && count > 0
         message.text = when {
             !Link.canEditAppRoutes -> getString(R.string.app_routes_locked)
             saving -> getString(R.string.app_route_verifying)
-            else -> listOfNotNull(
-                getString(R.string.app_route_count, edit.count),
-                if (edit.review) getString(R.string.app_routes_invalid) else null,
-                if (shown.isEmpty()) getString(R.string.app_route_empty) else null
-            ).joinToString("\n")
+            review -> getString(R.string.app_routes_invalid)
+            selected.isChecked && count == 0 -> getString(R.string.vpn_picker_no_selection)
+            shown.isEmpty() -> getString(R.string.app_route_empty)
+            else -> ""
         }
+        message.setTextColor(getColor(if (review || !Link.canEditAppRoutes) R.color.status_warn else R.color.secondary))
+        message.visibility = if (message.text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun confirm() {
@@ -151,8 +190,8 @@ class AppRouteActivity : WgniActivity() {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 saving = false
                 if (!valid) {
+                    review = true
                     refresh()
-                    message.setText(R.string.app_routes_invalid)
                 } else if (version == Link.sessionVersion && store.save(selection)) {
                     finish()
                 } else refresh()

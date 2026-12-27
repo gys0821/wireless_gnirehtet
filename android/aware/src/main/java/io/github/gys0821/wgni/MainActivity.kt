@@ -195,13 +195,8 @@ class MainActivity : WgniActivity() {
     private val classicDialogs by lazy { ClassicDeviceDialogs(this, { codes }, ::render) }
     private val toggle by lazy { findViewById<Button>(R.id.toggle) }
     private val picker by lazy { findViewById<Button>(R.id.transport_picker) }
-    private val preferenceKey get() = if (host) "provider_transport" else "transport"
-    private val transport: Transport get() {
-        if (Link.provider != null) return Link.transport
-        val name = options.getString(preferenceKey, null)
-        return Transport.entries.firstOrNull { it.name == name && (host || it != Transport.AUTO) }
-            ?: if (host) Transport.AUTO else Transport.AWARE
-    }
+    private val preferenceKey get() = transportKey(host)
+    private val transport get() = if (Link.provider != null) Link.transport else options.selectedTransport(host)
     private var chooser: AlertDialog? = null
     private fun text(id: Int) = findViewById<TextView>(id)
     private val timing by lazy { text(R.id.link_timing) }
@@ -267,6 +262,8 @@ class MainActivity : WgniActivity() {
         text(R.id.forget).setOnClickListener { dialogs.forget(host) }
         text(R.id.dns_edit).setOnClickListener { if (!host) dns.edit() }
         if (BuildConfig.APP_ROUTES) {
+            findViewById<View>(R.id.app_route_controls).visibility = View.VISIBLE
+            findViewById<View>(R.id.app_route_settings).bindVpnShortcut()
             text(R.id.app_routes_edit).setOnClickListener {
                 if (!host && Link.canEditAppRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
             }
@@ -533,19 +530,25 @@ class MainActivity : WgniActivity() {
             } else {
                 val view = layoutInflater.inflate(R.layout.app_route_approval, null, false)
                 prompt.setView(view)
-                view.findViewById<CheckBox>(R.id.app_route_auto_reapprove)
+                val hint = view.findViewById<TextView>(R.id.app_route_approval_hint)
+                view.findViewById<CheckBox>(R.id.app_route_auto_reapprove).apply {
+                    setOnCheckedChangeListener { _, checked ->
+                        hint.setText(if (checked) R.string.vpn_default_detail else R.string.vpn_manual_detail)
+                        view.findViewById<View>(R.id.app_route_approval_warning).visibility =
+                            if (checked) View.VISIBLE else View.GONE
+                    }
+                    isChecked = routes.automaticDefault()
+                }
             }
             showChooser(prompt.setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.allow) { source, _ ->
                     if (chooser !== source || !resumed || !Link.canEditAppRoutes || !host ||
                         transport != Transport.AWARE || !routes.providerAllowed()) return@setPositiveButton
-                    if (auto?.isChecked == true) {
-                        if (currentVpn() != handle) {
-                            Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
-                            return@setPositiveButton
-                        }
-                        intent.putExtra("appRouteAutoReapprove", true)
+                    if (handle != 0L && currentVpn() != handle) {
+                        Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
                     }
+                    if (auto?.isChecked == true) intent.putExtra("appRouteAutoReapprove", true)
                     dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
                 }.create())
             return
@@ -632,16 +635,25 @@ class MainActivity : WgniActivity() {
         text(R.id.dns_edit).visibility = if (running) View.GONE else View.VISIBLE
         toggle.isEnabled = running || (unavailable == null && saved && (host || summary != null))
         if (BuildConfig.APP_ROUTES) {
-            findViewById<View>(R.id.app_route_controls).visibility = if (host) View.GONE else View.VISIBLE
-            if (!running && !Link.canEditAppRoutes) toggle.isEnabled = false
-            if (!host) {
+            val editable = Link.canEditAppRoutes
+            if (!running && !editable) toggle.isEnabled = false
+            val summary = text(R.id.app_routes_summary)
+            text(R.id.app_routes_edit).visibility = if (!host && editable) View.VISIBLE else View.GONE
+            val requested = if (host) {
+                summary.text = providerVpnSummary(routes)
+                summary.setTextColor(getColor(if (routes.providerAllowed() && transport == Transport.AWARE)
+                    R.color.focus else R.color.secondary))
+                routes.providerAllowed()
+            } else {
                 val selection = routes.readForDisplay()
-                text(R.id.app_routes_summary).text = appRouteSummary(selection)
-                text(R.id.app_routes_edit).visibility = if (Link.canEditAppRoutes) View.VISIBLE else View.GONE
-                val unsupported = selection?.enabled == true && transport != Transport.AWARE
-                text(R.id.app_routes_warning).visibility = if (unsupported) View.VISIBLE else View.GONE
-                if (!running && (selection == null || unsupported)) toggle.isEnabled = false
+                summary.showReceiverVpn(selection)
+                if (!running && (selection == null || (selection.enabled && transport != Transport.AWARE))) {
+                    toggle.isEnabled = false
+                }
+                selection?.enabled == true
             }
+            text(R.id.app_routes_warning).visibility =
+                if (!running && requested && transport != Transport.AWARE) View.VISIBLE else View.GONE
         }
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(

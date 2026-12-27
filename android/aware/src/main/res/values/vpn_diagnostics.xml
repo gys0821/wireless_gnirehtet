@@ -1,0 +1,7 @@
+<resources>
+    <string name="vpn_diag_title">%1$s · %2$s</string>
+    <string name="vpn_diag_path">%1$s\n%2$s</string>
+    <string name="vpn_diag_waiting">Waiting</string>
+    <string name="vpn_diag_manual">If the VPN reconnects, approve it here to restore access for selected apps.</string>
+    <string name="vpn_diag_receiver_blocked">Check the VPN on A. Selected apps stay blocked and cannot switch to the direct route.</string>
+</resources>

@@ -1,6 +1,6 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 22) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 23) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 
@@ -188,26 +188,36 @@ Run each case three times per build. Compare connection success counts, time to 
 
 Use two trusted phones and non-sensitive requests. Keep B’s Wi-Fi radio on, disconnect from internet access points and turn off B’s mobile data. Leave B’s other VPN clients stopped. Keep A’s mobile data, Wi-Fi Aware and one Termux relay running throughout the test.
 
+### Check the controls before connecting
+
+1. Choose **Wi-Fi Aware** explicitly on both phones. Open **Per-app VPN** from the main screen, then from the top of **Settings**. Both shortcuts should show the same page with the current role first.
+2. On a fresh installation or an upgrade from 0.6.2, confirm that **Allow per-app VPN requests from B** is off on A and that B’s app selection is off. A previous 0.7.0 installation may already have these enabled. Record the original choices.
+3. On A, allow per-app requests. **Automatic reapproval by default** should start on unless previously changed. With A’s external VPN connected, tap **Allow connections**. Confirm that **Automatically reapprove during this session** is checked, then cancel. No sharing session should start.
+4. Turn off **Automatic reapproval by default** on A. Leave and reopen the page, then start sharing again. The prompt should now start unchecked. Check it once, cancel and reopen the prompt. The choice should still start unchecked. Cancel and restore the default to on.
+
 ### Establish two known exits
 
-1. Select **Wi-Fi Aware** explicitly on both phones. Follow [Per-app VPN](../README.md#per-app-vpn). On A, include WGNI Aware and a test browser in the external VPN and exclude **Termux**. In traditional all-traffic sharing both WGNI and Termux would be included.
+1. On A, [configure the external VPN](../README.md#per-app-vpn) to include WGNI Aware and a test browser and exclude **Termux**. Verify that the VPN is connected. For all-traffic sharing, WGNI and Termux would both be included.
 2. Use an HTTPS service you trust that reports the caller’s public IPv4 address. The service sees your address. In A’s browser, record the VPN exit as **V**. From a separate Termux session on A, make a fresh IPv4 request to the same service and record the ordinary exit as **D**. If D and V match, the test cannot distinguish the routes. Recheck both after network changes.
-3. On B, choose two independent browsers with different Android UIDs. Select only **X** for VPN use. Leave **Y** unselected. Use a fresh request each time. Two tabs in one browser share a policy. Disable browser proxies for the test and avoid cached pages.
+3. On B, choose two independent browsers with different Android UIDs. Two tabs in one browser share a policy. Disable browser proxies for the test and avoid cached pages.
+4. In **Per-app VPN → B · Receiver → Choose apps to use the VPN**, use **All apps** to find browser **X** by name or package. Select only X. Search for browser **Y** and confirm that Y is unselected. Clear the search, then check that **Selected** shows only X and a count of one. Tap **Save and enable**.
 
 ### Check isolation and recovery
 
 | Test | Expected evidence |
 | --- | --- |
-| Start sharing on A with automatic reapproval unchecked. Connect B and load the same IPv4 check in X and Y. | A shows `SOCKETS_OK`. B shows both routes ready. X reports V and Y reports D. |
+| Start sharing on A. Keep **Automatically reapprove during this session** checked and approve the VPN. Connect B and load the same IPv4 check in X and Y. | In the per-app VPN panel at the top of **Diagnostics**, A indicates automatic reapproval and B shows both routes ready. X reports V and Y reports D. |
 | Keep making fresh requests from both apps. Disconnect only A’s external VPN. Leave WGNI running. | B’s VPN route becomes blocked. X’s new requests fail. Y continues to report D on the same Wi-Fi Aware link. A keeps the ordinary relay active. |
-| Restore A’s external VPN. Open **Diagnostics → Approve current VPN** on A, cancel, then approve. | X stays blocked until approval. A repeats its socket checks. Once ready, a new connection in X reports the current V. Y continues through D. |
-| Disconnect B and select Y instead of X. Reconnect and repeat the exit check. | X reports D and Y reports V. The result follows B’s selection. |
-| Start a fresh sharing session on A with **Automatically reapprove during this session** checked. Confirm this in Diagnostics. Disconnect and restore only the external VPN without reopening WGNI on A. | Selected traffic stays blocked during loss. When the original IPv4 coverage and available owner information match, A logs automatic reapproval and B’s new requests resume through V. |
-| Change the VPN’s IPv4 coverage on A while sharing. Restore the original coverage. | Different coverage requires manual approval or restoration of the matching VPN. If A still has automatic consent, WGNI rechecks the restored match. A successful manual approval ends automatic reapproval for this session. |
+| Restore the same VPN without reopening WGNI on A. Use a new connection in X. | Once IPv4 coverage and the available owner information match, A logs automatic reapproval and repeats its socket checks. X reports the current V and Y still reports D. |
+| Change the VPN’s IPv4 coverage on A while sharing. Restore the original coverage. | Different coverage requires manual approval or restoration of the matching VPN. If A still has automatic consent, WGNI rechecks the restored match. |
+| Disconnect B and stop sharing on A. Start a new session, clearing the checkbox only in A’s confirmation dialog. Reconnect B. Disconnect and restore A’s external VPN. | X stays blocked while Y reports D. In **Diagnostics → Approve current VPN** on A, cancel once and verify X stays blocked. Approve the VPN and confirm a fresh request from X reports V. |
+| Stop both ends and start sharing on A again. | The confirmation checkbox starts checked again. A one-session override leaves the saved default intact. |
+| On B, select Y instead of X. Reconnect and repeat the exit check. | X reports D and Y reports V. The result follows B’s selection. |
+| Keep A’s mobile data active and start a new session without an external VPN. Connect B, then restore the VPN on A. | A’s initial prompt has no automatic reapproval checkbox. Selected apps stay blocked until A approves the VPN manually. After approval, disconnect and restore the VPN again. A must approve again in this session. |
 | Start another session with permission for per-app requests disabled on A and B’s selection still enabled. Also test Auto on A. | B cannot establish the requested routes. No automatic downgrade to ordinary forwarding occurs. |
 
 Record request start and finish times and compare the logs on both devices. A selected app reporting D during a confirmed block is a failure. If both apps stall, check for relay, mobile data or wireless loss before judging isolation. A cached page, an in-flight reply, a peer heartbeat or **Check internet** alone cannot prove the exit. Use new sockets after recovery, especially for UDP.
 
 **Scope.** These HTTPS checks cover only the requests observed. To check UDP or look for packets that left without a reply, compare request identifiers and source addresses in logs on an authorized test endpoint. System DNS can use the ordinary route. Android can hide the VPN owner, so another VPN with matching IPv4 coverage may be approved automatically. WGNI cannot detect a server or account change inside the same VPN app. Stopping B’s WGNI VPN ends its protection.
 
-After testing, disconnect B, stop sharing on A, turn off per-app VPN on B and revoke A’s permission for per-app requests if no longer needed. Restore the original external VPN and browser settings.
+After testing, disconnect B and stop sharing on A. Restore the original per-app VPN settings on both phones, including A’s default for reapproval. Restore the original external VPN and browser settings.

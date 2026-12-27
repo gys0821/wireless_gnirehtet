@@ -67,11 +67,57 @@ class DiagnosticsActivity : WgniActivity() {
         pending?.dialog?.dismiss()
     }
 
-    private fun renderVpn() {
+    private fun updateLabel(id: Int, value: String?) {
+        text(id).apply {
+            if (text.toString() != value.orEmpty()) showText(value)
+        }
+    }
+
+    private fun renderPath(id: Int, name: Int, ready: Boolean?) {
+        val label = when (ready) {
+            true -> R.string.diag_app_ready
+            false -> R.string.app_routes_blocked
+            null -> R.string.vpn_diag_waiting
+        }
+        val value = getString(R.string.vpn_diag_path, getString(name), getString(label))
+        text(id).apply {
+            // A live region should announce changes, not every one-second refresh.
+            if (text.toString() == value) return
+            text = value
+            setTextColor(getColor(when (ready) {
+                true -> R.color.focus
+                false -> R.color.status_warn
+                null -> R.color.secondary
+            }))
+        }
+    }
+
+    private fun renderVpn(traffic: TrafficSample? = Link.inspect?.invoke()?.traffic) {
         val owner = approvalSource()
         val state = owner?.status()
         if (confirmation?.matches(owner, state) == false) dismissVpn()
+        val host = Link.provider
         val automatic = owner?.automatic == true
+        val paths = traffic?.routes.orEmpty()
+        // A live revocation takes precedence over a sample from just before it.
+        val vpn = when {
+            state != null || Link.appVpnReady == false -> false
+            else -> paths[APP_VPN_KEY]?.ready ?: Link.appVpnReady
+        }
+        val visible = BuildConfig.APP_ROUTES && host != null && (owner != null || vpn != null)
+        findViewById<View>(R.id.vpn_diagnostics).visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible) {
+            val role = getString(if (host == true) R.string.provider else R.string.receiver)
+            updateLabel(R.id.vpn_diagnostics_title, getString(R.string.vpn_diag_title,
+                getString(R.string.app_routes_title), role))
+            renderPath(R.id.vpn_diagnostics_direct, R.string.diag_app_direct, paths[APP_DIRECT_KEY]?.ready)
+            renderPath(R.id.vpn_diagnostics_vpn, R.string.route_vpn, vpn)
+            updateLabel(R.id.vpn_diagnostics_note, when {
+                host == false && vpn == false -> getString(R.string.vpn_diag_receiver_blocked)
+                owner != null && !automatic && state == null -> getString(R.string.vpn_diag_manual)
+                else -> null
+            })
+        }
         val message = when {
             state == null && automatic -> getString(R.string.vpn_auto_active)
             state == null -> null
@@ -82,9 +128,7 @@ class DiagnosticsActivity : WgniActivity() {
             state.sameNetwork -> getString(R.string.app_routes_restored_vpn)
             else -> getString(R.string.app_routes_new_vpn)
         }
-        text(R.id.vpn_recovery).apply {
-            if (text.toString() != message.orEmpty()) showText(message)
-        }
+        updateLabel(R.id.vpn_recovery, message)
         reapprove.visibility = if (state?.candidate != null) View.VISIBLE else View.GONE
     }
 
@@ -149,7 +193,7 @@ class DiagnosticsActivity : WgniActivity() {
         val routes = if (host == true) Link.inspectRoutes?.invoke() else null
         val overview = snapshot?.let(format::overview)?.ifEmpty { null }
         text(R.id.live_summary).showText(listOfNotNull(routes, overview).joinToString("\n").ifEmpty { null })
-        renderVpn()
+        renderVpn(snapshot?.traffic)
         val info = buildList {
             if (host != null) {
                 snapshot?.let { add(format.readings(it, host, live = true)) }

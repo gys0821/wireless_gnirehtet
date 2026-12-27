@@ -10,6 +10,7 @@
                 android:layout_width="48dp" android:layout_height="48dp"/>
             <TextView style="@style/Heading" android:text="@string/settings" android:layout_marginStart="14dp"/>
         </LinearLayout>
+        <include layout="@layout/vpn_shortcut"/>
         <TextView style="@style/Section" android:text="@string/language"
             android:drawableStart="@drawable/ic_globe" android:drawablePadding="9dp" android:gravity="center_vertical"/>
         <RadioGroup android:id="@+id/languages" android:orientation="vertical" android:saveEnabled="false"
@@ -27,30 +28,6 @@
             <Button android:id="@+id/dns_edit" style="@style/Control" android:text="@string/dns_settings"
                 android:drawableEnd="@drawable/ic_next" android:gravity="start|center_vertical"
                 android:textColor="@color/button_text" android:layout_marginTop="12dp"/>
-        </LinearLayout>
-        <LinearLayout android:id="@+id/app_route_settings" android:visibility="gone"
-            android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView style="@style/Section" android:text="@string/app_routes_title"
-                android:drawableStart="@drawable/ic_shield" android:drawablePadding="9dp" android:gravity="center_vertical"/>
-            <TextView style="@style/Body" android:text="@string/app_routes_aware"/>
-            <TextView android:id="@+id/app_routes_locked" style="@style/Label" android:text="@string/app_routes_locked"
-                android:layout_marginTop="6dp" android:visibility="gone" android:textColor="@color/status_warn"/>
-            <LinearLayout style="@style/Panel">
-                <TextView style="@style/Label" android:text="@string/provider" android:accessibilityHeading="true"/>
-                <CheckBox android:id="@+id/app_routes_allow" style="@style/Option" android:layout_marginTop="8dp"
-                    android:text="@string/app_routes_allow" android:saveEnabled="false"/>
-                <TextView style="@style/Body" android:text="@string/app_routes_provider_note" android:layout_marginTop="8dp"/>
-            </LinearLayout>
-            <LinearLayout style="@style/Panel">
-                <TextView style="@style/Label" android:text="@string/receiver" android:accessibilityHeading="true"/>
-                <TextView android:id="@+id/app_routes_summary" style="@style/Label" android:textSize="16sp"
-                    android:layout_marginTop="8dp"/>
-                <TextView style="@style/Body" android:text="@string/app_routes_receiver_note" android:layout_marginTop="8dp"/>
-                <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"/>
-                <Button android:id="@+id/app_routes_disable" style="@style/Control" android:layout_marginTop="8dp"
-                    android:text="@string/app_routes_disable" android:visibility="gone"/>
-            </LinearLayout>
         </LinearLayout>
         <TextView style="@style/Section" android:text="@string/bt_app_section"/>
         <TextView style="@style/Body" android:text="@string/bt_app_help"/>

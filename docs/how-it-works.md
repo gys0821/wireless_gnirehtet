@@ -35,7 +35,7 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.7.0 APK** (version code 22). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes both devices run the **0.7.0 APK** (version code 23). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
@@ -98,7 +98,9 @@ flowchart LR
 
 **Loss and reapproval.** A revokes the current VPN route on loss, replacement, changed coverage, Android blocking or a binding failure. A closes the old VPN sockets. The Direct route can continue while the relay and Wi-Fi Aware link are healthy. On B, selected traffic stays blocked while WGNI’s VPN is running. Once the external VPN returns, A can approve it in **Diagnostics**. A new generation requires fresh sockets. A reused UDP address and port combination can remain blocked for the rest of the transfer attempt.
 
-At sharing start, A can opt into **Automatically reapprove during this session** for an active VPN. The external client must restore the VPN first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Manual approval and stopping sharing both cancel automatic consent.
+**Automatic reapproval.** In **Per-app VPN**, A’s permission to share starts off. **Automatic reapproval by default** starts on and controls the initial state of **Automatically reapprove during this session**. The dialog appears with that choice only when the current VPN is available. A must confirm the VPN for each new session. Changing the checkbox in the dialog leaves the stored default intact. Starting without an active VPN grants no automatic approval.
+
+The external client must restore the VPN first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Successful manual approval and stopping sharing both end automatic reapproval for the current session.
 
 Android can hide a VPN’s owner. When it does so for both observations, a different VPN with the same IPv4 coverage can qualify. WGNI cannot verify the server, account or routing inside the external VPN. **B’s protection ends when its WGNI VPN closes**, including after permission loss or process termination. See [the two-device tests](aware-test.md#12-test-per-app-vpn) before relying on either exit.
 

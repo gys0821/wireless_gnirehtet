@@ -81,12 +81,13 @@ def check_installation():
         for node in re.finditer(rf"^( +)E: {tag} .*(?:\n\1 +.*)*", tree, re.MULTILINE):
             yield node.group()
 
-    activity = "RouteProbeActivity" if args.route_probe else "AppRouteActivity"
-    nodes = [node for node in sections("activity") if f'"{namespace}.{activity}"' in node]
-    if len(nodes) != 1 or not re.search(
-        r"android:exported\(0x[0-9a-f]+\)=\(type 0x12\)0x0\b", nodes[0]
-    ):
-        sys.exit(f"Expected one non-exported {activity}")
+    activities = ["RouteProbeActivity"] if args.route_probe else ["AppRouteActivity", "VpnSettingsActivity"]
+    for activity in activities:
+        nodes = [node for node in sections("activity") if f'"{namespace}.{activity}"' in node]
+        if len(nodes) != 1 or not re.search(
+            r"android:exported\(0x[0-9a-f]+\)=\(type 0x12\)0x0\b", nodes[0]
+        ):
+            sys.exit(f"Expected one non-exported {activity}")
 
     queries = list(sections("queries"))
     if len(queries) != 1:
@@ -133,7 +134,7 @@ with zipfile.ZipFile(args.apk) as apk:
     check_manifest(manifest, args.route_probe, "RouteProbeApplication", "RouteProbeActivity",
                    "io.github.gys0821.wgni.preview.routeprobe", "io.github.gys0821.wgni.probe.x",
                    "io.github.gys0821.wgni.probe.y")
-    check_manifest(manifest, routing, "RoutingApplication", "AppRouteActivity")
+    check_manifest(manifest, routing, "RoutingApplication", "AppRouteActivity", "VpnSettingsActivity")
     check_manifest(manifest, args.app_routes, "io.github.gys0821.wgni.preview.approutes")
     check_code(code, True, b"getConnectionOwnerUid")
     check_code(code, args.route_probe, b"RouteProbeApplication;", b"RouteProbeActivity;",

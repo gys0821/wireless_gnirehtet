@@ -1,0 +1,22 @@
+<resources>
+    <string name="vpn_auto_default">Automatic reapproval by default</string>
+    <string name="vpn_default_on">Preselected when you start sharing. You can turn it off for a single session.</string>
+    <string name="vpn_default_off">Manual approval by default. You can turn on automatic reapproval for a single session.</string>
+    <string name="vpn_default_detail">When your VPN app reconnects, WGNI rechecks the VPN owner and IPv4 coverage before restoring access.</string>
+    <string name="vpn_manual_detail">If the VPN reconnects, approve it in Diagnostics on A. This choice applies to this session only.</string>
+    <string name="vpn_android_settings">Android VPN settings</string>
+    <string name="vpn_settings_missing">Open VPN settings in the Android Settings app.</string>
+    <string name="vpn_use_aware">Use Wi-Fi Aware on this device</string>
+    <string name="vpn_view_status">View connection diagnostics</string>
+    <string name="vpn_active_transport">%1$s · %2$s</string>
+    <string name="vpn_how">Selected apps → VPN on A\nOther apps → Termux on A</string>
+    <string name="vpn_allow_off">A · Requests off</string>
+    <string name="vpn_allow_auto">A · Requests allowed · Automatic reapproval</string>
+    <string name="vpn_allow_manual">A · Requests allowed · Manual reapproval</string>
+    <string name="vpn_not_used">Off for this session</string>
+    <string name="vpn_session_auto">This session · Automatic reapproval</string>
+    <string name="vpn_session_manual">This session · Manual reapproval</string>
+    <string name="vpn_aware_required">Select Wi-Fi Aware to use per-app VPN</string>
+    <string name="vpn_trust_note">Only allow a trusted B. It can access private networks over the VPN. A cannot verify the requesting app.</string>
+    <string name="vpn_receiver_summary">B · %1$s</string>
+</resources>

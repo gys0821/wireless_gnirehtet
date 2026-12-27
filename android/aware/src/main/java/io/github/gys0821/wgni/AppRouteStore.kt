@@ -22,10 +22,21 @@ internal class AppRouteStore(context: Context) {
     private companion object {
         const val RECEIVER = "receiver_app_routes_v2"
         const val PROVIDER = "provider_app_routes_allowed"
+        const val AUTO_DEFAULT = "provider_vpn_reapproval_default"
         val digest = Regex("[a-f0-9]{64}")
     }
 
     fun providerAllowed() = prefs.all[PROVIDER] == true
+
+    // This preference only preselects a checkbox. No VPN grant, identity or
+    // session choice is restored from disk. Malformed settings opt out.
+    fun automaticDefault(): Boolean = prefs.all.let { AUTO_DEFAULT !in it || it[AUTO_DEFAULT] == true }
+
+    fun setAutomaticDefault(enabled: Boolean) {
+        if (Link.canEditAppRoutes && providerAllowed()) {
+            prefs.edit().putBoolean(AUTO_DEFAULT, enabled).apply()
+        }
+    }
 
     fun setProviderAllowed(allowed: Boolean) {
         if (Link.canEditAppRoutes) prefs.edit().putBoolean(PROVIDER, allowed).apply()

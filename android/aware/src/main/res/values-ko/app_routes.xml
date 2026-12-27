@@ -2,8 +2,8 @@
     <string name="app_routes_title">앱별 VPN</string>
     <string name="app_routes_aware">앱별 VPN을 사용하려면 두 기기 모두 Wi-Fi Aware를 선택하세요. 자동과 블루투스는 지원하지 않습니다.</string>
     <string name="app_routes_allow">B의 앱별 VPN 요청 허용</string>
-    <string name="app_routes_provider_note">신뢰하는 B에만 허용하세요. B는 VPN을 통해 내부망에 접속할 수 있습니다. A에서는 요청을 보낸 앱을 확인할 수 없습니다. 앱별 VPN을 사용하려면 A의 외부 VPN 앱에서 분할 터널링을 켜고 이 WGNI 앱을 VPN에 포함하세요. Termux는 제외하세요.</string>
-    <string name="app_routes_confirm">현재 Android VPN을 B에 허용할까요? A의 VPN과 접속 서버를 확인하세요. 기본 설정에서는 VPN이 다시 연결되면 A의 진단 화면에서 다시 허용해야 합니다.</string>
+    <string name="app_routes_provider_note">A의 외부 VPN에서 분할 터널링을 켜세요. 이 WGNI 앱은 포함하고 Termux는 제외하세요.</string>
+    <string name="app_routes_confirm">현재 VPN을 B에 공유할까요? A의 VPN 앱과 접속 서버를 확인하세요.</string>
     <string name="app_routes_auto_reapprove">이번 공유 중 VPN 자동 재승인</string>
     <string name="app_routes_auto_warning">Android가 VPN 앱 정보를 숨기면 IPv4 주소 범위가 같은 다른 VPN도 자동으로 허용될 수 있습니다.</string>
     <string name="app_routes_no_vpn">현재 연결된 VPN이 없어 일반 연결만 사용할 수 있습니다. 선택 앱의 차단을 해제하려면 A에서 VPN을 연결하고 진단 화면에서 허용하세요.</string>
@@ -13,7 +13,7 @@
     <string name="app_routes_reapprove">현재 VPN 허용</string>
     <string name="app_routes_reapprove_note">B에서 이 VPN을 사용하도록 허용할까요? 먼저 A의 현재 VPN과 접속 서버를 확인하세요. B가 VPN 내부망에 접근할 수 있습니다. VPN을 사용할 수 없으면 선택 앱의 통신은 차단되며 일반망으로 전환되지 않습니다.</string>
     <string name="app_routes_reapprove_failed">VPN을 허용하지 못했습니다. A의 현재 VPN과 접속 서버를 확인하세요.</string>
-    <string name="app_routes_receiver_note">선택 앱은 A의 VPN을 사용합니다. 공유 중 VPN을 사용할 수 없으면 선택 앱의 통신을 차단합니다. 다른 앱은 일반망을 사용합니다. 공용 DNS와 대리 요청은 실제 소켓 소유자를 따릅니다. UID가 같은 앱에는 같은 경로가 적용됩니다.</string>
+    <string name="app_routes_receiver_note">VPN이 끊기면 선택 앱의 통신을 차단합니다. UID가 같은 앱은 경로를 공유하고, 공용 DNS와 대리 요청은 실제 소켓 소유자를 따릅니다.</string>
     <string name="app_routes_edit">VPN을 사용할 앱</string>
     <string name="app_routes_disable">앱별 VPN 끄기</string>
     <string name="app_routes_disable_note">다음 연결부터 B의 모든 앱이 A의 Termux 릴레이를 사용합니다. 공유하는 트래픽 전체에 VPN을 적용하려면 A의 외부 VPN에 Termux를 포함하세요.</string>

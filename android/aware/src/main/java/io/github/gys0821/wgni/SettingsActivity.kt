@@ -1,7 +1,5 @@
 package io.github.gys0821.wgni
 
-import android.app.AlertDialog
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.View
@@ -14,7 +12,6 @@ class SettingsActivity : WgniActivity() {
     private val choices by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val dns by lazy { DnsDialog(this, choices) }
     private val routes by lazy { AppRouteStore(this) }
-    private var disableDialog: AlertDialog? = null
     private val aware by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) }
     private val receiverModes = mapOf(
         R.id.bt_receiver_off to AppNetworkMode.OFF,
@@ -31,27 +28,7 @@ class SettingsActivity : WgniActivity() {
         languages.check(AppLanguage.choices.entries.first { it.value == current }.key)
         languages.setOnCheckedChangeListener { _, id -> AppLanguage.select(this, id) }
         findViewById<Button>(R.id.dns_edit).setOnClickListener { dns.edit() }
-        if (BuildConfig.APP_ROUTES) {
-            findViewById<View>(R.id.app_route_settings).visibility = View.VISIBLE
-            findViewById<CheckBox>(R.id.app_routes_allow).setOnClickListener {
-                routes.setProviderAllowed((it as CheckBox).isChecked)
-                render()
-            }
-            findViewById<Button>(R.id.app_routes_edit).setOnClickListener {
-                if (Link.canEditAppRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
-            }
-            findViewById<Button>(R.id.app_routes_disable).setOnClickListener {
-                if (!Link.canEditAppRoutes) return@setOnClickListener
-                disableDialog = AlertDialog.Builder(this).setTitle(R.string.app_routes_disable)
-                    .setMessage(R.string.app_routes_disable_note)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.app_routes_disable) { _, _ ->
-                        val previous = routes.readForDisplay() ?: AppRouteSelection()
-                        routes.save(previous.copy(enabled = false))
-                        render()
-                    }.show()
-            }
-        }
+        if (BuildConfig.APP_ROUTES) findViewById<View>(R.id.app_route_settings).bindVpnShortcut()
         if (aware) {
             findViewById<View>(R.id.bt_app_settings).visibility = View.VISIBLE
             val provider = findViewById<CheckBox>(R.id.bt_app_network)
@@ -80,20 +57,9 @@ class SettingsActivity : WgniActivity() {
         findViewById<TextView>(R.id.dns_note).setText(if (idle) R.string.dns_idle else R.string.dns_locked)
         findViewById<Button>(R.id.dns_edit).isEnabled = idle
         if (BuildConfig.APP_ROUTES) {
-            val editable = Link.canEditAppRoutes
-            if (!editable) disableDialog?.dismiss()
-            val selection = routes.readForDisplay()
-            findViewById<TextView>(R.id.app_routes_summary).text = appRouteSummary(selection)
-            findViewById<View>(R.id.app_routes_locked).visibility = if (editable) View.GONE else View.VISIBLE
-            findViewById<CheckBox>(R.id.app_routes_allow).apply {
-                isChecked = routes.providerAllowed()
-                isEnabled = editable
-            }
-            findViewById<Button>(R.id.app_routes_edit).isEnabled = editable
-            findViewById<Button>(R.id.app_routes_disable).apply {
-                visibility = if (selection?.enabled == false) View.GONE else View.VISIBLE
-                isEnabled = editable
-            }
+            findViewById<TextView>(R.id.app_routes_summary).text = listOf(
+                providerVpnSummary(routes), getString(R.string.vpn_receiver_summary, appRouteSummary(routes.readForDisplay()))
+            ).joinToString("\n")
         }
         findViewById<CheckBox>(R.id.bt_app_network).apply {
             isChecked = companionEnabled()
@@ -116,8 +82,6 @@ class SettingsActivity : WgniActivity() {
 
     override fun onPause() {
         if (Link.listener == ::render) Link.listener = null
-        disableDialog?.dismiss()
-        disableDialog = null
         dns.dismiss()
         super.onPause()
     }
