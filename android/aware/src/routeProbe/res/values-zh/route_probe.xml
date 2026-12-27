@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">WGNI P0</string>
+    <string name="p0_title">P0 · 路径测试</string>
+    <string name="p0_notice">请使用自己管理的回显服务器。此版本仅测量套接字归属。两个测试应用都使用现有的 Termux 中继，尚未按应用分流。</string>
+    <string name="p0_server">测试服务器 · TCP 和 UDP</string>
+    <string name="p0_address">IPv4 地址</string>
+    <string name="p0_port">端口</string>
+    <string name="p0_provider">A · VPN 套接字</string>
+    <string name="p0_provider_help">外部 VPN 应包含 WGNI P0 并排除 Termux。请先确认 VPN。测试最多运行 2 分钟，网络变化时会停止。</string>
+    <string name="p0_start">确认 VPN 并开始</string>
+    <string name="p0_stop">停止测试</string>
+    <string name="p0_receiver">B · 套接字归属</string>
+    <string name="p0_receiver_help">安装同一版本的 X 和 Y。设置目标后返回主界面，以 B 身份连接。只转发符合条件的测试流量，重连时统计会重置。</string>
+    <string name="p0_arm">设置 B 的目标</string>
+    <string name="p0_armed">设置完成。请返回并以 B 身份连接。</string>
+    <string name="p0_invalid">请检查 IPv4 地址和端口。</string>
+    <string name="p0_missing">请设置服务器并安装与 WGNI P0 签名相同的 X 和 Y。</string>
+    <string name="p0_idle">尚无测量结果</string>
+</resources>

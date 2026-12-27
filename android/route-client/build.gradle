@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+
+android {
+    namespace 'io.github.gys0821.wgni.routeclient'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.gys0821.wgni.probe'
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+    }
+    flavorDimensions 'client'
+    productFlavors {
+        x {
+            dimension 'client'
+            applicationIdSuffix '.x'
+            resValue 'string', 'app_name', 'WGNI P0 X'
+            resValue 'color', 'icon_background', '#12645F'
+        }
+        y {
+            dimension 'client'
+            applicationIdSuffix '.y'
+            resValue 'string', 'app_name', 'WGNI P0 Y'
+            resValue 'color', 'icon_background', '#443F9B'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { it.enable = false }
+}

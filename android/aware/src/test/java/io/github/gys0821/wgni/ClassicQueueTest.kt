@@ -34,7 +34,7 @@ import org.robolectric.util.ReflectionHelpers.getField
 // Exercise B's real selection deadline, RFCOMM socket, WG03 exchange and TUN
 // handover. Start on Coded so B has no remembered Classic device.
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [BluetoothServiceTest.Routes::class])
+@Config(sdk = [35], application = TransportTestApplication::class, shadows = [BluetoothServiceTest.Routes::class])
 class ClassicQueueTest {
     private val app = RuntimeEnvironment.getApplication()
     private val main = shadowOf(Looper.getMainLooper())

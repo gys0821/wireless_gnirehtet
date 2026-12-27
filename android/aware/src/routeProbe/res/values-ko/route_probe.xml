@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">WGNI P0</string>
+    <string name="p0_title">P0 · 경로 검증</string>
+    <string name="p0_notice">직접 관리하는 에코 서버를 사용하세요. 이 빌드는 소켓 소유자를 측정합니다. 두 시험 앱 모두 기존 Termux 릴레이를 사용하며 앱별 VPN 분기는 아직 적용되지 않습니다.</string>
+    <string name="p0_server">시험 서버 · TCP와 UDP</string>
+    <string name="p0_address">서버 IPv4 주소</string>
+    <string name="p0_port">포트</string>
+    <string name="p0_provider">A · VPN 소켓</string>
+    <string name="p0_provider_help">외부 VPN에 WGNI P0를 포함하고 Termux를 제외하세요. 현재 VPN을 확인한 뒤 시작하세요. 최대 2분 동안 시험하며 네트워크가 바뀌면 중단합니다.</string>
+    <string name="p0_start">VPN 확인 후 시작</string>
+    <string name="p0_stop">시험 중지</string>
+    <string name="p0_receiver">B · 소켓 소유자</string>
+    <string name="p0_receiver_help">같은 빌드의 X·Y 앱을 설치하세요. 대상을 설정한 뒤 메인 화면에서 B로 연결하세요. 확인된 시험 트래픽만 전달합니다. 연결을 새로 맺으면 통계가 초기화됩니다.</string>
+    <string name="p0_arm">B 시험 대상 설정</string>
+    <string name="p0_armed">설정 완료. 뒤로 가서 B로 연결하세요.</string>
+    <string name="p0_invalid">IPv4 주소와 포트를 확인하세요.</string>
+    <string name="p0_missing">서버를 지정하고 WGNI P0와 같은 키로 서명한 X·Y 앱을 설치하세요.</string>
+    <string name="p0_idle">측정 전</string>
+</resources>

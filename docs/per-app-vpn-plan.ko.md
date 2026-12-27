@@ -2,7 +2,7 @@
 
 기준은 WGNI Aware 0.6.2(16), `work`의 [51a4349](https://github.com/gys0821/wireless_gnirehtet/tree/51a43490f5b5b6caf91d07a252a4c0cac6330c4f)다. 작업 브랜치는 `feature/per-app-vpn`이다. 첨부안 `WGNI_Per_App_VPN_Implementation_Plan_ko.md`의 P0~P7과 T01~T09를 유지했다. 아래의 새 클래스명과 바이트 값은 구현 제안이다.
 
-**첫 변경은 실기기 검증용 계측이다.** [P0 검증표](per-app-vpn-p0.ko.md)에서 A의 두 출구와 B의 앱 식별을 모두 확인할 때까지 무선 규격을 바꾸지 않는다. 현재는 계획 단계이며 실기기 결과는 없다.
+**P0 시험 코드와 전용 빌드를 준비했다.** [P0 실행 안내와 검증표](per-app-vpn-p0.ko.md)에서 A의 두 출구와 B의 앱 식별을 모두 확인할 때까지 무선 규격을 바꾸지 않는다. 실기기 결과는 아직 없다.
 
 ## 목표와 동작 기준
 
@@ -44,9 +44,9 @@ P0 후 아래 인터페이스를 정하고 P1·P2·P3을 병행한다. P3은 코
 
 세션, 시도, VPN 세대는 별도로 비교한다. 예를 들어 두 후보가 같은 세대 번호를 갖더라도 한 후보의 종료가 다른 후보의 소켓을 닫아서는 안 된다.
 
-## P0 · 첫 네 커밋의 범위
+## P0 · 계측 코드와 실기기 확인
 
-1. **시험 빌드 격리.** [android/aware/build.gradle][build]과 [scripts/package.sh][package]를 보면 배포 ZIP도 `assembleDebug`를 쓴다. `src/routeProbe/`를 신설하고 `-PwgniPreview=routeprobe -PwgniRouteProbe=true`를 명시한 경우에만 계측 소스를 포함하는 방안을 쓴다. 일반·미리보기 기본 APK에는 시험 화면과 계측 구현이 없음을 [check_apk.py][apkcheck]와 빌드 조합 시험으로 확인한다. 이 옵션은 아직 구현 전이다.
+1. **시험 빌드 격리.** [android/aware/build.gradle][build]과 [scripts/package.sh][package]를 보면 배포 ZIP도 `assembleDebug`를 쓴다. `-PwgniPreview=routeprobe -PwgniRouteProbe=true`를 명시하면 `src/routeProbe/`와 시험 앱 모듈이 포함된다. [전용 빌드 스크립트](../scripts/build_route_probe.sh)와 [APK 검사기][apkcheck]로 배포용 빌드와 구분한다.
 2. **A의 소켓 시험.** `VpnBindProbe`에서 실제 릴레이가 쓸 `SocketChannel`과 `DatagramChannel`을 열어 연결 전에 각각 `Network.bindSocket`을 적용한다. 같은 서버에 보낸 Termux 요청과 출구를 대조한다. VPN 해제·교체, 연결 중 바인딩 실패, 기존 무선 공유와의 공존을 확인한다. WGNI 전체 프로세스의 네트워크를 변경하지 않는다.
 3. **B의 소유자 시험.** [Transfer.receive][transfer]의 `attempt.attach` 내부에서 `Frames.allowed` 직후 계측한다. 시험용 `ConnectionOwnerProbe`에 시계와 UID 조회기를 주입해 지연·실패·권한 회수 시험을 작성한다. 두 시험 앱의 실제 소켓 기록과 `ConnectivityManager.getConnectionOwnerUid` 결과를 대조한다. 지정된 시험 트래픽만 허용하고 미확인 패킷은 보내지 않는다.
 4. **결과 판정.** [검증표](per-app-vpn-p0.ko.md)를 복사해 OS와 전송 방식별 집계 결과를 기록한다. 잘못된 출구, UID 오분류 또는 필수 통신 실패가 있으면 해당 조합의 구현을 보류하고 P0에서 원인을 분리한다. PC의 모의 릴레이 결과로 Android의 출구 분리를 판정하지 않는다.

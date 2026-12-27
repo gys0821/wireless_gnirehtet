@@ -12,3 +12,4 @@ fi
 python3 relay_smoke.py
 python3 test_cleanup.py
 python3 test_timed_relay.py
+python3 test_route_probe.py

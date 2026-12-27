@@ -5,6 +5,7 @@ plugins {
 
 // Only the preview workflow opts in. Release jobs also build the debug APK.
 def preview = providers.gradleProperty('wgniPreview').orNull
+def routeProbe = providers.gradleProperty('wgniRouteProbe').orNull == 'true'
 
 android {
     namespace 'io.github.gys0821.wgni'
@@ -28,7 +29,16 @@ android {
             applicationIdSuffix ".preview.${preview}"
             debuggable false
         }
-        sourceSets.debug.res.srcDir 'src/preview/res'
+        if (!routeProbe) sourceSets.debug.res.srcDir 'src/preview/res'
+    }
+    // The published APK also uses debug. Never put lab code in src/debug.
+    if (routeProbe) {
+        sourceSets.debug {
+            java.srcDir 'src/routeProbe/java'
+            res.srcDir 'src/routeProbe/res'
+            manifest.srcFile 'src/routeProbe/AndroidManifest.xml'
+        }
+        sourceSets.testDebug.java.srcDir 'src/testRouteProbe/java'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

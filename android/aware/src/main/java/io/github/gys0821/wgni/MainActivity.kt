@@ -193,6 +193,7 @@ class MainActivity : WgniActivity() {
         pendingClassic = state?.getBundle(PENDING_CLASSIC)
         ConnectionLog(this).recoverInterrupted()
         showScreen(R.layout.main)
+        (application as? BuildVariant)?.install(this)
         findViewById<View>(R.id.settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -465,6 +466,7 @@ class MainActivity : WgniActivity() {
 
     private fun launch(offerVisibility: Boolean = true) {
         if (pendingClassic != null) return
+        if (!host && (application as? BuildVariant)?.prepareReceiver(this) == false) return
         val intent = Intent(this, LinkService::class.java)
             .putExtra("host", host).putExtra("transport", transport.name)
         if (!host && transport == Transport.CLASSIC) {

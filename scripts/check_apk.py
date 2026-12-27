@@ -1,16 +1,35 @@
 """Check packaged transport components and reject removed features."""
 
+import argparse
 from pathlib import Path
 import sys
 import zipfile
 
-with zipfile.ZipFile(Path(sys.argv[1])) as apk:
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("apk", type=Path)
+parser.add_argument("--route-probe", action="store_true", help="require the isolated P0 APK")
+args = parser.parse_args()
+
+with zipfile.ZipFile(args.apk) as apk:
     if any("shizuku" in name.lower() for name in apk.namelist()):
         sys.exit("Unexpected Shizuku asset in APK")
     manifest = apk.read("AndroidManifest.xml").lower()
     if any("shizuku".encode(encoding) in manifest for encoding in ("utf-8", "utf-16le")):
         sys.exit("Unexpected Shizuku manifest entry in APK")
     code = b"".join(apk.read(name) for name in apk.namelist() if name.endswith(".dex"))
+    # Check both the merged manifest and all dex files. In particular, debug
+    # alone does not identify a lab build: package.sh distributes debug APKs.
+    for name in ("RouteProbeApplication", "RouteProbeActivity", "io.github.gys0821.wgni.preview.routeprobe",
+                 "io.github.gys0821.wgni.probe.x", "io.github.gys0821.wgni.probe.y"):
+        # Match the string-pool terminator so a preview called routeprobe2
+        # does not look like the reserved P0 application ID.
+        present = any((name.lower() + "\0").encode(enc) in manifest for enc in ("utf-8", "utf-16le"))
+        if present != args.route_probe:
+            sys.exit(f"Wrong P0 manifest contents · {name}")
+    for name in (b"RouteProbeApplication;", b"RouteProbeActivity;", b"VpnBindProbe;", b"ConnectionOwnerProbe;",
+                 b"getConnectionOwnerUid", b"WGNI-P0 "):
+        if (name in code) != args.route_probe:
+            sys.exit(f"Wrong P0 code contents · {name!r}")
     # Older fixed-code peers use this exact public advertisement label for
     # Classic role discovery. No authentication or code selection uses it.
     if b"/once/" in code.replace(b"WGB2/CLASSIC/once/service/", b""):

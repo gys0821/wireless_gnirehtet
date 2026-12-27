@@ -1,0 +1,23 @@
+<resources>
+    <string name="usage">B의 WGNI VPN을 켠 뒤 직접 관리하는 에코 서버를 입력하세요. 시험은 최대 75초 동안 실행됩니다.</string>
+    <string name="server">서버 IPv4</string>
+    <string name="port">서버 포트</string>
+    <string name="default_port" translatable="false">31417</string>
+    <string name="rounds">방식별 반복 횟수 (1~100)</string>
+    <string name="default_rounds" translatable="false">10</string>
+    <string name="tcp">TCP</string>
+    <string name="udp_connected">연결 UDP</string>
+    <string name="udp_unconnected">미연결 UDP</string>
+    <string name="reuse">UDP 출발 포트 34000 재사용 (X와 Y를 번갈아 실행)</string>
+    <string name="start">시험 시작</string>
+    <string name="stop">중지</string>
+    <string name="invalid">서버 IPv4, 포트, 횟수 및 방식을 확인하세요.</string>
+    <string name="running">에코 시험 실행 중</string>
+    <string name="checking">VPN 확인 중</string>
+    <string name="expired">75초 제한으로 종료했습니다.</string>
+    <string name="done">완료</string>
+    <string name="no_vpn">WGNI VPN (10.0.0.2/32)을 확인하세요.</string>
+    <string name="error">시험을 진행할 수 없습니다.</string>
+    <string name="stopped">사용자가 중지했습니다.</string>
+    <string name="stats">%1$s · 시도 %2$d · 일치 %3$d · 실패 %4$d\n바인딩 오류 %5$d · 입출력 오류 %6$d · 응답 불일치 %7$d</string>
+</resources>

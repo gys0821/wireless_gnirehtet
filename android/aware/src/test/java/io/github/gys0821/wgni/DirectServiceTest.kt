@@ -35,7 +35,8 @@ import org.robolectric.util.ReflectionHelpers.setField
 // B uses the real WG03 handshake and packet pump. Only the Android radios,
 // provider endpoint and VPN descriptor are substituted.
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [BluetoothServiceTest.Routes::class, CodedLinkTest.Radio::class, AwareTest.Messages::class])
+@Config(sdk = [35], application = TransportTestApplication::class,
+    shadows = [BluetoothServiceTest.Routes::class, CodedLinkTest.Radio::class, AwareTest.Messages::class])
 class DirectServiceTest {
     private val app = RuntimeEnvironment.getApplication()
     private val main = shadowOf(Looper.getMainLooper())

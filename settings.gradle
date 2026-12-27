@@ -15,3 +15,13 @@ dependencyResolutionManagement {
 rootProject.name = 'wireless_gnirehtet'
 include ':aware'
 project(':aware').projectDir = file('android/aware')
+
+def probe = providers.gradleProperty('wgniRouteProbe').orElse('false').get()
+def preview = providers.gradleProperty('wgniPreview').orNull
+if (!(probe in ['true', 'false']) || (probe == 'true') != (preview == 'routeprobe')) {
+    throw new GradleException('P0 requires both -PwgniPreview=routeprobe and -PwgniRouteProbe=true')
+}
+if (probe == 'true') {
+    include ':route-client'
+    project(':route-client').projectDir = file('android/route-client')
+}

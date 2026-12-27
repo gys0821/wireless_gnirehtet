@@ -33,7 +33,7 @@ import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], application = TransportTestApplication::class)
 class TimerUiTest {
     private val app = RuntimeEnvironment.getApplication()
     private val controller = Robolectric.buildActivity(MainActivity::class.java).setup()

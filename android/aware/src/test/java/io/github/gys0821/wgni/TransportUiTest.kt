@@ -39,7 +39,7 @@ import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], application = TransportTestApplication::class)
 class TransportUiTest {
     private val app = RuntimeEnvironment.getApplication()
     private val adapter = requireNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)

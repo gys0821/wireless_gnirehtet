@@ -4,6 +4,10 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
+// The baseline transport fixtures supply a synthetic TUN without Android socket
+// owners. Exercise the same ordinary application in all build configurations.
+class TransportTestApplication : android.app.Application()
+
 // Replace Android’s TUN descriptor without bypassing the real packet pump.
 internal class TestTun : TunDevice {
     private val outgoing = LinkedBlockingQueue<ByteArray>()

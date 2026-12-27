@@ -1,0 +1,41 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:id="@+id/panel" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:text="@string/app_name" android:textSize="24sp"
+            android:layout_width="match_parent" android:layout_height="wrap_content"/>
+        <TextView android:text="@string/usage"
+            android:layout_width="match_parent" android:layout_height="wrap_content"/>
+        <LinearLayout android:id="@+id/controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <EditText android:importantForAutofill="no" android:id="@+id/ip" android:hint="@string/server" android:maxLength="15"
+                android:inputType="numberDecimal" android:digits="0123456789."
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <TextView android:labelFor="@id/port" android:text="@string/port"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <EditText android:importantForAutofill="no" android:id="@+id/port" android:text="@string/default_port" android:inputType="number"
+                android:maxLength="5" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <TextView android:labelFor="@id/rounds" android:text="@string/rounds"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <EditText android:importantForAutofill="no" android:id="@+id/rounds" android:text="@string/default_rounds" android:inputType="number"
+                android:maxLength="3" android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/tcp" android:text="@string/tcp" android:checked="true"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/connected" android:text="@string/udp_connected" android:checked="true"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/unconnected" android:text="@string/udp_unconnected" android:checked="true"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/reuse" android:text="@string/reuse"
+                android:layout_width="match_parent" android:layout_height="wrap_content"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal" style="?android:attr/buttonBarStyle"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <Button android:id="@+id/start" android:text="@string/start" style="?android:attr/buttonBarButtonStyle"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <Button android:id="@+id/stop" android:text="@string/stop" style="?android:attr/buttonBarButtonStyle" android:enabled="false"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+        </LinearLayout>
+        <TextView android:id="@+id/result" android:textSize="16sp"
+            android:layout_width="match_parent" android:layout_height="wrap_content"/>
+    </LinearLayout>
+</ScrollView>

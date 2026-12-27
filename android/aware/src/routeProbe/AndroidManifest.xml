@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="io.github.gys0821.wgni.probe.x"/>
+        <package android:name="io.github.gys0821.wgni.probe.y"/>
+    </queries>
+    <application android:name=".RouteProbeApplication">
+        <activity android:name=".RouteProbeActivity" android:exported="false"
+            android:label="@string/p0_title" android:windowSoftInputMode="adjustResize"/>
+    </application>
+</manifest>

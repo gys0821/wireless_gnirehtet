@@ -93,6 +93,12 @@ internal data class TrafficSample(
     val ackDelay: AckDelay? = null
 )
 
+// An asynchronous gate owns a copy of any packet it retains beyond submit().
+// Only an admitted receiver attempt creates one, never a standby probe.
+internal interface PacketGate : Closeable {
+    fun submit(packet: ByteArray, size: Int, forward: (ByteArray, Int) -> Unit, fatal: () -> Unit)
+}
+
 internal class Transfer(
     private val protect: (Socket) -> Boolean,
     private val establish: () -> ParcelFileDescriptor?,
@@ -118,7 +124,8 @@ internal class Transfer(
     private val onCompanion: () -> Unit = {},
     private val probeTarget: Transport? = null,
     private val onProbe: ((Transport) -> Unit)? = null,
-    private val onProbeReady: (() -> Unit)? = null
+    private val onProbeReady: (() -> Unit)? = null,
+    private val receiverGate: (() -> PacketGate)? = null
 ) : Closeable {
     private val offers = offers.toSet()
     private val workers = Executors.newFixedThreadPool(2)
@@ -594,6 +601,7 @@ internal class Transfer(
         peer.readTimeout(0)
         step = Fault.VPN_START
         val attempt = claimTunnel() ?: return
+        val gate = receiverGate?.let { track(it()) }
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, false)
@@ -613,6 +621,27 @@ internal class Transfer(
             if (synthetic) dnsMonitor?.satisfied(packet, size)
             else dnsMonitor?.observe(packet, size, reply = true)
         }
+        fun forward(packet: ByteArray, size: Int) {
+            if (ended) return
+            var fault = Fault.PEER_WRITE
+            try {
+                when (val action = dnsCache?.onQuery(packet, size)) {
+                    is DnsCache.QueryAction.Cached -> {
+                        fault = Fault.VPN_WRITE
+                        if (!ended) deliver(action.packet, action.packet.size, synthetic = true)
+                    }
+                    DnsCache.QueryAction.Coalesced -> Unit
+                    else -> {
+                        dnsMonitor?.observe(packet, size, reply = false)
+                        peer.write(packet, size)
+                    }
+                }
+            } catch (e: Exception) {
+                fail(fault, e)
+            }
+        }
+        val send: (ByteArray, Int) -> Unit = ::forward
+        val denied = { fail(Fault.VPN_READ) }
         try {
             attempt.attach({ establish()?.let(::AndroidTun) }) { packet, size ->
                 // The TUN reader can run as soon as attach installs this sender.
@@ -623,22 +652,8 @@ internal class Transfer(
                 }
                 if (ended) return@attach
                 if (Frames.allowed(packet, size)) {
-                    var fault = Fault.PEER_WRITE
-                    try {
-                        when (val action = dnsCache?.onQuery(packet, size)) {
-                            is DnsCache.QueryAction.Cached -> {
-                                fault = Fault.VPN_WRITE
-                                if (!ended) deliver(action.packet, action.packet.size, synthetic = true)
-                            }
-                            DnsCache.QueryAction.Coalesced -> Unit
-                            else -> {
-                                dnsMonitor?.observe(packet, size, reply = false)
-                                peer.write(packet, size)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        fail(fault, e)
-                    }
+                    if (gate == null) forward(packet, size)
+                    else gate.submit(packet, size, send, denied)
                 } else filtered++
             }
             if (ready != null) {

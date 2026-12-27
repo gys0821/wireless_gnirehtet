@@ -42,7 +42,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import org.robolectric.util.ReflectionHelpers.getField
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], application = TransportTestApplication::class)
 class BluetoothServiceTest {
     private val app = RuntimeEnvironment.getApplication()
     private val adapter = requireNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)

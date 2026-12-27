@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">WGNI P0</string>
+    <string name="p0_title">P0 · Route test</string>
+    <string name="p0_notice">Use your own echo server. This build measures ownership. Both test apps use the existing Termux relay. It does not route selected apps through a VPN.</string>
+    <string name="p0_server">Test server · TCP and UDP</string>
+    <string name="p0_address">Numeric IPv4 address</string>
+    <string name="p0_port">Port</string>
+    <string name="p0_provider">A · VPN sockets</string>
+    <string name="p0_provider_help">Include WGNI P0 in the external VPN and exclude Termux. Confirm the VPN before starting. Test runs for up to 2 minutes and stops on network changes.</string>
+    <string name="p0_start">Confirm VPN and start</string>
+    <string name="p0_stop">Stop test</string>
+    <string name="p0_receiver">B · Socket owners</string>
+    <string name="p0_receiver_help">Install the matching X and Y APKs. Set the target, return to the main screen and connect as B. Only matching test traffic is forwarded. Counters reset on reconnect.</string>
+    <string name="p0_arm">Set target for B</string>
+    <string name="p0_armed">Ready. Return and connect as B.</string>
+    <string name="p0_invalid">Check the IPv4 address and port.</string>
+    <string name="p0_missing">Set the target and install X and Y signed with the same key as WGNI P0.</string>
+    <string name="p0_idle">No measurements yet</string>
+</resources>

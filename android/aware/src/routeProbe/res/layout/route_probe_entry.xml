@@ -1,0 +1,4 @@
+<Button xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/p0_open" style="@style/Control"
+    android:layout_marginTop="10dp" android:text="@string/p0_title"
+    android:drawableStart="@drawable/ic_shield" android:drawableEnd="@drawable/ic_next"/>
