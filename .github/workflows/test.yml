@@ -23,8 +23,15 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Run Android unit tests and lint
-        run: ./gradlew :aware:testDebugUnitTest :aware:lintDebug
+      - name: Run Android tests and check the ordinary APK
+        run: |
+          ./gradlew :aware:testDebugUnitTest :aware:lintDebug :aware:assembleDebug
+          python3 scripts/check_apk.py android/aware/build/outputs/apk/debug/aware-debug.apk
+
+      - name: Check per-app routing and its isolated test bundle
+        run: |
+          ./gradlew -PwgniPreview=approutes -PwgniAppRoutes=true :relay-java:test :aware:testDebugUnitTest :aware:lintDebug
+          bash scripts/build_app_routes.sh
 
       - name: Run host relay tests
         run: bash tests/host/run.sh
