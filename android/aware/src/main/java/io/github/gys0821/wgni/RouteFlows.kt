@@ -39,7 +39,10 @@ internal data class FlowKey(val protocol: Int, val localPort: Int, val remoteIp:
 
 // Each instance belongs to just one transfer attempt. The identity of a
 // Binding also protects queued work from a later use of the same tuple.
-internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+internal class RouteFlows(
+    grants: List<RouteGrant> = emptyList(),
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 }
+) {
     internal class Binding(val ref: RouteRef, val uid: Int, val initialSeq: Int, var seen: Long) {
         var sent = false
         var closes = 0
@@ -50,10 +53,39 @@ internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_
     }
 
     private val tcp = HashMap<FlowKey, Binding>()
+    // Divide the existing budget only among routes that can carry TCP.
+    private val tcpLimit = LIMIT / grants.count { it.supports(6) }.coerceAtLeast(1)
+    private val tcpCounts = HashMap<Int, Int>()
+    private val managed = grants.isNotEmpty()
+    private val active = HashMap<Int, RouteRef>()
+    private val retiredTcp = LinkedHashMap<FlowKey, Binding>()
     private val udp = HashMap<FlowKey, Binding>()
     private val history = LinkedHashMap<FlowKey, Binding>()
     private var retired: RetiredUdp? = null
     private var nextSweep = 0L
+
+    // Called by RouteTable while publishing a new epoch. A writer that
+    // raced the change must not be able to recreate a retired binding.
+    @Synchronized fun routeChanged(ref: RouteRef, ready: Boolean) {
+        if (active.remove(ref.id) != null) {
+            tcp.entries.removeIf { (key, value) ->
+                if (value.ref.id != ref.id) return@removeIf false
+                // Old ACKs have no binding. Also reject retransmission of the
+                // old SYN, while allowing a fresh connection on the tuple.
+                retiredTcp[key] = value
+                if (retiredTcp.size > LIMIT) retiredTcp.remove(retiredTcp.keys.first())
+                true
+            }
+            tcpCounts.remove(ref.id)
+        }
+        if (ready) active[ref.id] = ref
+        // UDP ownership and cross-epoch isolation survive the transition.
+    }
+
+    private fun releaseTcp(ref: RouteRef) {
+        val count = tcpCounts.getValue(ref.id)
+        if (count == 1) tcpCounts.remove(ref.id) else tcpCounts[ref.id] = count - 1
+    }
 
     private fun entries(key: FlowKey) = if (key.protocol == 6) tcp else udp
 
@@ -101,9 +133,15 @@ internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_
     }
 
     @Synchronized fun admit(key: FlowKey, packet: ByteArray, ref: RouteRef, uid: Int): Binding? {
+        if (managed && active[ref.id] != ref) return null
         val time = now()
         if (time >= nextSweep) {
-            tcp.entries.removeIf { (flow, value) -> expired(flow, value, time) }
+            tcp.entries.removeIf { (flow, value) ->
+                val idle = expired(flow, value, time)
+                if (idle) releaseTcp(value.ref)
+                idle
+            }
+            retiredTcp.entries.removeIf { (flow, value) -> expired(flow, value, time) }
             udp.entries.removeIf { (flow, value) ->
                 val idle = expired(flow, value, time)
                 if (idle) remember(flow, value)
@@ -131,8 +169,20 @@ internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_
             previous.seen = time
             return previous
         }
-        if (!open || (previous == null && entries.size >= LIMIT)) return null
-        if (key.protocol == 17) history.remove(key)
+        if (!open) return null
+        if (key.protocol == 17) {
+            if (previous == null && udp.size >= LIMIT) return null
+            history.remove(key)
+        } else {
+            val retired = retiredTcp[key]
+            if (retired != null && retired.initialSeq == seq && !expired(key, retired, time)) return null
+            if (previous?.ref?.id != ref.id) {
+                val count = tcpCounts[ref.id] ?: 0
+                if (count >= tcpLimit || (previous == null && tcp.size >= LIMIT)) return null
+                if (previous != null) releaseTcp(previous.ref)
+                tcpCounts[ref.id] = count + 1
+            }
+        }
         return Binding(ref, uid, seq, time).also { entries[key] = it }
     }
 
@@ -143,7 +193,7 @@ internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_
         binding.seen = now()
         if (key.protocol != 6) return
         val flags = packet[33].toInt()
-        if (flags and 4 != 0) entries.remove(key)
+        if (flags and 4 != 0) remove(key, binding)
         else if (flags and 1 != 0) binding.closes = binding.closes or if (reply) 2 else 1
     }
 
@@ -158,7 +208,7 @@ internal class RouteFlows(private val now: () -> Long = { System.nanoTime() / 1_
         val entries = entries(key)
         if (entries[key] !== binding) return
         entries.remove(key)
-        if (key.protocol == 17) remember(key, binding)
+        if (key.protocol == 17) remember(key, binding) else releaseTcp(binding.ref)
     }
 }
 

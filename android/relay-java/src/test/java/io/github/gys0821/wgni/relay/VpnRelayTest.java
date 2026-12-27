@@ -381,6 +381,39 @@ public class VpnRelayTest {
         }
     }
 
+    @Test public void fullUdpTableAllowsTcpAndKeepsExistingDatagramsOnTheirSockets() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); ServerSocket tcpServer = listener()) {
+            int udpPort = server.getLocalPort();
+            for (int i = 0; i < VpnRelay.MAX_FLOWS; i++) {
+                assertTrue(relay.trySend(udp(udpPort, PORT + i, new byte[] {(byte) i})));
+                assertEquals(i, receive(server).getData()[0]);
+            }
+            assertEquals(0, relay.capacityDrops());
+            int originalPort = binder.udp.get(0).getLocalPort();
+            // Queue admission succeeds. The selector rejects only this new UDP tuple.
+            assertTrue(relay.trySend(udp(udpPort, PORT + VpnRelay.MAX_FLOWS, new byte[] {99})));
+            int tcpPort = tcpServer.getLocalPort();
+            assertTrue(relay.trySend(tcp(tcpPort, ISN, 0, SYN, 32000)));
+            try (Socket remote = tcpServer.accept()) {
+                remote.setSoTimeout(3000);
+                ByteBuffer synAck = reply(TCP, tcpPort);
+                assertEquals(SYN | ACK, synAck.get(33));
+                assertTrue(relay.trySend(tcp(tcpPort, ISN + 1, synAck.getInt(24) + 1, ACK, 32000, (byte) 9)));
+                assertEquals(9, remote.getInputStream().read());
+                assertEquals(1, relay.capacityDrops());
+                assertEquals(1, binder.tcp.size());
+                assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {100})));
+                DatagramPacket next = receive(server);
+                assertEquals(100, next.getData()[0]);
+                assertEquals(originalPort, next.getPort());
+                assertEquals(VpnRelay.MAX_FLOWS, binder.udp.size());
+                assertEquals(1, relay.capacityDrops());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
     @Test public void malformedPacketsAndNonSynTcpNeverOpenDestinationSockets() throws Exception {
         start();
         assertFalse(relay.trySend(null));

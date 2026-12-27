@@ -683,7 +683,9 @@ internal class Transfer(
             }
             offered
         } else null
-        // Unmodified gnirehtet client ID.
+        // After a grant the provider can still lose its Termux connection.
+        // Treat a missing client ID like any other transient relay loss.
+        step = Fault.RECEIVE_ID
         peer.input.readInt()
         peer.readTimeout(0)
         step = Fault.VPN_START
@@ -698,12 +700,21 @@ internal class Transfer(
                 writeRouted(data, ref, current)
             }, ::fail)).also { classifier = it }
         }
+        if (bluetoothTransport == null) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
-        fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
+        fun deliver(
+            packet: ByteArray, size: Int, synthetic: Boolean = false, binding: RouteFlows.Binding? = null
+        ) {
             if (!attempt.write(packet, size)) {
                 val dns = dnsCache?.isReply(packet, size) == true
-                if (tunRetry?.retry(attempt, packet, size, dns = dns) != true) {
+                // Rust advances TCP on handoff. Keep Direct responses ordered
+                // across short TUN stalls. The Java VPN relay handles its own retries.
+                val recovered = (binding == null || binding.ref.id == 0) &&
+                    tunRetry?.retry(attempt, packet, size, dns = dns) {
+                        binding == null || routing?.canRetry(packet, size, binding) == true
+                    } == true
+                if (!recovered) {
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)
                         recordDrop(packet)
@@ -767,14 +778,13 @@ internal class Transfer(
             if (ended) return
             if (routing != null) {
                 val ref = checkNotNull(checkNotNull(wire).readRoute)
-                if (!routing.accepts(buf, n, ref)) {
-                    filtered++
-                    continue
+                val accepted = routing.accepts(buf, n, ref) { binding ->
+                    if (!ended) {
+                        step = Fault.VPN_WRITE
+                        deliver(buf, n, binding = binding)
+                    }
                 }
-                if (!ended) {
-                    step = Fault.VPN_WRITE
-                    deliver(buf, n)
-                }
+                if (!accepted) filtered++
                 continue
             }
             val extras = dnsCache?.onReply(buf, n).orEmpty()

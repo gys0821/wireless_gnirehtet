@@ -1,0 +1,60 @@
+package io.github.gys0821.wgni
+
+import java.nio.ByteBuffer
+import org.junit.Assert.*
+import org.junit.Test
+
+class RouteCapacityTest {
+    private val direct = RouteRef(0, 1)
+    private val vpn = RouteRef(1, 2)
+    private val next = RouteRef(1, 4)
+    private val table = RouteTable(listOf(
+        RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3),
+        RouteGrant("udp.only", 2, 2)
+    )).apply { update(direct, true); update(vpn, true) }
+    private val flows = table.flows
+    private fun key(port: Int) = FlowKey(6, port, 0xc0000201.toInt(), 443)
+    private fun packet(seq: Int, flags: Int) =
+        ByteBuffer.allocate(40).putInt(24, seq).put(33, flags.toByte()).array()
+
+    private fun admit(port: Int, ref: RouteRef, seq: Int = 1, flags: Int = 2): RouteFlows.Binding? {
+        val p = packet(seq, flags)
+        val key = key(port)
+        return flows.admit(key, p, ref, 10001 + ref.id)?.also { flows.observe(key, it, p, false) }
+    }
+
+    @Test fun spentVpnEpochReleasesCapacityWithoutDelayingDirectOrNewVpnTcp() {
+        // Same 8,192 attempts as the original failure. The second half
+        // must no longer be able to exhaust the other route's reservation.
+        repeat(8192) { assertEquals(it < 4096, admit(10000 + it, vpn) != null) }
+        val live = checkNotNull(admit(20001, direct))
+        table.update(RouteRef(1, 3), false)
+        assertNull(flows.current(key(10000)))
+        assertNull(admit(10000, vpn, seq = 2))
+        assertSame(live, flows.current(key(20001)))
+        assertNotNull(admit(20002, direct))
+        table.update(next, true)
+        assertNull(admit(10000, next, flags = 16))
+        assertNull(admit(10000, next))
+        assertNull(admit(10000, direct))
+        repeat(4096) { assertNotNull(admit(10000 + it, next, seq = 2)) }
+        assertNull(admit(19000, next))
+        assertNotNull(admit(20003, direct))
+    }
+
+    @Test fun replacementResetAndRejectedHandoffReleaseExactlyOneReservation() {
+        repeat(4096) { assertNotNull(admit(10000 + it, direct)) }
+        assertNull(admit(20000, direct))
+        assertNotNull(admit(10000, direct, seq = 3))
+        assertNull(admit(20000, direct))
+        assertNotNull(admit(10000, vpn, seq = 4))
+        val reset = checkNotNull(admit(20000, direct))
+        flows.observe(key(20000), reset, packet(2, 4), true)
+        val syn = packet(1, 2)
+        val failed = checkNotNull(flows.admit(key(21000), syn, direct, -1))
+        flows.rejected(key(21000), failed, syn)
+        flows.remove(key(21000), failed)
+        assertNotNull(admit(22000, direct))
+        assertNull(admit(23000, direct))
+    }
+}

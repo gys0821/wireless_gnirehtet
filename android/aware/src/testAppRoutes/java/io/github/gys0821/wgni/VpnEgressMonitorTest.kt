@@ -354,6 +354,49 @@ class VpnEgressMonitorTest {
         assertEquals(2, networks.removed)
     }
 
+    @Test fun retiredNetworkPropertiesCannotRevokeAnApprovedReplacement() {
+        monitor().use { source ->
+            available()
+            available(replacement)
+            callback.onLost(vpn)
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            source.connector().use {
+                callback.onLost(vpn)
+                callback.onCapabilitiesChanged(vpn, caps(isVpn = false))
+                callback.onLinkPropertiesChanged(vpn, routes(listOf("::" to 0)))
+                callback.onBlockedStatusChanged(vpn, true)
+                assertEquals(replacement, networks.current)
+                assertTrue(source.diagnostics().contains("SOCKETS_OK"))
+                assertNull(source.status())
+                assertNotNull(source.capture())
+                assertEquals(listOf(false, true, false, true), states)
+
+                // The retired handle can become the real default again. Its
+                // return must revoke the replacement and require fresh facts.
+                callback.onAvailable(vpn)
+                source.assertBlocked()
+                assertNull(source.status()?.candidate)
+                available()
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+                callback.onBlockedStatusChanged(vpn, true)
+                source.assertBlocked()
+                assertTrue(source.diagnostics().contains("ANDROID_BLOCKED"))
+            }
+        }
+    }
+
+    @Test fun unknownNetworkPropertiesStillWithdrawALiveLease() {
+        monitor().use { source ->
+            available()
+            source.connector().use {
+                callback.onCapabilitiesChanged(replacement, caps())
+                source.assertBlocked()
+                assertTrue(source.diagnostics().contains("DEFAULT_CHANGED"))
+                assertEquals(listOf(false, true, false), states)
+            }
+        }
+    }
+
     @Test fun lossOrMissingCapabilityOrRouteIsTerminalEvenIfTheSameHandleReturns() {
         val events = listOf<(ConnectivityManager.NetworkCallback) -> Unit>(
             { it.onLost(vpn) },
@@ -804,6 +847,74 @@ class VpnEgressMonitorTest {
             assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
             source.connector(RouteRef(1, 4)).close()
             assertEquals(listOf(false, true, false, true), states)
+        }
+    }
+
+    @Test fun oldAttemptBindFailureCannotRevokeANewAttemptOnTheSameLease() {
+        monitor().use { source ->
+            available()
+            val registry = RouteRegistry(listOf(source))
+            val grants = checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY)))
+            val faults = LinkedBlockingQueue<Fault>()
+            fun start(updates: LinkedBlockingQueue<Boolean>): RelayMux {
+                val table = RouteTable(grants)
+                val mux = RelayMux(registry, table, { route, ready ->
+                    table.update(route, ready)
+                    if (route.id == source.grant.id) updates.add(ready)
+                }, { _, _, _ -> true }, { fault, _ -> faults.add(fault) })
+                mux.start(object : RouteConnector {
+                    override val ref = RouteRef(0, 1)
+                    override fun trySend(packet: OwnedPacket) = true
+                    override fun close() = Unit
+                })
+                return mux
+            }
+            val inBind = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            lateinit var oldWorker: Thread
+            bound.onBind = {
+                bound.onBind = {}
+                oldWorker = Thread.currentThread()
+                inBind.countDown()
+                // Model a native bind that ignores cancellation until after
+                // the next Wi-Fi Aware attempt is ready.
+                while (release.count > 0) {
+                    try {
+                        if (!release.await(10, SECONDS)) throw IOException("wait timed out")
+                    } catch (_: InterruptedException) {
+                        // shutdownNow cannot cancel the native operation.
+                    }
+                }
+                throw IOException("old attempt bind failed")
+            }
+            val old = start(LinkedBlockingQueue())
+            try {
+                assertTrue(inBind.await(3, SECONDS))
+                old.close()
+                assertNull(source.status())
+                val updates = LinkedBlockingQueue<Boolean>()
+                start(updates).use {
+                    assertEquals(false, updates.poll(3, SECONDS))
+                    assertEquals(true, updates.poll(3, SECONDS))
+                    assertTrue(source.diagnostics().contains("SOCKETS_OK"))
+                    assertEquals(2, bound.tcp.size)
+                    assertEquals(1, bound.udp.size)
+                    release.countDown()
+                    oldWorker.join(3000)
+                    assertFalse(oldWorker.isAlive)
+                    assertTrue(bound.tcp.first().isClosed)
+                    assertTrue(source.diagnostics().contains("SOCKETS_OK"))
+                    assertNotNull(source.capture())
+                    assertNull(source.status())
+                    assertEquals(listOf(false, true), states)
+                    assertTrue(updates.isEmpty())
+                    assertTrue(faults.isEmpty())
+                }
+            } finally {
+                release.countDown()
+                old.close()
+                registry.close()
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 package io.github.gys0821.wgni
 
-// One per LE receiver. The relay has already advanced its TCP sequence
+// One per LE Coded or Wi-Fi Aware receiver. The relay has already advanced its TCP sequence
 // number, so discarding a packet here can leave a hole in B's receive window.
 // A DNS response can also come from B's cache on the TUN reader. Each
 // caller keeps its current packet in place and shares one wait budget.
@@ -45,7 +45,10 @@ internal class CodedTunRetry(
 
     // Called only after EAGAIN. The caller opts in only for B's configured
     // resolvers. Reject ordinary UDP, fragments and unknown headers here too.
-    fun retry(attempt: TunnelSession.Attempt, packet: ByteArray, size: Int, dns: Boolean = false): Boolean {
+    fun retry(
+        attempt: TunnelSession.Attempt, packet: ByteArray, size: Int,
+        dns: Boolean = false, current: () -> Boolean = { true }
+    ): Boolean {
         if (size !in 40..packet.size || packet[0].toInt() != 0x45 ||
             packet[6].toInt() and 0xbf != 0 || packet[7].toInt() != 0 ||
             Frames.completeSize(packet, 0, size) != size) return false
@@ -59,12 +62,12 @@ internal class CodedTunRetry(
 
         val start = clock()
         for (offset in OFFSETS_MS) {
-            if (ended()) return false
+            if (ended() || !current()) return false
             val now = clock()
             val wait = start + offset - now
             if (wait <= 0) continue // Skip missed slots after a late wakeup.
             if (!pause(now, wait)) break
-            if (ended()) return false
+            if (ended() || !current()) return false
             // Attempt.write checks identity under the VPN lock on every try.
             // Never hold that lock while waiting or write into a new attempt.
             if (attempt.write(packet, size)) {

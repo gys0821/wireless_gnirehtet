@@ -1458,4 +1458,88 @@ class AwareTest {
         }
         assertEquals(app.getString(expected), app.getString(Link.message))
     }
+
+    private fun selectPlayerForRouting(): String {
+        val name = "net.test.player"
+        installRouteApp(name, 10170)
+        val rule = AppRouteResolver(app).choices().single { it.packageName == name }.rule()
+        assertTrue(AppRouteStore(app).save(AppRouteSelection(true, listOf(rule))))
+        return name
+    }
+
+    @Test fun componentChangeKeepsVerifiedPolicyButUidChangeStopsSharing() {
+        if (!BuildConfig.APP_ROUTES) return
+        val name = selectPlayerForRouting()
+        withReceiver { service ->
+            service.activate()
+            val session = ReflectionHelpers.getField<TunnelSession>(service, "tunnel")
+            val policy = AppRouteResolver(app).resolve()
+            assertEquals(APP_VPN_KEY, checkNotNull(policy).keyFor(10170))
+            app.sendBroadcast(Intent(Intent.ACTION_PACKAGE_CHANGED, android.net.Uri.parse("package:$name"))
+                .putExtra(Intent.EXTRA_CHANGED_COMPONENT_NAME_LIST, arrayOf("$name.LocalReceiver"))
+                .putExtra(Intent.EXTRA_DONT_KILL_APP, true))
+            main.idle()
+            assertEquals(APP_VPN_KEY, checkNotNull(AppRouteResolver(app).resolve()).keyFor(10170))
+            assertEquals(false, Link.provider)
+            assertSame(session, ReflectionHelpers.getField<TunnelSession>(service, "tunnel"))
+            assertEquals(R.string.active, Link.message)
+            installRouteApp(name, 10171)
+            app.sendBroadcast(Intent(Intent.ACTION_PACKAGE_CHANGED, android.net.Uri.parse("package:$name")))
+            main.idle()
+            assertEquals(Fault.ROUTE_POLICY, history.last().fault)
+            assertNull(Link.provider)
+            assertThrows(IllegalStateException::class.java) { session.attempt() }
+        }
+    }
+
+    @Test fun missingRelayIdKeepsResumableTunWithAndWithoutAppRouting() {
+        for (routed in listOf(false, BuildConfig.APP_ROUTES).distinct()) {
+            if (routed) selectPlayerForRouting()
+            withReceiver { service ->
+                service.activate()
+                val tunnel = ReflectionHelpers.getField<TunnelSession>(service, "tunnel")
+                val tun = TestTun()
+                tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
+                service.path().lost(Fault.DATA_LOST)
+                assertFalse(tun.closed)
+                assertEquals(R.string.recovering, Link.message)
+                enableReceiver()
+                main.idleFor(Duration.ofSeconds(1))
+                service.path().lost(Fault.RECEIVE_ID)
+                main.idle()
+                assertEquals(R.string.recovering, Link.message)
+                assertFalse(tun.closed)
+                assertSame(tunnel, ReflectionHelpers.getField<TunnelSession>(service, "tunnel"))
+                val policy = ReflectionHelpers.getField<RoutePolicy?>(service, "receiverPolicy")
+                assertEquals(routed, policy != null)
+                if (routed) assertEquals(APP_VPN_KEY, policy?.keyFor(10170))
+            }
+        }
+    }
+
+    @Test fun brokenGrantStreamKeepsTunnelButAProtocolErrorStillEndsTheSession() {
+        if (!BuildConfig.APP_ROUTES) return
+        selectPlayerForRouting()
+        withReceiver { service ->
+            service.activate()
+            val tunnel = ReflectionHelpers.getField<TunnelSession>(service, "tunnel")
+            fun failure(e: Exception) {
+                ReflectionHelpers.callInstanceMethod<Unit>(service, "disconnected",
+                    from(Fault::class.java, Fault.ROUTE_HANDSHAKE), from(Exception::class.java, e))
+            }
+            service.path().lost(Fault.DATA_LOST)
+            for (error in listOf(java.io.EOFException(), java.net.SocketTimeoutException(),
+                java.net.SocketException())) {
+                enableReceiver()
+                main.idleFor(Duration.ofSeconds(30))
+                failure(error)
+                assertEquals(R.string.recovering, Link.message)
+                assertSame(tunnel, ReflectionHelpers.getField<TunnelSession>(service, "tunnel"))
+            }
+            failure(java.io.IOException("Invalid grant"))
+            assertEquals(Fault.ROUTE_HANDSHAKE, history.last().fault)
+            assertNull(Link.provider)
+            assertThrows(IllegalStateException::class.java) { tunnel.attempt() }
+        }
+    }
 }

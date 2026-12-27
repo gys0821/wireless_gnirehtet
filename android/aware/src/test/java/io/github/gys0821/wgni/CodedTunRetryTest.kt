@@ -185,4 +185,16 @@ class CodedTunRetryTest {
             assertTrue(tun.incoming.isEmpty())
         }
     }
+
+    @Test fun routeRetiredDuringWaitCancelsRetry() {
+        var current = true
+        val policy = policy { current = false }
+        TunnelSession { _, _ -> fail() }.use { session ->
+            val attempt = session.attempt()
+            attempt.attach({ tun }) { _, _ -> }
+            assertFalse(policy.retry(attempt, packet, packet.size) { current })
+            assertEquals(listOf(1L), waits)
+            assertTrue(tun.incoming.isEmpty())
+        }
+    }
 }

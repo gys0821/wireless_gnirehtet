@@ -18,8 +18,9 @@ internal interface RouteSource : RouteOpener, Closeable {
         return Closeable {}
     }
     // Capture the grant before queueing work. A delayed open must never
-    // acquire, bind to, or revoke the next grant.
-    fun capture(): RouteOpener? = this
+    // acquire, bind to, or revoke the next grant. The same grant may span
+    // several attempts, so sources can also check the attempt without locking.
+    fun capture(attemptActive: () -> Boolean = { true }): RouteOpener? = this
     override fun close() = Unit
 }
 

@@ -3,8 +3,12 @@ package io.github.gys0821.wgni
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.net.ConnectException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -12,11 +16,13 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 // Two real Transfer peers and the TUN pump. Only Android UID lookup, the
-// external VPN connector and Termux's side of the relay socket are simulated.
+// external VPN connector and, except in the Linux test, the relay are simulated.
 class AppRoutesTransferTest {
     private val tun = TestTun()
     private val a = LinkedBlockingQueue<String>()
@@ -175,7 +181,7 @@ class AppRoutesTransferTest {
             first.reply(packet(32002, reply = true))
             tun.send(packet(32002))
             tun.send(packet(32004, tcp = true))
-            // Pass through both the UDP writer and the SYN owner worker.
+            // Exercise both UDP and TCP after the blocked packets.
             // Either fallback would put the wrong request on the stream.
             direct(relay, 31001)
             direct(relay, 31003, tcp = true)
@@ -288,6 +294,167 @@ class AppRoutesTransferTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test fun relayEofAfterGrantIsARecoverableIdReadFailure() {
+        for (routed in listOf(false, true)) {
+            provider(RouteRegistry(listOf(vpn))).use { host ->
+                guest(null, if (routed) receiver else null).use { peer ->
+                    listener().use { server ->
+                        peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                        host.bridge(server.accept(), server.localPort)
+                        server.accept().use { /* Termux closes before returning the client ID */ }
+                        assertEquals("admit", a.next())
+                        assertEquals(Fault.RELAY_ID.name, a.next())
+                        host.close()
+                        assertEquals(Fault.RECEIVE_ID.name, b.next())
+                        assertFalse(peer.hasRoutes)
+                    }
+                }
+            }
+        }
+    }
+
+    // A real Rust relay dials only a private listener on this host.
+    @Test fun unknownSynCannotDialThroughRustUntilTheNewOwnerSendsAFreshSyn() {
+        val dir = System.getenv("GNIREHTET_LINUX")
+        assumeTrue("Set GNIREHTET_LINUX to the Rust Linux release directory", !dir.isNullOrBlank())
+        val address = NetworkInterface.getNetworkInterfaces().asSequence()
+            .filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.asSequence() }
+            .filterIsInstance<Inet4Address>().firstOrNull { ip ->
+                val (a, b, c, d) = ip.address.map { it.toInt() and 255 }
+                ip.isSiteLocalAddress && Frames.allowedDestination(a, b, c, d)
+            }
+        assumeTrue("Requires a private IPv4 address on a local interface", address != null)
+
+        fun await(condition: () -> Boolean) {
+            val deadline = System.nanoTime() + SECONDS.toNanos(3)
+            while (!condition()) {
+                check(System.nanoTime() < deadline) { "Timed out (A=$a, B=$b)" }
+                Thread.sleep(10)
+            }
+        }
+
+        fun exercise(peer: Transfer, local: ServerSocket) {
+            val request = packet(34000, tcp = true)
+            ByteBuffer.wrap(request).putInt(16, ByteBuffer.wrap(local.inetAddress.address).int)
+                .putShort(22, local.localPort.toShort()).putShort(34, 16384)
+            // X cannot dial while its VPN is blocked.
+            tun.send(request)
+            await { peer.sample().filtered == 1L }
+            // X closed the socket. A second lookup would now find Y, but
+            // no packet from Y has reached the TUN yet.
+            val lookups = AtomicInteger()
+            sharedPortOwner = { if (lookups.incrementAndGet() == 1) -1 else 10102 }
+            tun.send(request)
+            await { peer.sample().filtered == 2L }
+            local.soTimeout = 300
+            assertThrows(SocketTimeoutException::class.java) { local.accept().close() }
+            assertEquals(1, lookups.get())
+            assertEquals(1L, peer.sample().unknownOwners)
+            assertEquals(0L, peer.sample().sent)
+
+            // Y uses the same tuple, with a different initial sequence number.
+            tun.send(ByteBuffer.wrap(request.copyOf()).putInt(24, 700).array())
+            local.soTimeout = 3000
+            local.accept().use {
+                assertEquals(701, ByteBuffer.wrap(tun.incoming.next()).getInt(28))
+                await { peer.sample().routes.getValue(APP_DIRECT_KEY).sent == 40L }
+                assertEquals(2, lookups.get())
+                assertEquals(RouteSample(false, 0, 0), peer.sample().routes[APP_VPN_KEY])
+            }
+        }
+
+        val port = listener().use { it.localPort }
+        val rust = ProcessBuilder(File(dir, "gnirehtet").absolutePath, "relay", "-p", port.toString())
+            .redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
+        try {
+            await {
+                check(rust.isAlive) { "Rust relay exited" }
+                try {
+                    Socket("127.0.0.1", port).use {
+                        it.soTimeout = 3000
+                        DataInputStream(it.getInputStream()).readInt()
+                    }
+                    true
+                } catch (_: ConnectException) { false }
+            }
+            TunnelSession { fault, _ -> b.add(fault.name) }.use { tunnel ->
+                tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
+                provider(RouteRegistry(listOf(vpn))).use { host ->
+                    guest(tunnel, receiver).use { peer ->
+                        listener().use { server ->
+                            peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                            host.bridge(server.accept(), port)
+                        }
+                        assertEquals("admit", a.next())
+                        assertEquals("active", a.next())
+                        assertEquals("active", b.next())
+                        assertFalse(readiness.next())
+                        ServerSocket(0, 1, checkNotNull(address)).use { exercise(peer, it) }
+                    }
+                }
+            }
+        } finally {
+            rust.destroy()
+            if (!rust.waitFor(3, SECONDS)) assertTrue(rust.destroyForcibly().waitFor(3, SECONDS))
+        }
+    }
+
+    // A single transient TUN refusal must not introduce a Direct TCP sequence gap.
+    // Run these in separate JUnit test instances since connected() closes the TUN.
+    @Test fun routedDirectTcpOnOneTunEagain() = observeDirectEagain(routed = true)
+    @Test fun legacyDirectTcpOnOneTunEagain() = observeDirectEagain(routed = false)
+
+    private fun observeDirectEagain(routed: Boolean) {
+        connected(routed) { peer, relay ->
+            if (routed) assertFalse(readiness.next()) // Direct READY precedes VPN BLOCKED.
+            val port = 31001 // UID 10102, Direct in both modes.
+            direct(relay, port, tcp = true) // SYN 100, SYN/ACK 200.
+            val ack = packet(port, tcp = true)
+            ByteBuffer.wrap(ack).putInt(24, 101).putInt(28, 201).put(33, 0x10)
+            tun.send(ack)
+            val frame = ByteArray(65535)
+            val n = Frames.read(DataInputStream(relay.getInputStream()), frame)
+            assertArrayEquals(ack, frame.copyOf(n))
+
+            fun segment(sequence: Int, value: Byte): ByteArray {
+                val data = packet(port, tcp = true, reply = true).copyOf(41)
+                ByteBuffer.wrap(data).putShort(2, 41).putInt(24, sequence)
+                    .put(33, 0x18).put(40, value)
+                return data
+            }
+            val first = segment(201, 0x41)
+            val second = segment(202, 0x42)
+            tun.dropNext = 1
+            relay.getOutputStream().write(first + second)
+            assertArrayEquals(first, tun.incoming.next())
+            assertArrayEquals(second, tun.incoming.next())
+            assertEquals(0, tun.dropNext)
+            assertTrue(tun.incoming.isEmpty())
+            val sample = peer.sample()
+            assertEquals(122L, sample.received) // SYN/ACK (40) + both IP packets (41 each).
+            assertEquals(0L, sample.filtered)
+            assertEquals(0L, sample.dropped)
+            if (routed) {
+                assertEquals(122L, sample.routes.getValue(APP_DIRECT_KEY).received)
+                assertEquals(0L, sample.routes.getValue(APP_VPN_KEY).received)
+            } else assertTrue(sample.routes.isEmpty())
+        }
+    }
+
+    @Test fun directResetIsRetriedBeforeRetiringItsBinding() {
+        connected(routed = true) { peer, relay ->
+            assertFalse(readiness.next())
+            val port = 31001
+            direct(relay, port, tcp = true)
+            val reset = packet(port, tcp = true, reply = true).apply { this[33] = 0x14 }
+            tun.dropNext = 1
+            relay.getOutputStream().write(reset)
+            assertArrayEquals(reset, tun.incoming.next())
+            assertEquals(0L, peer.sample().dropped)
+            assertTrue(tun.incoming.isEmpty())
         }
     }
 }

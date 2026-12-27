@@ -82,4 +82,20 @@ class AppRouteResolverTest {
         assertTrue(rejected.review)
         assertEquals(0, rejected.count)
     }
+
+    @Test fun revalidationBlocksPacketsUntilTheExactPackageSnapshotMatches() {
+        val rule = first.rule()
+        fun resolve(id: RouteAppIdentity) = AppRouteResolver.snapshot(listOf(rule)) { id }
+        val original = resolve(first.identity)
+        assertTrue(original.revalidate {
+            assertFalse(original.usable)
+            resolve(first.identity)
+        })
+        assertTrue(original.usable)
+        val rotated = first.identity.copy(signers = setOf("b".repeat(64)), history = rule.signers)
+        assertFalse(original.revalidate { resolve(rotated) })
+        assertFalse(original.usable)
+        assertFalse(original.revalidate { resolve(first.identity) })
+        assertFalse(resolve(first.identity).revalidate { error("package unavailable") })
+    }
 }

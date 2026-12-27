@@ -34,6 +34,8 @@ android {
         if (!routeProbe && !appRoutes) sourceSets.debug.res.srcDir 'src/preview/res'
     }
     if (appRoutes) {
+        defaultConfig.versionCode = 21
+        defaultConfig.versionName = '0.7.0-fix4'
         buildTypes.debug.buildConfigField 'boolean', 'APP_ROUTES', 'true'
         sourceSets.debug {
             java.srcDir 'src/appRoutes/java'

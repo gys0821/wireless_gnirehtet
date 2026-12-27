@@ -44,10 +44,15 @@ class LinkService : VpnService() {
     private var watchingPackages = false
     private val packagesChanged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val packages = receiverPolicy?.packages ?: return
-            if (intent.data?.schemeSpecificPart in packages) {
-                finish(Fault.ROUTE_POLICY.message, Fault.ROUTE_POLICY)
-            }
+            val policy = receiverPolicy ?: return
+            if (intent.data?.schemeSpecificPart !in policy.packages) return
+            // Component toggles can leave the signed application and UID intact.
+            // Never trust a broadcast extra as proof that the policy still holds.
+            if (intent.action == Intent.ACTION_PACKAGE_CHANGED &&
+                !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
+                policy.revalidate { AppRouteResolver(this@LinkService).resolve() }) return
+            policy.invalidate()
+            finish(Fault.ROUTE_POLICY.message, Fault.ROUTE_POLICY)
         }
     }
     private var watchingRadio = false
@@ -1756,6 +1761,14 @@ class LinkService : VpnService() {
     }
 
     private fun disconnected(fault: Fault, error: Exception? = null) {
+        // The same pinned session may retry a broken stream without ever
+        // dropping its TUN. Explicit denials and malformed grants stay terminal.
+        if (resumable && receiverPolicy != null && fault == Fault.ROUTE_HANDSHAKE &&
+            (error is java.io.EOFException || error is java.net.SocketException ||
+                error is java.net.SocketTimeoutException)) {
+            endAttempt(Fault.PEER_READ.message, Fault.PEER_READ, error)
+            return
+        }
         if (!host && fault in setOf(Fault.ROUTE_DENIED, Fault.ROUTE_HANDSHAKE,
                 Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT)) {
             finish(fault.message, fault, error)

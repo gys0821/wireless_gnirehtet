@@ -84,16 +84,68 @@ class FlowClassifierTest {
         }
     }
 
-    @Test fun tcpSynRetriesOnceAndUnknownOwnerNeverFallsThrough() {
+    @Test fun unknownSynIsDroppedImmediatelyAndOnlyAKernelRetransmissionCanRetry() {
         router { _, _, _ -> if (calls.incrementAndGet() == 2) 10001 else -1 }.use { r ->
             val syn = packet(flags = 2)
             r.send(syn)
+            assertEquals(1, calls.get())
+            assertEquals(1L, r.discarded)
+            assertEquals(1L, r.unresolved)
+            r.send(packet(flags = 16))
+            r.dropped(2)
+            r.send(syn.copyOf())
             got(vpn, syn)
             r.send(packet(flags = 2, seq = 2))
-            r.dropped()
-            assertEquals(4, calls.get())
-            assertEquals(1, r.unresolved)
+            r.dropped(3)
+            assertEquals(3, calls.get())
+            assertEquals(2L, r.unresolved)
             assertFalse(r.accepts(packet(reply = true, flags = 18), 40, vpn))
+        }
+    }
+
+    @Test fun payloadSynCannotInheritTheNextOwnersDirectRoute() {
+        table.update(RouteRef(1, 3), false)
+        val synFromX = packet(flags = 2, seq = 8501).copyOf(44).also {
+            ByteBuffer.wrap(it).putShort(2, it.size.toShort()).putInt(40, 0x58585858)
+        }
+        // Control: X is blocked while its VPN route is unavailable.
+        router().use { r ->
+            r.send(synFromX)
+            r.dropped()
+        }
+        // X has closed its socket. A later lookup of the tuple would find Y.
+        val lookups = AtomicInteger()
+        router { _, _, _ -> if (lookups.incrementAndGet() == 1) -1 else 10003 }.use { r ->
+            r.send(synFromX)
+            r.dropped()
+            assertEquals(1, lookups.get())
+            assertEquals(1L, r.unresolved)
+            val synFromY = packet(flags = 2, seq = 9201)
+            r.send(synFromY)
+            got(direct, synFromY)
+            assertEquals(2, lookups.get())
+            assertEquals(1L, r.discarded)
+        }
+    }
+
+    @Test fun newSynOwnerAndEpochAreCapturedOnTheReaderBeforeQueueing() {
+        val reader = Thread.currentThread()
+        val newer = RouteRef(1, 4)
+        router { _, _, _ ->
+            assertSame(reader, Thread.currentThread())
+            if (calls.incrementAndGet() == 1) {
+                table.update(RouteRef(1, 3), false)
+                table.update(newer, true)
+            }
+            10001
+        }.use { r ->
+            val syn = packet(flags = 2)
+            r.send(syn)
+            assertEquals(1, calls.get())
+            r.dropped()
+            r.send(syn.copyOf())
+            got(newer, syn)
+            assertEquals(2, calls.get())
         }
     }
 
@@ -142,7 +194,7 @@ class FlowClassifierTest {
         }
     }
 
-    @Test fun establishedTcpDoesNotWaitForAnotherSynLookup() {
+    @Test fun synchronousSynLookupDoesNotHoldTheEstablishedTcpWriterLock() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
         val syn = packet(flags = 2)
@@ -157,14 +209,16 @@ class FlowClassifierTest {
         }.use { r ->
             r.send(syn)
             got(vpn, syn)
-            r.send(blocker)
-            assertTrue(entered.await(2, SECONDS))
+            val reader = kotlin.concurrent.thread { r.send(blocker) }
             try {
+                assertTrue(entered.await(2, SECONDS))
                 r.send(ack)
                 got(vpn, ack)
             } finally {
                 resume.countDown()
+                reader.join(2_000)
             }
+            assertFalse(reader.isAlive)
             got(vpn, blocker)
         }
     }
@@ -187,6 +241,55 @@ class FlowClassifierTest {
             r.submit(data, 29)
             data.fill(0)
             got(RouteRef(1, 4), packet(3333))
+        }
+    }
+
+    @Test fun policyRecheckBlocksNewPacketsRepliesAndThePendingWrite() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val writes = AtomicInteger()
+        val syn = packet(flags = 2)
+        val ack = packet(flags = 16)
+        val reply = packet(reply = true, flags = 16)
+        router(accept = {
+            if (writes.incrementAndGet() == 2) {
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+            }
+            true
+        }).use { r ->
+            r.send(syn)
+            got(vpn, syn)
+            r.send(ack)
+            try {
+                assertTrue(entered.await(2, SECONDS))
+                assertTrue(policy.revalidate {
+                    assertFalse(r.accepts(reply, reply.size, vpn))
+                    r.send(packet(2222))
+                    assertEquals(1, calls.get())
+                    resume.countDown()
+                    r.dropped(2)
+                    policy
+                })
+            } finally {
+                resume.countDown()
+            }
+            r.send(ack)
+            got(vpn, ack)
+            assertTrue(r.accepts(reply, reply.size, vpn))
+            assertEquals(1, calls.get())
+        }
+    }
+
+    @Test fun invalidatingPolicyDuringUdpReplyLookupPreventsDelivery() {
+        router { _, _, _ ->
+            if (calls.incrementAndGet() == 2) policy.invalidate()
+            10001
+        }.use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            assertEquals(2, calls.get())
         }
     }
 
@@ -479,11 +582,13 @@ class FlowClassifierTest {
     }
 
     @Test fun permissionLossStopsTheSession() {
-        router { _, _, _ -> throw SecurityException() }.use { r ->
-            r.send(packet())
-            assertEquals(Fault.VPN_READ, errors.poll(2, SECONDS))
-            r.send(packet())
-            assertTrue(sent.isEmpty())
+        for (first in listOf(packet(), packet(flags = 2))) {
+            router { _, _, _ -> throw SecurityException() }.use { r ->
+                r.send(first)
+                assertEquals(Fault.VPN_READ, errors.poll(2, SECONDS))
+                r.send(packet())
+                assertTrue(sent.isEmpty())
+            }
         }
     }
 
@@ -505,5 +610,45 @@ class FlowClassifierTest {
         assertNull(flows.current(udp))
         assertNull(flows.admit(udp, packet(), direct, 10003))
         assertNotNull(RouteFlows().admit(udp, packet(), direct, 10003))
+    }
+
+    @Test fun directRetryRequiresTheSameTcpBindingAndActivePolicy() {
+        router().use { r ->
+            owner.set(10003)
+            val syn = packet(flags = 2)
+            val reply = packet(flags = 18, reply = true)
+            r.send(syn)
+            got(direct, syn)
+            lateinit var first: RouteFlows.Binding
+            assertTrue(r.accepts(reply, 40, direct) { first = it })
+            assertTrue(r.canRetry(reply, 40, first))
+            val next = packet(flags = 2, seq = 7)
+            r.send(next)
+            got(direct, next)
+            assertFalse(r.canRetry(reply, 40, first))
+            lateinit var second: RouteFlows.Binding
+            assertTrue(r.accepts(reply, 40, direct) { second = it })
+            policy.invalidate()
+            assertFalse(r.canRetry(reply, 40, second))
+        }
+    }
+
+    @Test fun pendingResetCannotEraseAReplacementSyn() {
+        owner.set(10003)
+        router().use { r ->
+            val syn = packet(flags = 2)
+            r.send(syn)
+            got(direct, syn)
+            val reset = packet(reply = true, flags = 0x14)
+            assertTrue(r.accepts(reset, 40, direct) { binding ->
+                assertTrue(r.canRetry(reset, 40, binding))
+                val replacement = packet(flags = 2, seq = 70)
+                r.send(replacement)
+                got(direct, replacement)
+                assertFalse(r.canRetry(reset, 40, binding))
+            })
+            assertTrue(r.accepts(reset, 40, direct))
+            assertFalse(r.accepts(reset, 40, direct))
+        }
     }
 }

@@ -9,10 +9,28 @@ import java.util.Collections
 
 // One immutable snapshot for a sharing session. A new transfer must negotiate
 // its own table even when the selected packages and UIDs have not changed.
-internal class RoutePolicy(byUid: Map<Int, String>, packages: Set<String> = emptySet()) {
+internal class RoutePolicy(
+    byUid: Map<Int, String>, apps: Map<String, RouteAppIdentity> = emptyMap()
+) {
     private val rules = byUid.toMap()
-    val packages: Set<String> = Collections.unmodifiableSet(packages.toSet())
+    private val identities = apps.toMap()
+    val packages: Set<String> = Collections.unmodifiableSet(identities.keys)
     val requiredKeys: Set<String> = Collections.unmodifiableSet(setOf(APP_DIRECT_KEY) + rules.values)
+
+    // Only the service main thread changes this gate. A failed check never
+    // installs a new UID snapshot into an existing transfer.
+    @Volatile var usable = true
+        private set
+
+    fun invalidate() { usable = false }
+
+    fun revalidate(resolve: () -> RoutePolicy?): Boolean {
+        if (!usable) return false
+        usable = false
+        val fresh = try { resolve() } catch (_: Exception) { null }
+        usable = fresh != null && fresh.identities == identities && fresh.rules == rules
+        return usable
+    }
 
     fun keyFor(uid: Int): String {
         require(uid >= 0)
@@ -102,15 +120,16 @@ internal class AppRouteResolver(private val context: Context) {
         fun snapshot(rules: List<AppRouteRule>, lookup: (String) -> RouteAppIdentity): RoutePolicy {
             check(rules.isNotEmpty())
             val keys = mutableMapOf<Int, String>()
-            val packages = mutableSetOf<String>()
+            val apps = mutableMapOf<String, RouteAppIdentity>()
             for (rule in rules) {
-                check(packages.add(rule.packageName))
+                check(rule.packageName !in apps)
                 val app = lookup(rule.packageName)
                 check(app.matches(rule.signers))
+                apps[rule.packageName] = app
                 val previous = keys.put(app.uid, rule.key)
                 check(previous == null || previous == rule.key)
             }
-            return RoutePolicy(keys, packages)
+            return RoutePolicy(keys, apps)
         }
     }
 }

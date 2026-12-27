@@ -40,6 +40,7 @@ public final class VpnRelay implements Closeable {
 
     // Cap retained packet storage even when socket writes and ACKs stall.
     static final int MAX_PACKETS = 256;
+    // Separate TCP and UDP budgets keep one protocol from starving the other.
     static final int MAX_FLOWS = 64;
     private static final int BATCH = 32;
     private static final long TICK_MS = 250;
@@ -54,8 +55,10 @@ public final class VpnRelay implements Closeable {
     private volatile boolean failed;
     private volatile Selector selector;
 
-    // Only the selector thread touches the flow map, sockets and read buffer.
-    private final Map<Ipv4.Key, Flow> flows = new HashMap<>();
+    // Only the selector thread mutates the maps and increments the counter.
+    private final Map<Ipv4.Key, Flow> tcpFlows = new HashMap<>();
+    private final Map<Ipv4.Key, Flow> udpFlows = new HashMap<>();
+    private volatile long capacityDrops;
     private final ByteBuffer scratch = ByteBuffer.allocate(Ipv4.MTU);
 
     public VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure) {
@@ -70,6 +73,11 @@ public final class VpnRelay implements Closeable {
         worker = new Thread(this::run, "WGNI VPN relay");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    /** Packets dropped after enqueue because the protocol's flow table was full. */
+    public long capacityDrops() {
+        return capacityDrops;
     }
 
     /** Ownership of the exact, unprefixed TUN packet transfers on success only. */
@@ -139,9 +147,11 @@ public final class VpnRelay implements Closeable {
                 long sweep = now();
                 while (!stopped) {
                     checkValid();
-                    if (now() >= sweep) {
-                        maintain();
-                        sweep = now() + TICK_MS;
+                    long time = now();
+                    if (time >= sweep) {
+                        maintain(tcpFlows, time);
+                        maintain(udpFlows, time);
+                        sweep = time + TICK_MS;
                     }
                     // A busy peer cannot starve readable sockets or vice versa.
                     int handled = 0;
@@ -168,13 +178,13 @@ public final class VpnRelay implements Closeable {
                         } catch (IOException e) {
                             flow.aborted();
                         }
-                        if (!key.isValid()) flows.remove(flow.key);
+                        if (!key.isValid()) table(flow.key).remove(flow.key);
                     }
                 }
             } finally {
                 selector = null;
-                for (Flow flow : flows.values()) flow.close();
-                flows.clear();
+                closeFlows(tcpFlows);
+                closeFlows(udpFlows);
             }
         } catch (IOException | RuntimeException e) {
             // The first stop wins. An intentional close never signals failure.
@@ -184,8 +194,16 @@ public final class VpnRelay implements Closeable {
         }
     }
 
-    private void maintain() throws IOException {
-        long time = now();
+    private Map<Ipv4.Key, Flow> table(Ipv4.Key key) {
+        return key.protocol == Ipv4.TCP ? tcpFlows : udpFlows;
+    }
+
+    private static void closeFlows(Map<Ipv4.Key, Flow> flows) {
+        for (Flow flow : flows.values()) flow.close();
+        flows.clear();
+    }
+
+    private static void maintain(Map<Ipv4.Key, Flow> flows, long time) throws IOException {
         for (Iterator<Flow> it = flows.values().iterator(); it.hasNext();) {
             Flow flow = it.next();
             flow.maintain(time);
@@ -195,11 +213,15 @@ public final class VpnRelay implements Closeable {
 
     private void route(Ipv4 packet) {
         checkValid();
+        Map<Ipv4.Key, Flow> flows = table(packet.key);
         Flow flow = flows.get(packet.key);
         try {
             if (flow == null) {
-                if (flows.size() >= MAX_FLOWS) return;
                 if (packet.key.protocol == Ipv4.TCP && !packet.openingSyn()) return;
+                if (flows.size() >= MAX_FLOWS) {
+                    capacityDrops++;
+                    return;
+                }
                 flow = create(packet);
                 flows.put(packet.key, flow);
             }

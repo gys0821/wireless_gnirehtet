@@ -2,11 +2,10 @@ package io.github.gys0821.wgni
 
 import java.io.Closeable
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicLong
 
-// Pin the available epochs before lookup. A UDP datagram has no connection
-// identifier linking it to a later owner of the same ports.
+// Pin the available epochs before lookup. The owner of a socket tuple
+// can change while a datagram or a data-bearing SYN waits in the queue.
 internal class FlowClassifier(
     private val receiver: ReceiverRoutes,
     private val routes: RouteTable,
@@ -15,14 +14,13 @@ internal class FlowClassifier(
     private val nanoTime: () -> Long = receiver.nanoTime
 ) : Closeable {
     private class Pending(
-        val data: ByteArray, val ready: Map<String, RouteRef>, val start: Long, val udpUid: Int?
+        val data: ByteArray, val ready: Map<String, RouteRef>, val start: Long, val owner: Int?
     ) {
         var cancelled = false
     }
-    private val owners = Executors.newSingleThreadScheduledExecutor { Thread(it, "WGNI app owners") }
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "WGNI app packets") }
     private val queues = mutableMapOf<FlowKey, ArrayDeque<Pending>>()
-    private val flows = RouteFlows()
+    private val flows = routes.flows
     private var packets = 0
     private var bytes = 0
     @Volatile private var closed = false
@@ -33,6 +31,10 @@ internal class FlowClassifier(
 
     fun submit(packet: ByteArray, size: Int) {
         if (closed) return
+        if (!receiver.policy.usable) {
+            drops.incrementAndGet()
+            return
+        }
         val start = nanoTime()
         val key = FlowKey.parse(packet, size)
         if (key == null) {
@@ -40,38 +42,44 @@ internal class FlowClassifier(
             return
         }
         val ready = routes.readyRoutes(key.protocol)
-        // Look up UDP on the TUN read path, outside all locks. Never let a
-        // worker backlog or a second lookup reassign an earlier datagram.
-        val udpUid = if (key.protocol == 17) {
+        // Do the lookup on the TUN reader outside all locks. Only another
+        // packet from the kernel may retry an unresolved connection.
+        val udp = key.protocol == 17
+        val owner = if (udp || (key.opens(packet) && needsSynOwner(key, packet))) {
             val uid = try { key.owner(receiver.owner) } catch (e: Exception) {
                 stop(Fault.VPN_READ, e)
                 return
             }
-            if (uid < 0 || !flows.checkUdpOwner(key, uid)) {
+            if (uid < 0 || (udp && !flows.checkUdpOwner(key, uid))) {
                 if (uid < 0) unknown.incrementAndGet()
                 drops.incrementAndGet()
                 return
             }
             uid
         } else null
-        enqueue(key, packet, size, ready, start, udpUid)
+        enqueue(key, packet, size, ready, start, owner)
+    }
+
+    // Retire an earlier connection before the lookup, even if this SYN
+    // has no owner, is blocked, expires or cannot be queued.
+    @Synchronized private fun needsSynOwner(key: FlowKey, packet: ByteArray): Boolean {
+        val seq = key.tcpSequence(packet)
+        val queue = queues[key]
+        if (queue?.any { !it.cancelled && key.opens(it.data) && key.tcpSequence(it.data) != seq } == true) {
+            queue.forEach { it.cancelled = true }
+        }
+        val previous = flows.current(key) ?: return true
+        if (previous.initialSeq == seq) return false
+        flows.remove(key, previous)
+        return true
     }
 
     @Synchronized private fun enqueue(
         key: FlowKey, packet: ByteArray, size: Int,
-        ready: Map<String, RouteRef>, start: Long, udpUid: Int?
+        ready: Map<String, RouteRef>, start: Long, owner: Int?
     ) {
         if (closed) return
         val queue = queues[key]
-        if (key.protocol == 6 && key.opens(packet)) {
-            // Invalidate an older connection even if this SYN is blocked,
-            // expires or cannot be queued. Do not mix two pending opens.
-            val seq = key.tcpSequence(packet)
-            if (queue?.any { !it.cancelled && key.opens(it.data) && key.tcpSequence(it.data) != seq } == true) {
-                queue.forEach { it.cancelled = true }
-            }
-            flows.current(key)?.let { if (it.initialSeq != seq) flows.remove(key, it) }
-        }
         if (packets >= 256 || bytes + size > 512 * 1024 || (queue?.size ?: 0) >= 8) {
             drops.incrementAndGet()
             // Established TCP can retransmit the excess packet. Keep both
@@ -81,7 +89,7 @@ internal class FlowClassifier(
             forgetTcp(key)
             return
         }
-        val entry = Pending(packet.copyOf(size), ready, start, udpUid)
+        val entry = Pending(packet.copyOf(size), ready, start, owner)
         packets++
         bytes += size
         if (queue == null) {
@@ -94,20 +102,12 @@ internal class FlowClassifier(
         if (key.protocol == 6) flows.current(key)?.let { flows.remove(key, it) }
     }
 
-    private fun discard(key: FlowKey, queue: ArrayDeque<Pending>) {
-        queues.remove(key)
-        drops.addAndGet(queue.size.toLong())
-        packets -= queue.size
-        for (item in queue) bytes -= item.data.size
-        if (queue.any { key.resets(it.data) }) forgetTcp(key)
-    }
-
     @Synchronized private fun live(item: Pending) =
         !closed && !item.cancelled && nanoTime() - item.start < 100_000_000L
 
     @Synchronized private fun pending(key: FlowKey, item: Pending): Boolean {
         if (queues[key]?.first() !== item) return false
-        if (live(item)) return true
+        if (live(item) && receiver.policy.usable) return true
         advance(key, item, false)
         return false
     }
@@ -132,39 +132,17 @@ internal class FlowClassifier(
         if (next == null) queues.remove(key) else dispatch(key, next)
     }
 
-    // Only the head runs. Both workers share the same packet/byte limits,
-    // but a slow SYN owner lookup cannot block an established TCP stream.
+    // Only the head runs. Pending packets keep their original owner and epoch.
     private fun dispatch(key: FlowKey, item: Pending) {
-        if (key.protocol == 6 && key.opens(item.data) && flows.current(key) == null)
-            owners.execute { lookupSyn(key, item) }
-        else writer.execute { forward(key, item, item.udpUid) }
+        writer.execute { forward(key, item) }
     }
 
-    private fun lookupSyn(key: FlowKey, item: Pending, retry: Boolean = false) {
-        if (!pending(key, item)) return
-        val uid = try { key.owner(receiver.owner) } catch (e: Exception) {
-            stop(Fault.VPN_READ, e)
-            return
-        }
-        synchronized(this) {
-            if (!pending(key, item)) return
-            when {
-                uid >= 0 -> writer.execute { forward(key, item, uid) }
-                !retry -> owners.schedule({ lookupSyn(key, item, true) }, 20, MILLISECONDS)
-                else -> {
-                    unknown.incrementAndGet()
-                    discard(key, queues.getValue(key))
-                }
-            }
-        }
-    }
-
-    private fun forward(key: FlowKey, item: Pending, owner: Int?) {
+    private fun forward(key: FlowKey, item: Pending) {
         try {
             if (!pending(key, item)) return
             val data = item.data
             // Only an owner-checked SYN can bootstrap TCP state.
-            val uid = owner ?: flows.current(key)?.uid ?: return advance(key, item, false)
+            val uid = item.owner ?: flows.current(key)?.uid ?: return advance(key, item, false)
             val routeKey = receiver.policy.keyFor(uid)
             val ref = item.ready[routeKey]
             if (ref == null || !routes.permits(ref, key.protocol)) {
@@ -172,7 +150,8 @@ internal class FlowClassifier(
             }
             val binding = flows.admit(key, data, ref, uid) ?: return advance(key, item, false)
             val sent = write(data, ref) {
-                live(item) && flows.current(key) === binding && routes.permits(ref, key.protocol)
+                live(item) && flows.current(key) === binding && routes.permits(ref, key.protocol) &&
+                    receiver.policy.usable
             }
             if (sent) flows.observe(key, binding, data, reply = false)
             else flows.rejected(key, binding, data)
@@ -184,8 +163,10 @@ internal class FlowClassifier(
 
     // Recheck the destination owner of delayed UDP responses as well. The
     // kernel may have reassigned the port before the new app sent a packet.
-    fun accepts(packet: ByteArray, size: Int, ref: RouteRef): Boolean {
-        if (closed) return false
+    inline fun accepts(
+        packet: ByteArray, size: Int, ref: RouteRef, deliver: (RouteFlows.Binding) -> Unit = {}
+    ): Boolean {
+        if (closed || !receiver.policy.usable) return false
         val key = FlowKey.parse(packet, size, reply = true) ?: return false
         val binding = flows.current(key) ?: return false
         if (binding.ref != ref || !routes.permits(ref, key.protocol)) return false
@@ -199,9 +180,23 @@ internal class FlowClassifier(
                 return false
             }
         }
-        if (closed || flows.current(key) !== binding || !routes.permits(ref, key.protocol)) return false
-        flows.observe(key, binding, packet, reply = true)
+        if (closed || flows.current(key) !== binding || !routes.permits(ref, key.protocol) ||
+            !receiver.policy.usable) return false
+        // Keep a reset eligible for the same bounded TUN retry as data.
+        // observe checks identity, so an intervening SYN cannot be removed.
+        try {
+            deliver(binding)
+        } finally {
+            flows.observe(key, binding, packet, reply = true)
+        }
         return true
+    }
+
+    // A delayed Direct write is valid only for the exact original TCP binding.
+    fun canRetry(packet: ByteArray, size: Int, binding: RouteFlows.Binding): Boolean {
+        if (closed || !receiver.policy.usable || binding.ref.id != 0) return false
+        val key = FlowKey.parse(packet, size, reply = true) ?: return false
+        return key.protocol == 6 && routes.permits(binding.ref, 6) && flows.current(key) === binding
     }
 
     private fun stop(fault: Fault, error: Exception) {
@@ -216,7 +211,6 @@ internal class FlowClassifier(
         queues.clear()
         packets = 0
         bytes = 0
-        owners.shutdownNow()
         writer.shutdownNow()
     }
 }

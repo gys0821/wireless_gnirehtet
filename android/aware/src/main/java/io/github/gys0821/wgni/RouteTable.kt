@@ -5,10 +5,17 @@ import java.util.Collections
 
 internal data class RouteSample(val ready: Boolean, val sent: Long, val received: Long)
 
+internal fun RouteGrant.supports(protocol: Int) = when (protocol) {
+    6 -> caps and 1 != 0
+    17 -> caps and 2 != 0
+    else -> false
+}
+
 // One immutable grant set per attempt. A grant alone never makes a route ready.
 internal class RouteTable(grants: List<RouteGrant>) {
     val grants: List<RouteGrant> = Collections.unmodifiableList(ArrayList(grants))
     init { RouteHandshake.checkGrants(this.grants) }
+    val flows = RouteFlows(this.grants)
 
     private class Entry(val grant: RouteGrant) {
         var current: RouteRef? = null
@@ -16,14 +23,7 @@ internal class RouteTable(grants: List<RouteGrant>) {
         var sent = 0L
         var received = 0L
 
-        fun usable(protocol: Int): RouteRef? {
-            val bit = when (protocol) {
-                6 -> 1
-                17 -> 2
-                else -> return null
-            }
-            return if (ready && grant.caps and bit != 0) current else null
-        }
+        fun usable(protocol: Int) = if (ready && grant.supports(protocol)) current else null
     }
 
     private val byId = this.grants.associate { it.id to Entry(it) }
@@ -68,6 +68,9 @@ internal class RouteTable(grants: List<RouteGrant>) {
     @Synchronized fun update(ref: RouteRef, ready: Boolean): Boolean {
         if (!advances(ref, ready)) return false
         val entry = byId.getValue(ref.id)
+        // Retire old flows before publishing a new snapshot. Lock order is
+        // table then flows. The flow store never calls back into this table.
+        flows.routeChanged(ref, ready)
         entry.current = ref
         entry.ready = ready
         tcp = snapshot(6)

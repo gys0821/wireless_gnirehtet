@@ -23,7 +23,7 @@ internal class RelayMux(
     private class Slot(val grant: RouteGrant) {
         @Volatile var active: RouteConnector? = null
         var watch: Closeable? = null
-        var revision = 0L
+        @Volatile var revision = 0L
         var epoch = 1L
         val replies = ArrayBlockingQueue<Reply>(64)
         val output = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(64),
@@ -32,7 +32,7 @@ internal class RelayMux(
 
     private val slots = routes.grants.associate { it.id to Slot(it) }
     private val order = slots.values.toList()
-    private val flows = RouteFlows()
+    private val flows = routes.flows
     private val drops = AtomicLong()
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "WGNI route responses") }
     private val draining = AtomicBoolean()
@@ -85,7 +85,7 @@ internal class RelayMux(
     private fun enable(slot: Slot, source: RouteSource, revision: Long) {
         val opener = synchronized(this) {
             if (slot.active != null || closed || slot.revision != revision) return
-            source.capture() ?: return
+            source.capture { !closed && slot.revision == revision } ?: return
         }
         val ref = advance(slot)
         // Binding can call Android services. Keep the shared response writer
