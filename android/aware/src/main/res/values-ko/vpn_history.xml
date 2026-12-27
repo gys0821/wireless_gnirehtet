@@ -1,4 +1,9 @@
 <resources>
+    <string name="log_vpn_auto_reapproved">VPN 공유 자동 재승인</string>
+    <string name="vpn_auto_active">이번 공유에서 VPN 자동 재승인이 켜져 있습니다.</string>
+    <string name="vpn_auto_pending">복구된 VPN을 확인하고 있습니다. 경로가 준비될 때까지 선택 앱은 차단됩니다.</string>
+    <string name="vpn_auto_waiting">승인 조건에 맞는 VPN이 다시 연결되면 자동으로 재승인합니다. 그동안 선택 앱은 차단됩니다.</string>
+    <string name="vpn_auto_manual">VPN 조건이 달라졌거나 재검사에 실패했습니다. 현재 VPN을 확인하세요. 직접 허용하면 이번 공유의 자동 재승인은 꺼집니다.</string>
     <string name="log_vpn_blocked">앱별 VPN 차단</string>
     <string name="log_vpn_reapproved">VPN 공유 다시 허용</string>
     <string name="vpn_history_rechecking">A에서 VPN 공유를 다시 허용했습니다. VPN 확인이 끝나고 경로가 준비되면 B에서 선택한 앱이 통신할 수 있습니다.</string>

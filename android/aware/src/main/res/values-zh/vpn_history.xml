@@ -1,4 +1,9 @@
 <resources>
+    <string name="log_vpn_auto_reapproved">已自动重新批准 VPN 共享</string>
+    <string name="vpn_auto_active">本次共享已开启 VPN 自动重新批准。</string>
+    <string name="vpn_auto_pending">正在检查已恢复的 VPN。路由就绪前，所选应用的流量仍会被阻止。</string>
+    <string name="vpn_auto_waiting">正在等待符合条件的 VPN 重新连接。所选应用的流量仍会被阻止。</string>
+    <string name="vpn_auto_manual">VPN 已更改或无法验证。请先检查当前 VPN。手动允许后，本次共享将关闭自动重新批准。</string>
     <string name="log_vpn_blocked">按应用分流的 VPN 路径已被阻止</string>
     <string name="log_vpn_reapproved">已重新授权共享 VPN</string>
     <string name="vpn_history_rechecking">A 已重新授权共享 VPN。VPN 检查通过且路径就绪后，B 上选定的应用即可通信。</string>

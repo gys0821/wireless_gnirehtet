@@ -1,0 +1,13 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:importantForAutofill="noExcludeDescendants">
+    <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
+        <TextView style="@style/Body" android:text="@string/app_routes_confirm"/>
+        <CheckBox android:id="@+id/app_route_auto_reapprove" style="@style/Option"
+            android:text="@string/app_routes_auto_reapprove" android:checked="false"
+            android:layout_marginTop="12dp" android:saveEnabled="false"/>
+        <TextView style="@style/Body" android:text="@string/app_routes_auto_warning"
+            android:layout_marginTop="8dp"/>
+    </LinearLayout>
+</ScrollView>

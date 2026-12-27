@@ -3,7 +3,9 @@
     <string name="app_routes_aware">此预览版要求两台设备均选择 Wi-Fi Aware。自动模式和蓝牙不支持按应用使用 VPN。</string>
     <string name="app_routes_allow">允许 B 请求按应用使用 VPN</string>
     <string name="app_routes_provider_note">仅允许受信任的 B。B 可以通过 VPN 访问内网，A 无法确认发出请求的应用。请将此 WGNI 应用加入外部 VPN，并排除 Termux。</string>
-    <string name="app_routes_confirm">允许 B 使用当前 Android VPN 吗？请先核对 A 的 VPN 和服务器。若 VPN 断开或更换，所选应用将被阻止，直到您在 A 的“诊断”中重新授权。</string>
+    <string name="app_routes_confirm">允许 B 使用当前 Android VPN 吗？请先核对 A 的 VPN 和服务器。默认情况下，VPN 重新连接后需要在 A 的“诊断”中重新授权。</string>
+    <string name="app_routes_auto_reapprove">仅在本次共享期间自动重新授权 VPN</string>
+    <string name="app_routes_auto_warning">如果 Android 隐藏了 VPN 应用的身份信息，覆盖相同 IPv4 地址范围的其他 VPN 也可能自动获得授权。</string>
     <string name="app_routes_no_vpn">未检测到已连接的 VPN，目前只能使用普通网络。要解除对所选应用的限制，请在 A 上连接 VPN 并在“诊断”中授权。</string>
     <string name="app_routes_wait_vpn">B 上所选应用的网络访问已被阻止。请在 A 上连接允许 WGNI 使用的 VPN。</string>
     <string name="app_routes_restored_vpn">之前授权的 VPN 已恢复。重新授权前，B 上所选应用的网络访问仍会被阻止。</string>

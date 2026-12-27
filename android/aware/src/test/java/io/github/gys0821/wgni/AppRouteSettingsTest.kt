@@ -139,7 +139,7 @@ class AppRouteSettingsTest {
         settings.pause().stop().destroy()
     }
 
-    @Test fun providerPermissionIsScopedToTheVpnAtTheTimeOfThePrompt() {
+    private fun prepareProvider() {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
         shadowOf(requireNotNull(app.getSystemService(WifiAwareManager::class.java))).setAvailable(true)
         shadowOf(app).grantPermissions(android.Manifest.permission.NEARBY_WIFI_DEVICES)
@@ -147,12 +147,17 @@ class AppRouteSettingsTest {
         store.setProviderAllowed(true)
         val key = KeyGenerator.getInstance("AES").generateKey()
         FixedCodes(app) { key }.save(true, PairCode.generate())
+    }
+
+    @Test fun providerPermissionIsScopedToTheVpnAtTheTimeOfThePrompt() {
+        prepareProvider()
         val home = Robolectric.buildActivity(MainActivity::class.java).setup()
         val start = home.get().findViewById<Button>(R.id.toggle)
         assertTrue(start.isEnabled)
         start.performClick()
         if (BuildConfig.APP_ROUTES) {
             assertNull(shadowOf(app).nextStartedService)
+            assertNull(ShadowAlertDialog.getLatestAlertDialog().findViewById<CheckBox>(R.id.app_route_auto_reapprove))
             chooseDialogButton(AlertDialog.BUTTON_NEGATIVE)
             assertNull(shadowOf(app).nextStartedService)
             start.performClick()
@@ -163,12 +168,64 @@ class AppRouteSettingsTest {
             shadowOf(cm).setNetworkCapabilities(path, caps)
             // A VPN appeared after the confirmation was shown. It has no grant.
             chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
-            assertEquals(0L, shadowOf(app).nextStartedService.getLongExtra("appRouteVpnHandle", -1L))
+            val noVpn = shadowOf(app).nextStartedService
+            assertEquals(0L, noVpn.getLongExtra("appRouteVpnHandle", -1L))
+            assertFalse(noVpn.hasExtra("appRouteAutoReapprove"))
             Link.show(R.string.idle)
             start.performClick()
             chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
             assertEquals(path.networkHandle, shadowOf(app).nextStartedService.getLongExtra("appRouteVpnHandle", -1L))
         } else assertFalse(shadowOf(app).nextStartedService.hasExtra("appRouteVpnHandle"))
+        home.pause().stop().destroy()
+    }
+
+    @Test fun providerAutoReapprovalNeedsAnExplicitOptInForEachSessionWithTheSameVpnStillActive() {
+        if (!BuildConfig.APP_ROUTES) return
+        prepareProvider()
+        val cm = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
+        // The default Robolectric mobile network has handle 0 (no grant).
+        @Suppress("DEPRECATION")
+        val info = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_VPN, 0, true, true)
+        shadowOf(cm).setActiveNetworkInfo(info)
+        val path = requireNotNull(cm.activeNetwork)
+        assertNotEquals(0L, path.networkHandle)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        shadowOf(cm).setNetworkCapabilities(path, caps)
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val start = home.get().findViewById<Button>(R.id.toggle)
+        fun prompt(): CheckBox {
+            assertTrue(start.performClick())
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val auto = requireNotNull(dialog.findViewById<CheckBox>(R.id.app_route_auto_reapprove))
+            assertFalse(auto.isChecked)
+            assertFalse(auto.isSaveEnabled)
+            return auto
+        }
+
+        prompt().performClick()
+        chooseDialogButton(AlertDialog.BUTTON_NEGATIVE)
+        assertNull(shadowOf(app).nextStartedService)
+
+        prompt()
+        chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
+        val manual = shadowOf(app).nextStartedService
+        assertEquals(path.networkHandle, manual.getLongExtra("appRouteVpnHandle", -1L))
+        assertFalse(manual.hasExtra("appRouteAutoReapprove"))
+        Link.show(R.string.idle)
+
+        prompt().performClick()
+        chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
+        val optedIn = shadowOf(app).nextStartedService
+        assertEquals(path.networkHandle, optedIn.getLongExtra("appRouteVpnHandle", -1L))
+        assertTrue(optedIn.getBooleanExtra("appRouteAutoReapprove", false))
+        Link.show(R.string.idle)
+
+        prompt().performClick()
+        shadowOf(cm).setNetworkCapabilities(path, ShadowNetworkCapabilities.newInstance())
+        chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
+        assertNull(shadowOf(app).nextStartedService)
         home.pause().stop().destroy()
     }
 

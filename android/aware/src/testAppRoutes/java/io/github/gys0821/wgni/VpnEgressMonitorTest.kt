@@ -17,6 +17,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -44,12 +45,14 @@ class VpnEgressMonitorTest {
         var link: LinkProperties? = null
         @Implementation fun getNetworkCapabilities(network: Network) = caps?.takeIf { current == network }
         @Implementation fun getLinkProperties(network: Network) = link?.takeIf { current == network }
+        var beforeRead: () -> Unit = {}
         var denyRead = false
         var denyWatch = false
         var callback: ConnectivityManager.NetworkCallback? = null
         var removed = 0
 
         @Implementation fun getActiveNetwork(): Network? {
+            beforeRead()
             if (denyRead) throw SecurityException()
             return current
         }
@@ -469,6 +472,209 @@ class VpnEgressMonitorTest {
         callback.ready(network, link)
     }
 
+    private val main get() = shadowOf(android.os.Looper.getMainLooper())
+    private fun automatic(handle: Long = vpn.networkHandle) =
+        VpnEgressMonitor(cm, handle, autoReapprove = true).also { it.watch(states::add) }
+
+    @Test fun automaticRecoveryRequiresAnInitiallyConfirmedAndUsableVpn() {
+        for (handle in listOf(0L, replacement.networkHandle, vpn.networkHandle)) {
+            automatic(handle).use { source ->
+                if (handle == vpn.networkHandle) {
+                    callback.onAvailable(vpn)
+                    callback.onLost(vpn) // Never established the original scope.
+                }
+                available()
+                main.idleFor(30, SECONDS)
+                assertFalse(source.automatic)
+                source.assertBlocked()
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+                callback.onLost(vpn)
+                available()
+                main.idleFor(30, SECONDS)
+                source.assertBlocked()
+            }
+        }
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun automatedConsentUsesExactCoverageEvenAcrossHandleChangesAndRepeatedLoss() {
+        val partial = routes(listOf("127.0.0.0" to 8))
+        val split = routes(listOf("127.128.0.0" to 9, "127.0.0.0" to 9))
+        automatic().use { source ->
+            available(link = partial)
+            val stale = checkNotNull(source.capture())
+            available(replacement, routes(listOf("192.0.2.0" to 24)))
+            callback.onLost(vpn) // Late callback after Android changed default.
+            main.idleFor(10, SECONDS)
+            val prompt = checkNotNull(source.status()?.candidate)
+            source.assertBlocked()
+            available(replacement, routes()) // A superset also requires a person.
+            main.idleFor(10, SECONDS)
+            source.assertBlocked()
+            available(replacement, split)
+            assertFalse(source.approve(prompt))
+            assertNull(source.status()?.candidate)
+            main.idleFor(1, SECONDS)
+            assertNull(source.status())
+            assertThrows(IllegalStateException::class.java) { stale.open(ref, {}, {}) }
+            source.connector().close()
+            repeat(5) {
+                callback.onLost(replacement)
+                available(replacement, partial)
+                main.idleFor(1, SECONDS)
+                assertNull(source.status())
+                source.connector().close()
+            }
+            assertEquals(7, states.count { it })
+        }
+    }
+
+    @Test fun differentOrRedactedOwnerAndManualOverrideCannotTransferAutomaticPermission() {
+        fun owner(uid: Int) = caps().also { ReflectionHelpers.setField(it, "mOwnerUid", uid) }
+        fun connected(uid: Int) {
+            val caps = owner(uid)
+            networks.caps = caps
+            networks.link = routes()
+            callback.onAvailable(vpn)
+            callback.onCapabilitiesChanged(vpn, caps)
+            callback.onLinkPropertiesChanged(vpn, checkNotNull(networks.link))
+            callback.onBlockedStatusChanged(vpn, false)
+        }
+        automatic().use { source ->
+            connected(11001)
+            source.connector().close()
+            callback.onLost(vpn)
+            connected(-1)
+            main.idleFor(10, SECONDS)
+            source.assertBlocked()
+            connected(11001)
+            networks.caps = owner(11002) // Live state changed before the callback.
+            main.idleFor(1, SECONDS)
+            source.assertBlocked()
+            connected(11002)
+            main.idleFor(15, SECONDS)
+            source.assertBlocked()
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            assertFalse(source.automatic)
+            callback.onLost(vpn)
+            connected(11001)
+            main.idleFor(20, SECONDS)
+            source.assertBlocked()
+        }
+    }
+
+    @Test fun unstableVpnOrStoppedSharingCancelsTheScheduledCheck() {
+        val source = automatic()
+        source.use {
+            available()
+            callback.onLost(vpn)
+            available()
+            main.idleFor(800, MILLISECONDS)
+            callback.onBlockedStatusChanged(vpn, true)
+            main.idleFor(2, SECONDS)
+            source.assertBlocked()
+            callback.onBlockedStatusChanged(vpn, false)
+            main.idleFor(800, MILLISECONDS)
+            callback.onCapabilitiesChanged(vpn, caps(internet = false))
+            available()
+            main.idleFor(800, MILLISECONDS)
+            source.assertBlocked()
+            assertTrue(checkNotNull(source.status()).autoPending)
+            source.stopAutomatic()
+            main.idleFor(2, SECONDS)
+            source.assertBlocked()
+        }
+        automatic().use {
+            available()
+            callback.onLost(vpn)
+            available()
+        }
+        main.idleFor(20, SECONDS)
+        assertEquals(listOf(false, true, false, false, true, false), states)
+        assertNull(networks.callback)
+    }
+
+    @Test fun liveReadsRetryWithBackoffAndStopOnPersistentMismatch() {
+        automatic().use { source ->
+            available()
+            callback.onLost(vpn)
+            available()
+            networks.denyRead = true
+            main.idleFor(1, SECONDS)
+            networks.denyRead = false
+            source.assertBlocked()
+            main.idleFor(1, SECONDS)
+            source.assertBlocked()
+            main.idleFor(1, SECONDS)
+            source.connector().close()
+            callback.onLost(vpn)
+            available()
+            networks.link = routes(listOf("192.0.2.0" to 24))
+            main.idleFor(14, SECONDS)
+            assertTrue(checkNotNull(source.status()).autoPending)
+            main.idleFor(1, SECONDS)
+            assertNotNull(source.status()?.candidate)
+            available() // No material change, even if the live read now matches.
+            main.idleFor(30, SECONDS)
+            source.assertBlocked()
+            callback.onLost(vpn)
+            available()
+            main.idleFor(1, SECONDS)
+            source.connector().close()
+        }
+    }
+
+    @Test fun networkLossDuringTheLiveReadCannotApplyAnOldCheckToANewObservation() {
+        automatic().use { source ->
+            available()
+            callback.onLost(vpn)
+            available()
+            networks.beforeRead = {
+                networks.beforeRead = {}
+                callback.onLost(vpn)
+                available()
+            }
+            main.idleFor(1, SECONDS)
+            source.assertBlocked()
+            assertTrue(checkNotNull(source.status()).autoPending)
+            main.idleFor(1, SECONDS)
+            source.connector().close()
+            assertEquals(listOf(false, true, false, true), states)
+        }
+    }
+
+    @Test fun unrelatedFailuresAfterStableBindingsGetIndependentRetryBudgets() {
+        automatic().use { source ->
+            available()
+            repeat(6) {
+                bound.onBind = { throw IOException("temporarily unavailable") }
+                assertThrows(IOException::class.java) { source.connector() }
+                bound.onBind = {}
+                main.idleFor(1, SECONDS)
+                source.connector().use { main.idleFor(30, SECONDS) }
+            }
+        }
+    }
+
+    @Test fun failedBindAfterAutomaticApprovalCannotLoopOrUseUnboundSockets() {
+        automatic().use { source ->
+            available()
+            bound.onBind = { throw IOException("blocked") }
+            for (delay in listOf(1L, 2L, 4L, 8L)) {
+                assertThrows(IOException::class.java) { source.connector() }
+                source.assertBlocked()
+                main.idleFor(delay, SECONDS)
+            }
+            assertThrows(IOException::class.java) { source.connector() }
+            main.idleFor(30, SECONDS)
+            source.assertBlocked()
+            assertNotNull(source.status()?.candidate)
+            assertTrue(bound.allClosed())
+            assertEquals(5, bound.tcp.size)
+            assertTrue(bound.udp.isEmpty())
+        }
+    }
+
     @Test @Config(sdk = [30, 35])
     fun aLostGrantRequiresNewConsentEvenBeforeBConnects() {
         val log = mutableListOf<VpnRouteEvent>()
@@ -623,8 +829,12 @@ class VpnEgressMonitorTest {
     }
 
     @Test @Config(sdk = [30, 35])
-    fun blockedTcpNeverConnectsAndFreshTcpWorksOnlyAfterConsentAndBinding() {
-        monitor().use { source ->
+    fun blockedTcpNeverConnectsAndFreshTcpWorksOnlyAfterConsentAndBinding() = tcpRecovery(false)
+
+    @Test fun automatedRecoveryRequiresFreshTcpBoundToTheVpn() = tcpRecovery(true)
+
+    private fun tcpRecovery(auto: Boolean) {
+        (if (auto) automatic() else monitor()).use { source ->
             available()
             val previous = source.connector()
             callback.onLost(vpn)
@@ -636,7 +846,8 @@ class VpnEgressMonitorTest {
                 source.assertBlocked()
                 server.soTimeout = 150
                 assertThrows(SocketTimeoutException::class.java) { server.accept().close() }
-                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+                if (auto) main.idleFor(1, SECONDS)
+                else assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
                 assertFalse(previous.trySend(request))
                 source.open(RouteRef(1, 4), { responses.add(it) }, { fail() }).use { fresh ->
                     server.soTimeout = 3000

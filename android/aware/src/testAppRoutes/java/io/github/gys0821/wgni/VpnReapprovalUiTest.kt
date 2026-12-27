@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [35])
 class VpnReapprovalUiTest {
     private class Approval : VpnReapproval {
+        override var automatic = false
         var state: VpnRecoveryState? = null
         val calls = mutableListOf<VpnCandidate>()
         override fun status() = state?.copy()
@@ -68,6 +69,21 @@ class VpnReapprovalUiTest {
     private fun AlertDialog.click(which: Int = AlertDialog.BUTTON_POSITIVE) {
         getButton(which).performClick()
         main.idle()
+    }
+
+    @Test fun automaticStatusShowsWhenManualActionIsNeeded() {
+        approval.automatic = true
+        fun checkState(state: VpnRecoveryState?, label: Int, visible: Boolean = false) {
+            approval.state = state
+            refresh()
+            assertEquals(screen.getString(label), status.text.toString())
+            assertEquals(if (visible) View.VISIBLE else View.GONE, button.visibility)
+        }
+        checkState(null, R.string.vpn_auto_active)
+        checkState(VpnRecoveryState(null, false), R.string.vpn_auto_waiting)
+        checkState(VpnRecoveryState(null, false, autoPending = true), R.string.vpn_auto_pending)
+        checkState(VpnRecoveryState(VpnCandidate(), true), R.string.vpn_auto_manual, visible = true)
+        assertTrue(approval.calls.isEmpty())
     }
 
     @Test fun onlyAnExplicitApprovalUnblocksTheCurrentCandidate() {

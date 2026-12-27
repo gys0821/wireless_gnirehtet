@@ -71,8 +71,13 @@ class DiagnosticsActivity : WgniActivity() {
         val owner = approvalSource()
         val state = owner?.status()
         if (confirmation?.matches(owner, state) == false) dismissVpn()
+        val automatic = owner?.automatic == true
         val message = when {
+            state == null && automatic -> getString(R.string.vpn_auto_active)
             state == null -> null
+            state.autoPending -> getString(R.string.vpn_auto_pending)
+            automatic && state.candidate == null -> getString(R.string.vpn_auto_waiting)
+            automatic -> getString(R.string.vpn_auto_manual)
             state.candidate == null -> getString(R.string.app_routes_wait_vpn)
             state.sameNetwork -> getString(R.string.app_routes_restored_vpn)
             else -> getString(R.string.app_routes_new_vpn)

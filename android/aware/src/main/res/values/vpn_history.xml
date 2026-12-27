@@ -1,4 +1,9 @@
 <resources>
+    <string name="log_vpn_auto_reapproved">VPN sharing automatically reapproved</string>
+    <string name="vpn_auto_active">Automatic VPN reapproval is on for this session.</string>
+    <string name="vpn_auto_pending">Checking the restored VPN. Selected apps stay blocked until the route is ready.</string>
+    <string name="vpn_auto_waiting">Waiting for a matching VPN to reconnect. Selected apps stay blocked.</string>
+    <string name="vpn_auto_manual">The VPN changed or could not be verified. Check it before allowing access. Manual approval turns off automatic reapproval for this session.</string>
     <string name="log_vpn_blocked">Per-app VPN blocked</string>
     <string name="log_vpn_reapproved">VPN sharing approved again</string>
     <string name="vpn_history_rechecking">A accepted the new approval. Selected apps on B can send traffic once the VPN checks pass.</string>

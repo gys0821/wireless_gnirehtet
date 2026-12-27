@@ -522,17 +522,31 @@ class MainActivity : WgniActivity() {
             // Confirm this exact VPN before every sharing session. A replacement
             // Network cannot inherit consent while the dialog is on screen.
             val cm = getSystemService(ConnectivityManager::class.java)
-            val handle = cm?.activeNetwork?.takeIf {
+            fun currentVpn() = cm?.activeNetwork?.takeIf {
                 cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }?.networkHandle ?: 0L
-            val note = if (handle == 0L) R.string.app_routes_no_vpn else R.string.app_routes_confirm
-            showChooser(AlertDialog.Builder(this).setTitle(R.string.app_routes_title)
-                .setMessage(note)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.allow) { _, _ ->
-                    if (Link.canEditAppRoutes && host && transport == Transport.AWARE && routes.providerAllowed()) {
-                        dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
+            val handle = currentVpn()
+            val prompt = AlertDialog.Builder(this).setTitle(R.string.app_routes_title)
+            val auto = if (handle == 0L) {
+                prompt.setMessage(R.string.app_routes_no_vpn)
+                null
+            } else {
+                val view = layoutInflater.inflate(R.layout.app_route_approval, null, false)
+                prompt.setView(view)
+                view.findViewById<CheckBox>(R.id.app_route_auto_reapprove)
+            }
+            showChooser(prompt.setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.allow) { source, _ ->
+                    if (chooser !== source || !resumed || !Link.canEditAppRoutes || !host ||
+                        transport != Transport.AWARE || !routes.providerAllowed()) return@setPositiveButton
+                    if (auto?.isChecked == true) {
+                        if (currentVpn() != handle) {
+                            Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        intent.putExtra("appRouteAutoReapprove", true)
                     }
+                    dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
                 }.create())
             return
         }

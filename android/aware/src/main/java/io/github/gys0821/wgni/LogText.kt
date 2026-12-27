@@ -77,7 +77,8 @@ internal class LogText(private val context: Context) {
             return listOfNotNull(snapshot?.vpnBlock?.let { text(it.message) },
                 snapshot?.vpnBefore?.let { text(it.label) }).joinToString("\n").ifEmpty { null }
         }
-        if (entry.event == LogEvent.VPN_REAPPROVED) return text(R.string.vpn_history_rechecking)
+        if (entry.event == LogEvent.VPN_REAPPROVED || entry.event == LogEvent.VPN_AUTO_REAPPROVED)
+            return text(R.string.vpn_history_rechecking)
         if (snapshot?.probe != null) {
             val result = text(R.string.diag_probe, text(snapshot.probe.title), snapshot.probeMs ?: 0L)
             if (!entry.host && snapshot.probe == ProbeResult.OK && snapshot.apps?.legacyConnected == false) {
@@ -90,7 +91,7 @@ internal class LogText(private val context: Context) {
 
     fun code(entry: ConnectionLog.Entry) = when (entry.event) {
         LogEvent.VPN_BLOCKED -> listOfNotNull(entry.snapshot?.vpnBlock?.name, entry.snapshot?.vpnBefore?.name)
-        LogEvent.VPN_REAPPROVED -> emptyList()
+        LogEvent.VPN_REAPPROVED, LogEvent.VPN_AUTO_REAPPROVED -> emptyList()
         else -> listOfNotNull(entry.fault?.name, entry.snapshot?.error?.label())
     }.joinToString(" · ").ifEmpty { null }
 
@@ -133,7 +134,7 @@ internal class LogText(private val context: Context) {
             entry.event == LogEvent.DATA_STALL -> R.string.hint_stall
             entry.event == LogEvent.PROBE_FAILED -> R.string.hint_probe
             entry.event == LogEvent.VPN_BLOCKED -> R.string.hint_vpn_blocked
-            entry.event == LogEvent.VPN_REAPPROVED -> return null
+            entry.event == LogEvent.VPN_REAPPROVED || entry.event == LogEvent.VPN_AUTO_REAPPROVED -> return null
             // Older snapshots only identified per-app mode after negotiation.
             entry.event == LogEvent.ROUTE_CHANGED -> if (data?.perAppVpn == true ||
                 data?.traffic?.routes?.containsKey(APP_VPN_KEY) == true) R.string.hint_route_per_app

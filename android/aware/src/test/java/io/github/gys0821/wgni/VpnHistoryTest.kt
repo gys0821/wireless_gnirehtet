@@ -30,17 +30,26 @@ class VpnHistoryTest {
         }
         snapshots.forEach { history.record(true, LogEvent.VPN_BLOCKED, session = 7, snapshot = it) }
         history.record(true, LogEvent.VPN_REAPPROVED, session = 7)
+        history.record(true, LogEvent.VPN_AUTO_REAPPROVED, session = 7)
         val entries = ConnectionLog(app).entries()
-        val approval = entries.first()
+        val automatic = entries.first()
+        assertEquals(LogEvent.VPN_AUTO_REAPPROVED, automatic.event)
+        assertFalse(automatic.event.terminal)
+        val approval = entries[1]
         assertEquals(LogEvent.VPN_REAPPROVED, approval.event)
         assertFalse(approval.event.terminal)
-        val blocked = entries.drop(1)
+        val blocked = entries.drop(2)
         assertEquals(snapshots.reversed(), blocked.map { it.snapshot })
         val titles = mutableSetOf<String>()
         for (tag in listOf("en", "ko", "zh-CN")) {
             val context = localized(tag)
             val format = LogText(context)
             titles.add(format.title(blocked.first()))
+            assertNotEquals(format.title(approval), format.title(automatic))
+            assertFalse(format.isIssue(automatic))
+            assertEquals(format.reason(approval), format.reason(automatic))
+            assertNull(format.code(automatic))
+            assertNull(format.hint(automatic))
             assertFalse(format.isIssue(approval))
             assertEquals(context.getString(R.string.vpn_history_rechecking), format.reason(approval))
             assertNull(format.code(approval))

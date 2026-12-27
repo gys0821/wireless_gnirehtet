@@ -794,6 +794,36 @@ class AwareTest {
     }
 
     @Test fun providerApprovesRestoredVpnFromDiagnosticsWithinTheOriginalSharingSession() {
+        withRestoredProviderVpn(automatic = false) {
+            main.idleFor(Duration.ofSeconds(3))
+            assertFalse(history.any { it.event == LogEvent.VPN_AUTO_REAPPROVED })
+            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+            try {
+                val screen = diagnostics.get()
+                val button = screen.findViewById<Button>(R.id.vpn_reapprove)
+                assertEquals(View.VISIBLE, button.visibility)
+                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
+                button.performClick()
+                val prompt = ShadowAlertDialog.getLatestAlertDialog()
+                prompt.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                main.idle()
+                assertEquals(View.GONE, button.visibility)
+                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("WAIT_RECEIVER"))
+            } finally { diagnostics.pause().stop().destroy() }
+        }
+    }
+
+    @Test fun providerAutomaticallyReapprovesRestoredVpnWithoutOpeningDiagnostics() {
+        withRestoredProviderVpn(automatic = true) { approval ->
+            main.idleFor(Duration.ofMillis(999))
+            assertTrue(checkNotNull(approval.status()).autoPending)
+            assertFalse(history.any { it.event == LogEvent.VPN_AUTO_REAPPROVED })
+            main.idleFor(Duration.ofMillis(1))
+            assertFalse(history.any { it.event == LogEvent.VPN_REAPPROVED })
+        }
+    }
+
+    private fun withRestoredProviderVpn(automatic: Boolean, recover: (VpnReapproval) -> Unit) {
         if (!BuildConfig.APP_ROUTES) return
         enableProvider()
         AppRouteStore(app).setProviderAllowed(true)
@@ -815,14 +845,16 @@ class AwareTest {
         }
         shadowOf(cm).setNetworkCapabilities(originalNetwork, caps)
         shadowOf(cm).setLinkProperties(originalNetwork, link)
-        val controller = startWithSavedCode(start.putExtra("appRouteVpnHandle", originalNetwork.networkHandle))
+        val intent = start.putExtra("appRouteVpnHandle", originalNetwork.networkHandle)
+        if (automatic) intent.putExtra("appRouteAutoReapprove", true)
+        val controller = startWithSavedCode(intent)
         main.idle()
         val service = controller.get()
         val path = service.path()
         val registry = ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes")
-        assertSame(registry.vpnReapproval, Link.vpnReapproval)
-        val observer = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(
-            checkNotNull(registry.vpnReapproval), "callback")
+        val approval = checkNotNull(registry.vpnReapproval)
+        assertSame(approval, Link.vpnReapproval)
+        val observer = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(approval, "callback")
         fun notifyAvailable() {
             observer.onAvailable(originalNetwork)
             observer.onCapabilitiesChanged(originalNetwork, caps)
@@ -833,6 +865,7 @@ class AwareTest {
         val session = history.last().session
         try {
             notifyAvailable()
+            assertEquals(automatic, approval.automatic)
             observer.onLost(originalNetwork)
             notifyAvailable()
             val last = history.last { it.event == LogEvent.VPN_BLOCKED }
@@ -840,25 +873,17 @@ class AwareTest {
             assertEquals(VpnStage.WAIT_RECEIVER, last.snapshot?.vpnBefore)
             assertEquals(session, last.session)
             assertTrue(last.snapshot?.perAppVpn == true)
-            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
-            try {
-                val screen = diagnostics.get()
-                val button = screen.findViewById<Button>(R.id.vpn_reapprove)
-                assertEquals(View.VISIBLE, button.visibility)
-                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
-                button.performClick()
-                val prompt = ShadowAlertDialog.getLatestAlertDialog()
-                prompt.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-                main.idle()
-                assertEquals(View.GONE, button.visibility)
-                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("WAIT_RECEIVER"))
-                assertSame(path, service.path())
-                assertSame(registry, ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes"))
-                assertEquals(session, history.single { it.event == LogEvent.VPN_REAPPROVED }.session)
-            } finally { diagnostics.pause().stop().destroy() }
+            assertEquals(automatic, checkNotNull(approval.status()).autoPending)
+            recover(approval)
+            assertNull(approval.status())
+            assertTrue(checkNotNull(registry.diagnostics).invoke().contains("WAIT_RECEIVER"))
+            assertSame(path, service.path())
+            assertSame(registry, ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes"))
+            val expected = if (automatic) LogEvent.VPN_AUTO_REAPPROVED else LogEvent.VPN_REAPPROVED
+            assertEquals(session, history.single { it.event == expected }.session)
         } finally { controller.destroy() }
         assertNull(Link.vpnReapproval)
-        assertNull(registry.vpnReapproval?.status())
+        assertNull(approval.status())
         assertFalse(shadowOf(cm).networkCallbacks.contains(observer))
     }
 

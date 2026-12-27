@@ -320,13 +320,17 @@ class LinkService : VpnService() {
                     intent?.hasExtra("appRouteVpnHandle") == true) {
                     val platform = checkNotNull(application as? AppRoutePlatform)
                     val session = logSession
-                    val registry = platform.registry(intent.getLongExtra("appRouteVpnHandle", 0L)) { event ->
+                    val handle = intent.getLongExtra("appRouteVpnHandle", 0L)
+                    val automatic = handle != 0L && intent.getBooleanExtra("appRouteAutoReapprove", false)
+                    val registry = platform.registry(handle, automatic) { event ->
                         main.post {
                             if (running && host && logSession == session && providerRoutes != null) {
                                 when (event) {
                                     is VpnRouteEvent.Blocked -> record(LogEvent.VPN_BLOCKED,
                                         snapshot = snapshot().copy(vpnBlock = event.reason, vpnBefore = event.before))
                                     VpnRouteEvent.Reapproved -> record(LogEvent.VPN_REAPPROVED, snapshot = snapshot())
+                                    VpnRouteEvent.AutoReapproved ->
+                                        record(LogEvent.VPN_AUTO_REAPPROVED, snapshot = snapshot())
                                 }
                             }
                         }
@@ -538,6 +542,7 @@ class LinkService : VpnService() {
         if ((host || direct != null) && active && enhanced) {
             // Allow the peer to receive STOP before closing the relay and the link.
             stopping = true
+            providerRoutes?.vpnReapproval?.stopAutomatic()
             Link.vpnReapproval = null
             Link.changeTimer = null
             clearDirect()
