@@ -3,8 +3,11 @@ package io.github.gys0821.wgni
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -149,6 +152,119 @@ class RelayMuxTest {
         val (ref, response) = writes.next()
         assertEquals(connector.ref, ref)
         assertArrayEquals(packet(port, tcp, reply = true), response)
+    }
+
+    private fun Fixture.establish(connector: Connector, port: Int): ByteArray {
+        exchange(connector, port)
+        val ack = packet(port)
+        ByteBuffer.wrap(ack).putInt(24, 124).putInt(28, 322).put(33, 0x10)
+        mux.submit(connector.ref, ack, ack.size)
+        assertArrayEquals(ack, connector.accepted.next())
+        return ack
+    }
+
+    private fun data(port: Int, index: Int) = packet(port, reply = true).copyOf(41).also {
+        ByteBuffer.wrap(it).putShort(2, 41).putInt(24, 322 + index).put(33, 0x18).put(40, index.toByte())
+    }
+
+    @Test fun refusedEstablishedTcpAckPreservesRepliesAndRetryOnSameRoute() = runMux {
+        val attempts = AtomicInteger()
+        vpn.send = { it[33].toInt() != 0x10 || attempts.incrementAndGet() != 2 }
+        val ack = establish(vpn, 31600)
+        mux.submit(vpn.ref, ack, ack.size)
+        assertArrayEquals(ack, vpn.accepted.next())
+        // The next SYN runs on the same worker after the refusal is handled.
+        exchange(vpn, 31601)
+        assertEquals(1L, mux.discarded)
+
+        val response = data(31600, 0)
+        vpn.reply(response)
+        assertEquals(1L, mux.discarded)
+        val (ref, bytes) = writes.next()
+        assertEquals(vpn.ref, ref)
+        assertArrayEquals(response, bytes)
+        mux.submit(vpn.ref, ack, ack.size)
+        assertArrayEquals(ack, vpn.accepted.next())
+        assertTrue(direct.accepted.isEmpty())
+    }
+
+    @Test fun refusedNewSynCannotAuthorizeALateSynAck() = runMux {
+        val syn = packet(31600)
+        vpn.send = { !it.contentEquals(syn) }
+        mux.submit(vpn.ref, syn, syn.size)
+        assertArrayEquals(syn, vpn.accepted.next())
+        exchange(vpn, 31601)
+        vpn.reply(packet(31600, reply = true))
+        assertEquals(2L, mux.discarded)
+        assertTrue(writes.isEmpty())
+    }
+
+    private fun Fixture.withFullDirectQueue(test: (CountDownLatch, FutureTask<Unit>) -> Unit) {
+        establish(direct, 31600)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        beforeWrite = {
+            entered.countDown()
+            check(resume.await(10, SECONDS))
+        }
+        val full = CountDownLatch(1)
+        val reader = FutureTask {
+            for (index in 1..64) direct.reply(data(31600, index))
+            full.countDown()
+            direct.reply(data(31600, 65))
+        }
+        try {
+            direct.reply(data(31600, 0))
+            assertTrue(entered.await(3, SECONDS))
+            Thread(reader, "test Rust reader").apply { isDaemon = true }.start()
+            assertTrue(full.await(3, SECONDS))
+            assertThrows(TimeoutException::class.java) { reader.get(100, MILLISECONDS) }
+            assertEquals(0L, mux.discarded)
+            test(resume, reader)
+        } finally {
+            resume.countDown()
+            reader.cancel(true)
+        }
+    }
+
+    @Test fun fullDirectQueuePausesRustReaderAndPreservesEveryTcpByte() = runMux {
+        withFullDirectQueue { resume, reader ->
+            val syn = packet(31601)
+            mux.submit(vpn.ref, syn, syn.size)
+            assertArrayEquals(syn, vpn.accepted.next())
+            resume.countDown()
+            reader.get(3, SECONDS)
+            for (index in 0..65) {
+                val (ref, bytes) = writes.next()
+                assertEquals(direct.ref, ref)
+                assertArrayEquals(data(31600, index), bytes)
+            }
+            assertEquals(0L, mux.discarded)
+        }
+    }
+
+    @Test fun closeReleasesBlockedRustReaderWithoutWritingQueuedData() = runMux {
+        withFullDirectQueue { _, reader ->
+            mux.close()
+            reader.get(3, SECONDS)
+            assertEquals(1, direct.closes.get())
+            assertTrue(writes.isEmpty())
+        }
+    }
+
+    @Test fun newSynReleasesRustReaderAndInvalidatesQueuedBytesForOldFlow() = runMux {
+        withFullDirectQueue { resume, reader ->
+            val syn = packet(31600).also { ByteBuffer.wrap(it).putInt(24, 900) }
+            mux.submit(direct.ref, syn, syn.size)
+            assertArrayEquals(syn, direct.accepted.next())
+            reader.get(3, SECONDS)
+            assertEquals(1L, mux.discarded)
+            resume.countDown()
+            val reply = packet(31600, reply = true).also { ByteBuffer.wrap(it).putInt(28, 901) }
+            direct.reply(reply)
+            assertArrayEquals(reply, writes.next().second)
+            assertEquals(66L, mux.discarded)
+        }
     }
 
     @Test fun threeRoutesUseTheSameMuxAndTcpOnlyCannotFallbackToDirect() = runMux {

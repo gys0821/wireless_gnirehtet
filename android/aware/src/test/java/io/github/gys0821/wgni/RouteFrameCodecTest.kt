@@ -186,6 +186,42 @@ class RouteFrameCodecTest {
         }
     }
 
+    @Test fun firstPacketDuringReadyPublicationRequiresSuccessfulWrite() {
+        for (success in listOf(true, false)) {
+            val published = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val output = object : ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    super.write(b, off, len)
+                    published.countDown()
+                    check(release.await(3, SECONDS))
+                    if (!success) throw IOException("Failed READY")
+                }
+            }
+            val workers = Executors.newFixedThreadPool(2)
+            try {
+                val table = table()
+                wire(data + ip() + stop, output, table, host = true).use { peer ->
+                    val writing = workers.submit<Boolean> {
+                        try { peer.writeRouteState(vpn, true) } catch (_: IOException) { false }
+                    }
+                    assertTrue(published.await(3, SECONDS))
+                    val reading = workers.submit<Int> { peer.read(ByteArray(28)) }
+                    assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                        reading.get(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
+                    assertFalse(table.permits(vpn, 17))
+                    release.countDown()
+                    assertEquals(success, writing.get(3, SECONDS))
+                    assertEquals(if (success) 28 else -1, reading.get(3, SECONDS))
+                }
+            } finally {
+                release.countDown()
+                workers.shutdownNow()
+            }
+        }
+    }
+
     @Test fun stateWriteFailurePropagatesAndNeverPublishesReady() {
         val output = object : OutputStream() {
             override fun write(b: Int) { throw IOException("Disconnected") }

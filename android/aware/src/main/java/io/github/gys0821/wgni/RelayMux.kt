@@ -153,8 +153,8 @@ internal class RelayMux(
                 }
                 try {
                     // Register before handoff, including for synchronous replies.
-                    if (slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
-                        flows.remove(key, binding)
+                    if (closed || slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
+                        flows.rejected(key, binding, data)
                         drops.incrementAndGet()
                     } else flows.observe(key, binding, data, reply = false)
                 } catch (e: Exception) {
@@ -175,11 +175,38 @@ internal class RelayMux(
         val binding = key?.let(flows::current)
         if (closed || slot?.active?.ref != ref || key == null || binding == null ||
             binding.ref != ref || !routes.permits(ref, key.protocol) ||
-            !slot.replies.offer(Reply(key, binding, packet))) {
+            !enqueue(slot, Reply(key, binding, packet))) {
             drops.incrementAndGet()
             return
         }
         drain()
+    }
+
+    private fun current(slot: Slot, item: Reply): Boolean {
+        val ref = item.binding.ref
+        return !closed && slot.active?.ref == ref && flows.current(item.key) === item.binding &&
+            routes.permits(ref, item.key.protocol)
+    }
+
+    private fun enqueue(slot: Slot, item: Reply): Boolean {
+        val queue = slot.replies
+        if (!queue.offer(item)) {
+            // Rust advances TCP sequence numbers on loopback delivery. Only
+            // its dedicated reader can wait here without blocking a selector.
+            if (slot.grant.id != 0 || item.key.protocol != 6) return false
+            try {
+                while (!queue.offer(item, 100, TimeUnit.MILLISECONDS)) {
+                    if (!current(slot, item)) return false
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (!closed) throw e // End this attempt instead of skipping TCP bytes.
+                return false
+            }
+        }
+        // close() can clear the queue while offer() is waiting. If already
+        // dequeued, the writer owns the final check and discard accounting.
+        return current(slot, item) || !queue.remove(item)
     }
 
     // One response per ID per pass. Rescheduling leaves room for STATE
@@ -190,11 +217,7 @@ internal class RelayMux(
             try {
                 for (slot in order) {
                     val item = slot.replies.poll() ?: continue
-                    val ref = item.binding.ref
-                    val sent = write(item.bytes, ref) {
-                        !closed && slot.active?.ref == ref && flows.current(item.key) === item.binding &&
-                            routes.permits(ref, item.key.protocol)
-                    }
+                    val sent = write(item.bytes, item.binding.ref) { current(slot, item) }
                     if (sent) flows.observe(item.key, item.binding, item.bytes, reply = true)
                     else drops.incrementAndGet()
                 }

@@ -84,22 +84,95 @@ class FlowClassifierTest {
         }
     }
 
-    @Test fun retryOnlyOnceAndUnknownOwnerNeverFallsThrough() {
+    @Test fun tcpSynRetriesOnceAndUnknownOwnerNeverFallsThrough() {
         router { _, _, _ -> if (calls.incrementAndGet() == 2) 10001 else -1 }.use { r ->
-            r.send(packet())
-            got(vpn, packet())
-            r.send(packet())
+            val syn = packet(flags = 2)
+            r.send(syn)
+            got(vpn, syn)
+            r.send(packet(flags = 2, seq = 2))
             r.dropped()
             assertEquals(4, calls.get())
             assertEquals(1, r.unresolved)
-            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            assertFalse(r.accepts(packet(reply = true, flags = 18), 40, vpn))
+        }
+    }
+
+    @Test fun unknownUdpCannotBeRetriedUnderAnotherAppsUid() {
+        table.update(RouteRef(1, 3), false)
+        router { _, _, _ -> if (calls.incrementAndGet() == 1) -1 else 10003 }.use { r ->
+            r.send(packet().apply { this[28] = 42 })
+            r.dropped()
+            assertEquals(1, calls.get())
+            assertEquals(1, r.unresolved)
+            r.send(packet())
+            got(direct, packet())
+        }
+    }
+
+    @Test fun udpOwnerIsCapturedBeforeWaitingBehindOtherWork() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        table.update(RouteRef(1, 3), false)
+        val blocker = packet(port = 5678, flags = 2)
+        router(accept = {
+            entered.countDown()
+            resume.await(3, SECONDS)
+        }) { _, local, _ -> if (local.port == 5678) 10003 else owner.get() }.use { r ->
+            r.send(blocker)
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                r.send(packet().apply { this[28] = 42 })
+                owner.set(10003)
+            } finally {
+                resume.countDown()
+            }
+            got(direct, blocker)
+            r.dropped()
+        }
+    }
+
+    @Test fun routeEpochIsCapturedBeforeSynchronousUdpLookup() {
+        router { _, _, _ ->
+            table.update(RouteRef(1, 3), false)
+            table.update(RouteRef(1, 4), true)
+            10001
+        }.use { r ->
+            r.send(packet())
+            r.dropped()
+        }
+    }
+
+    @Test fun establishedTcpDoesNotWaitForAnotherSynLookup() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val syn = packet(flags = 2)
+        val blocker = packet(port = 5678, flags = 2)
+        val ack = packet(flags = 16, seq = 2)
+        router { _, local, _ ->
+            if (local.port == 5678) {
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+            }
+            10001
+        }.use { r ->
+            r.send(syn)
+            got(vpn, syn)
+            r.send(blocker)
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                r.send(ack)
+                got(vpn, ack)
+            } finally {
+                resume.countDown()
+            }
+            got(vpn, blocker)
         }
     }
 
     @Test fun pendingCopyIsExactAndNoPacketCrossesAStateChange() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
-        router { _, _, _ -> entered.countDown(); resume.await(2, SECONDS); 10001 }.use { r ->
+        router(accept = { entered.countDown(); resume.await(2, SECONDS) }).use { r ->
             val data = packet().copyOf(1500)
             r.submit(data, 29)
             assertTrue(entered.await(2, SECONDS))
@@ -109,17 +182,18 @@ class FlowClassifierTest {
             table.update(RouteRef(1, 4), true)
             resume.countDown()
             r.dropped(2)
-            packet().copyInto(data)
+            // A previously admitted UDP tuple stays pinned to its old epoch.
+            packet(3333).copyInto(data)
             r.submit(data, 29)
             data.fill(0)
-            got(RouteRef(1, 4), packet())
+            got(RouteRef(1, 4), packet(3333))
         }
     }
 
-    @Test fun queueExpiryAndOverflowCancelTheEntirePendingRun() {
+    @Test fun udpOverflowAndExpiredWorkAreBounded() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
-        router { _, _, _ -> entered.countDown(); resume.await(2, SECONDS); 10001 }.use { r ->
+        router(accept = { entered.countDown(); resume.await(2, SECONDS) }).use { r ->
             r.send(packet())
             assertTrue(entered.await(2, SECONDS))
             repeat(99) { r.send(packet()) }
@@ -129,6 +203,212 @@ class FlowClassifierTest {
             r.dropped(101)
             r.send(packet())
             got(vpn, packet())
+        }
+    }
+
+    @Test fun establishedTcpSurvivesNinthQueuedAck() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val syn = packet(flags = 2)
+        val ack = packet(flags = 16, seq = 2)
+        val writes = AtomicInteger()
+        router(accept = {
+            if (writes.incrementAndGet() == 3) {
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+            }
+            true
+        }).use { r ->
+            r.send(syn)
+            got(vpn, syn)
+            assertTrue(r.accepts(packet(reply = true, flags = 18), 40, vpn))
+            r.send(ack)
+            got(vpn, ack)
+            r.send(ack)
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                repeat(8) { r.send(ack) }
+                assertEquals(1L, r.discarded)
+            } finally {
+                resume.countDown()
+            }
+            repeat(8) { got(vpn, ack) }
+            r.send(ack)
+            got(vpn, ack)
+            assertTrue(r.accepts(packet(reply = true, flags = 16), 40, vpn))
+            assertEquals(1, calls.get())
+        }
+    }
+
+    @Test fun replacementSynCanQueueWhileThePreviousWriteIsFinishing() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        router(accept = { entered.countDown(); resume.await(3, SECONDS) }).use { r ->
+            r.send(packet(flags = 2))
+            assertTrue(entered.await(2, SECONDS))
+            val replacement = packet(flags = 2, seq = 300)
+            try {
+                owner.set(10003)
+                r.send(replacement)
+            } finally {
+                resume.countDown()
+            }
+            got(direct, replacement)
+            assertEquals(2, calls.get())
+            assertEquals(1L, r.discarded)
+            assertFalse(r.accepts(packet(reply = true, flags = 18), 40, vpn))
+        }
+    }
+
+    @Test fun newSynAtCapacityCannotLeaveAnOldDirectRouteOpen() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val writes = AtomicInteger()
+        router(accept = {
+            if (writes.incrementAndGet() == 2) {
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+            }
+            true
+        }).use { r ->
+            owner.set(10003)
+            val syn = packet(flags = 2)
+            val ack = packet(flags = 16)
+            r.send(syn)
+            got(direct, syn)
+            r.send(ack)
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                repeat(7) { r.send(ack) }
+                owner.set(10001)
+                table.update(RouteRef(1, 3), false)
+                r.send(packet(flags = 2, seq = 300))
+                assertFalse(r.accepts(packet(reply = true, flags = 16), 40, direct))
+            } finally {
+                resume.countDown()
+            }
+            r.dropped(9)
+            r.send(ack)
+            r.dropped(10)
+        }
+    }
+
+    @Test fun expiredWriteDoesNotForgetEstablishedTcp() {
+        val syn = packet(flags = 2)
+        val ack = packet(flags = 16, seq = 2)
+        val writes = AtomicInteger()
+        router(accept = {
+            if (writes.incrementAndGet() == 3) time.addAndGet(100_000_001L)
+            true
+        }).use { r ->
+            r.send(syn)
+            got(vpn, syn)
+            assertTrue(r.accepts(packet(reply = true, flags = 18), 40, vpn))
+            r.send(ack)
+            got(vpn, ack)
+            r.send(ack)
+            r.dropped()
+            r.send(ack)
+            got(vpn, ack)
+            assertEquals(1, calls.get())
+            assertTrue(r.accepts(packet(reply = true, flags = 16), 40, vpn))
+        }
+    }
+
+    @Test fun udpHistoryDoesNotConsumeActiveTcpOrUdpCapacity() {
+        var clock = 0L
+        val flows = RouteFlows { clock }
+        for (port in 10000 until 18192) {
+            val p = packet(port)
+            assertNotNull(flows.admit(FlowKey.parse(p, p.size)!!, p, vpn, 10001))
+        }
+        clock = 180_000
+        val syn = packet(flags = 2)
+        assertNotNull(flows.admit(FlowKey.parse(syn, syn.size)!!, syn, direct, 10003))
+        val fresh = packet(20000)
+        assertNotNull(flows.admit(FlowKey.parse(fresh, fresh.size)!!, fresh, direct, 10003))
+        val reused = packet(10000)
+        val key = FlowKey.parse(reused, reused.size)!!
+        assertNull(flows.current(key))
+        assertNull(flows.admit(key, reused, direct, 10003))
+        assertNull(flows.admit(key, reused, vpn, 10001))
+    }
+
+    @Test fun retiredUdpTuplesCannotBeReassignedEvenWhenHistoryOverflows() {
+        var clock = 0L
+        val flows = RouteFlows { clock }
+        val original = packet(port = 1234)
+        val key = FlowKey.parse(original, original.size)!!
+        assertNotNull(flows.admit(key, original, direct, 10003))
+        for (base in listOf(10000, 20000)) {
+            clock += 61_000
+            repeat(8192) {
+                val p = packet(port = base + it)
+                assertNotNull(flows.admit(FlowKey.parse(p, p.size)!!, p, direct, 10003))
+            }
+        }
+        clock += 61_000
+        val fresh = packet(port = 30000)
+        assertNotNull(flows.admit(FlowKey.parse(fresh, fresh.size)!!, fresh, direct, 10003))
+        assertNull(flows.current(key))
+        assertNull(flows.admit(key, original, direct, 10003))
+        assertNull(flows.admit(key, original, direct, 10004))
+        assertNull(flows.admit(key, original, vpn, 10001))
+        val syn = packet(port = 1234, flags = 2)
+        assertNotNull(flows.admit(FlowKey.parse(syn, syn.size)!!, syn, vpn, 10001))
+        assertNotNull(RouteFlows().admit(key, original, direct, 10004))
+    }
+
+    @Test fun ownerChangeOnABlockedRouteStillQuarantinesUdpHistory() {
+        router().use { r ->
+            owner.set(10003)
+            r.send(packet())
+            got(direct, packet())
+            table.update(RouteRef(1, 3), false)
+            owner.set(10001)
+            r.send(packet())
+            owner.set(10003)
+            assertFalse(r.accepts(packet(reply = true), 29, direct))
+            r.send(packet())
+            r.dropped(2)
+        }
+    }
+
+    @Test fun failedFirstUdpWriteKeepsHistoryButCannotAuthorizeReplies() {
+        val writes = AtomicInteger()
+        router(accept = { writes.incrementAndGet() != 1 }).use { r ->
+            r.send(packet())
+            r.dropped()
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            owner.set(10003)
+            r.send(packet())
+            r.dropped(2)
+            assertFalse(r.accepts(packet(reply = true), 29, direct))
+        }
+    }
+
+    @Test fun providerKeepsQuarantinedUdpTupleBlockedOnBothRoutes() {
+        val flows = RouteFlows()
+        val data = packet()
+        val key = FlowKey.parse(data, data.size)!!
+        assertNotNull(flows.admit(key, data, direct, -1))
+        repeat(2) { assertNull(flows.admit(key, data, vpn, -1)) }
+        assertNull(flows.admit(key, data, direct, -1))
+        assertNull(flows.current(key))
+    }
+
+    @Test fun refusedResetCannotLeaveAnEstablishedConnectionOpen() {
+        val syn = packet(flags = 2)
+        val ack = packet(flags = 16)
+        val writes = AtomicInteger()
+        router(accept = { writes.incrementAndGet() != 2 }).use { r ->
+            r.send(syn)
+            got(vpn, syn)
+            r.send(packet(flags = 4))
+            r.dropped()
+            r.send(ack)
+            r.dropped(2)
+            assertFalse(r.accepts(packet(reply = true, flags = 16), 40, vpn))
         }
     }
 

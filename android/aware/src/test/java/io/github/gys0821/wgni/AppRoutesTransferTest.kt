@@ -9,6 +9,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
 import org.junit.Assert.*
@@ -22,11 +23,11 @@ class AppRoutesTransferTest {
     private val b = LinkedBlockingQueue<String>()
     private val readiness = LinkedBlockingQueue<Boolean>()
     private val vpn = Source()
-    @Volatile private var sharedPortOwner = 10101
+    @Volatile private var sharedPortOwner: () -> Int = { 10101 }
     private val receiver = ReceiverRoutes(RoutePolicy(mapOf(10101 to APP_VPN_KEY)),
         owner = { _, local, _ ->
             when (local.port) {
-                34000 -> sharedPortOwner
+                34000 -> sharedPortOwner()
                 in 32000..32999 -> 10101
                 else -> 10102
             }
@@ -158,9 +159,15 @@ class AppRoutesTransferTest {
             selected(first, 32002)
             direct(relay, 31002, tcp = true)
             selected(first, 32003, tcp = true)
-            assertEquals(140L, peer.sample().received) // Original IP bytes, excluding route headers.
-            assertEquals(RouteSample(true, 70L, 70L), peer.sample().routes[APP_VPN_KEY])
-            assertEquals(RouteSample(true, 70L, 70L), peer.sample().routes[APP_DIRECT_KEY])
+            // Loopback can deliver the reply before writeRouted returns and
+            // updates its counters. Wait for accounting, then check exact sizes.
+            val deadline = System.nanoTime() + SECONDS.toNanos(2)
+            while (peer.sample().routes.values.sumOf { it.sent } < 140 && System.nanoTime() < deadline)
+                Thread.sleep(2)
+            val sample = peer.sample()
+            assertEquals(140L, sample.received) // Original IP bytes, excluding route headers.
+            assertEquals(RouteSample(true, 70L, 70L), sample.routes[APP_VPN_KEY])
+            assertEquals(RouteSample(true, 70L, 70L), sample.routes[APP_DIRECT_KEY])
 
             checkNotNull(vpn.change)(false)
             assertFalse(readiness.next())
@@ -168,10 +175,10 @@ class AppRoutesTransferTest {
             first.reply(packet(32002, reply = true))
             tun.send(packet(32002))
             tun.send(packet(32004, tcp = true))
-            // Same worker and wire as the blocked packets. Either fallback would
-            // put the wrong request at the front of the Termux stream.
+            // Pass through both the UDP writer and the SYN owner worker.
+            // Either fallback would put the wrong request on the stream.
             direct(relay, 31001)
-            direct(relay, 31003)
+            direct(relay, 31003, tcp = true)
             assertEquals(3L, peer.sample().filtered)
             assertTrue(first.incoming.isEmpty())
             val replacement = enableVpn()
@@ -182,12 +189,42 @@ class AppRoutesTransferTest {
         }
     }
 
+    @Test fun unresolvedUdpCannotInheritTheNextOwnersDirectRouteWhenVpnIsBlocked() {
+        connected(routed = true) { peer, relay ->
+            assertFalse(readiness.next())
+            tun.send(packet(32001))
+            direct(relay, 31001)
+            assertEquals(1L, peer.sample().filtered)
+
+            val started = CountDownLatch(1)
+            val reassigned = CountDownLatch(1)
+            sharedPortOwner = {
+                started.countDown()
+                check(reassigned.await(3, SECONDS))
+                -1
+            }
+            val old = packet(34000).apply { this[28] = 0x58; this[29] = 0x30 }
+            tun.send(old)
+            assertTrue(started.await(3, SECONDS))
+            sharedPortOwner = { 10102 }
+            reassigned.countDown()
+
+            // Both round trips compare exact frames. Retrying the old lookup
+            // would put its distinct payload ahead of the new owner's UDP.
+            direct(relay, 31002, tcp = true)
+            direct(relay, 34000)
+            assertEquals(1L, peer.sample().unknownOwners)
+            assertEquals(2L, peer.sample().filtered)
+            assertTrue(vpn.opened.isEmpty())
+        }
+    }
+
     @Test fun reassignedUdpPortQuarantinesBothLateRepliesAndNewRequests() {
         connected(routed = true) { peer, relay ->
             assertFalse(readiness.next())
             val path = enableVpn()
             selected(path, 34000)
-            sharedPortOwner = 10102
+            sharedPortOwner = { 10102 }
             path.reply(packet(34000, reply = true))
             selected(path, 32001) // A later reply on the same path must arrive first at the TUN.
             assertEquals(1L, peer.sample().filtered)
