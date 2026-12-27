@@ -1,0 +1,156 @@
+package io.github.gys0821.wgni
+
+import android.app.AlertDialog
+import android.os.Looper
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class VpnReapprovalUiTest {
+    private class Approval : VpnReapproval {
+        var state: VpnRecoveryState? = null
+        val calls = mutableListOf<VpnCandidate>()
+        override fun status() = state?.copy()
+        override fun approve(candidate: VpnCandidate): Boolean {
+            calls.add(candidate)
+            if (state?.candidate !== candidate) return false
+            state = null
+            return true
+        }
+    }
+
+    private val approval = Approval()
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private val controller = Robolectric.buildActivity(DiagnosticsActivity::class.java)
+    private val screen get() = controller.get()
+    private val status get() = screen.findViewById<TextView>(R.id.vpn_recovery)
+    private val button get() = screen.findViewById<Button>(R.id.vpn_reapprove)
+    private var stopped = false
+
+    @Before fun start() {
+        Link.show(R.string.active, true)
+        Link.vpnReapproval = approval
+        Link.inspectRoutes = { "A · VPN CHECK · NETWORK_LOST" }
+        controller.setup()
+    }
+
+    @After fun close() {
+        if (!stopped) controller.pause().stop()
+        controller.destroy()
+        Link.vpnReapproval = null
+        Link.inspectRoutes = null
+        Link.show(R.string.idle)
+    }
+
+    private fun refresh() = main.idleFor(1, TimeUnit.SECONDS)
+
+    private fun prompt(candidate: VpnCandidate = VpnCandidate(), same: Boolean = false): AlertDialog {
+        approval.state = VpnRecoveryState(candidate, same)
+        refresh()
+        assertEquals(View.VISIBLE, button.visibility)
+        button.performClick()
+        return ShadowAlertDialog.getLatestAlertDialog().also { assertTrue(it.isShowing) }
+    }
+
+    private fun AlertDialog.click(which: Int = AlertDialog.BUTTON_POSITIVE) {
+        getButton(which).performClick()
+        main.idle()
+    }
+
+    @Test fun onlyAnExplicitApprovalUnblocksTheCurrentCandidate() {
+        assertEquals(View.GONE, status.visibility)
+        assertEquals(View.GONE, button.visibility)
+        approval.state = VpnRecoveryState(null, false)
+        refresh()
+        assertEquals(View.VISIBLE, status.visibility)
+        assertEquals(screen.getString(R.string.app_routes_wait_vpn), status.text.toString())
+        assertEquals(View.GONE, button.visibility)
+        assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
+
+        val restored = prompt(same = true)
+        assertEquals(screen.getString(R.string.app_routes_restored_vpn), status.text.toString())
+        assertEquals(screen.getString(R.string.app_routes_reapprove_note), shadowOf(restored).message.toString())
+        refresh()
+        assertTrue(restored.isShowing)
+        restored.click(AlertDialog.BUTTON_NEGATIVE)
+        assertTrue(approval.calls.isEmpty())
+        assertEquals(View.VISIBLE, button.visibility)
+
+        val candidate = VpnCandidate()
+        val changed = prompt(candidate)
+        assertEquals(screen.getString(R.string.app_routes_new_vpn), status.text.toString())
+        changed.click()
+        assertSame(candidate, approval.calls.single())
+        assertEquals(View.GONE, status.visibility)
+        assertEquals(View.GONE, button.visibility)
+    }
+
+    @Test fun changedCandidateIsRejectedEvenBeforeTheNextRefresh() {
+        val old = prompt()
+        approval.state = VpnRecoveryState(VpnCandidate(), false)
+        old.click()
+        assertTrue(approval.calls.isEmpty())
+        assertEquals(View.VISIBLE, button.visibility)
+    }
+
+    @Test fun changedCandidateDismissesPromptAndStaleClicksCannotConfirmANewPrompt() {
+        val old = prompt()
+        val candidate = VpnCandidate()
+        val current = prompt(candidate)
+        assertFalse(old.isShowing)
+        old.click()
+        assertTrue(approval.calls.isEmpty())
+        assertTrue(current.isShowing)
+        current.click()
+        assertSame(candidate, approval.calls.single())
+    }
+
+    @Test fun aNewProviderSessionCannotInheritConsentEvenForTheSameVpn() {
+        val old = prompt()
+        Link.show(R.string.idle)
+        Link.show(R.string.active, true)
+        old.click()
+        assertTrue(approval.calls.isEmpty())
+    }
+
+    @Test fun replacingTheApprovalSourceInvalidatesTheDialog() {
+        val old = prompt()
+        val replacement = Approval().also { it.state = approval.state }
+        Link.vpnReapproval = replacement
+        old.click()
+        assertTrue(approval.calls.isEmpty())
+        assertTrue(replacement.calls.isEmpty())
+    }
+
+    @Test fun controlsAreHiddenForReceiverEvenWithAnAvailableCandidate() {
+        val old = prompt()
+        Link.show(R.string.active, false)
+        refresh()
+        assertFalse(old.isShowing)
+        assertEquals(View.GONE, status.visibility)
+        assertEquals(View.GONE, button.visibility)
+        assertTrue(approval.calls.isEmpty())
+    }
+
+    @Test fun leavingDiagnosticsDismissesTheDialogAndInvalidatesItsCallback() {
+        val old = prompt()
+        controller.pause().stop()
+        stopped = true
+        assertFalse(old.isShowing)
+        old.click()
+        assertTrue(approval.calls.isEmpty())
+    }
+}

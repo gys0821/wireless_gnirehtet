@@ -17,10 +17,25 @@ internal interface RouteConnector : Closeable {
     fun trySend(packet: OwnedPacket): Boolean
 }
 
+// Never put a network handle, authorization or app identity in an intent,
+// saved view state or history for reapproval. Tokens are compared by identity.
+internal class VpnCandidate
+internal data class VpnRecoveryState(val candidate: VpnCandidate?, val sameNetwork: Boolean)
+
+internal interface VpnReapproval {
+    fun status(): VpnRecoveryState?
+    fun approve(candidate: VpnCandidate): Boolean
+}
+
+internal sealed interface VpnRouteEvent {
+    data class Blocked(val reason: VpnBlockReason, val before: VpnStage) : VpnRouteEvent
+    data object Reapproved : VpnRouteEvent
+}
+
 // Only the isolated routing preview supplies the Android networking adapter.
 internal interface AppRoutePlatform {
     fun ownerLookup(): SocketOwner
-    fun registry(confirmedNetwork: Long): RouteRegistry
+    fun registry(confirmedNetwork: Long, event: (VpnRouteEvent) -> Unit = {}): RouteRegistry
 }
 
 internal class ReceiverRoutes(

@@ -793,6 +793,75 @@ class AwareTest {
         assertNull(Link.inspectRoutes)
     }
 
+    @Test fun providerApprovesRestoredVpnFromDiagnosticsWithinTheOriginalSharingSession() {
+        if (!BuildConfig.APP_ROUTES) return
+        enableProvider()
+        AppRouteStore(app).setProviderAllowed(true)
+        val cm = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
+        // The default Robolectric mobile network has handle 0 (no grant).
+        @Suppress("DEPRECATION")
+        val info = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_VPN, 0, true, true)
+        shadowOf(cm).setActiveNetworkInfo(info)
+        val caps = vpn(internet = true)
+        val originalNetwork = network
+        assertNotEquals(0L, originalNetwork.networkHandle)
+        val link = android.net.LinkProperties().apply {
+            interfaceName = "tun0"
+            addRoute(ReflectionHelpers.callConstructor(android.net.RouteInfo::class.java,
+                from(android.net.IpPrefix::class.java, android.net.IpPrefix(InetAddress.getByName("0.0.0.0"), 0)),
+                from(InetAddress::class.java, InetAddress.getByName("0.0.0.0")),
+                from(String::class.java, interfaceName), from(Int::class.javaPrimitiveType!!, android.net.RouteInfo.RTN_UNICAST)))
+        }
+        shadowOf(cm).setNetworkCapabilities(originalNetwork, caps)
+        shadowOf(cm).setLinkProperties(originalNetwork, link)
+        val controller = startWithSavedCode(start.putExtra("appRouteVpnHandle", originalNetwork.networkHandle))
+        main.idle()
+        val service = controller.get()
+        val path = service.path()
+        val registry = ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes")
+        assertSame(registry.vpnReapproval, Link.vpnReapproval)
+        val observer = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(
+            checkNotNull(registry.vpnReapproval), "callback")
+        fun notifyAvailable() {
+            observer.onAvailable(originalNetwork)
+            observer.onCapabilitiesChanged(originalNetwork, caps)
+            observer.onLinkPropertiesChanged(originalNetwork, link)
+            observer.onBlockedStatusChanged(originalNetwork, false)
+            main.idle()
+        }
+        val session = history.last().session
+        try {
+            notifyAvailable()
+            observer.onLost(originalNetwork)
+            notifyAvailable()
+            val last = history.last { it.event == LogEvent.VPN_BLOCKED }
+            assertEquals(VpnBlockReason.NETWORK_LOST, last.snapshot?.vpnBlock)
+            assertEquals(VpnStage.WAIT_RECEIVER, last.snapshot?.vpnBefore)
+            assertEquals(session, last.session)
+            assertTrue(last.snapshot?.perAppVpn == true)
+            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+            try {
+                val screen = diagnostics.get()
+                val button = screen.findViewById<Button>(R.id.vpn_reapprove)
+                assertEquals(View.VISIBLE, button.visibility)
+                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
+                button.performClick()
+                val prompt = ShadowAlertDialog.getLatestAlertDialog()
+                prompt.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                main.idle()
+                assertEquals(View.GONE, button.visibility)
+                assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("WAIT_RECEIVER"))
+                assertSame(path, service.path())
+                assertSame(registry, ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes"))
+                assertEquals(session, history.single { it.event == LogEvent.VPN_REAPPROVED }.session)
+            } finally { diagnostics.pause().stop().destroy() }
+        } finally { controller.destroy() }
+        assertNull(Link.vpnReapproval)
+        assertNull(registry.vpnReapproval?.status())
+        assertFalse(shadowOf(cm).networkCallbacks.contains(observer))
+    }
+
     @Test fun appRoutesDiagnosticsPersistOnlyKnownAggregates() {
         val sample = TrafficSample(routes = mapOf(
             APP_DIRECT_KEY to RouteSample(true, 1234, 2345),

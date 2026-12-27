@@ -34,6 +34,33 @@ internal enum class Route {
 
 internal enum class Stage { PREPARE, DISCOVERY, REPLY, PATH, TRANSFER, ACTIVE, WAITING }
 
+// Persist only these names. Network handles, addresses and socket errors
+// from the provider's VPN must never become history or export text.
+internal enum class VpnBlockReason(val message: Int) {
+    NO_VPN_AT_CONFIRM(R.string.vpn_history_no_vpn),
+    DEFAULT_CHANGED_AT_START(R.string.vpn_history_changed_at_start),
+    DEFAULT_READ(R.string.vpn_history_default_read),
+    NOT_VPN(R.string.vpn_history_not_vpn),
+    NO_INTERNET_CAP(R.string.vpn_history_no_internet),
+    NO_IPV4(R.string.vpn_history_no_ipv4),
+    IPV4_EXCEPTION(R.string.vpn_history_ipv4_exception),
+    ANDROID_BLOCKED(R.string.vpn_history_android_blocked),
+    NETWORK_LOST(R.string.vpn_history_lost),
+    REGISTER_CALLBACK(R.string.vpn_history_register),
+    DEFAULT_CHANGED(R.string.vpn_history_default_changed),
+    IPV4_CHANGED(R.string.vpn_history_ipv4_changed),
+    BIND_TCP(R.string.vpn_history_tcp),
+    BIND_UDP(R.string.vpn_history_udp),
+    RELAY_FAILURE(R.string.vpn_history_relay),
+    OPEN_CONNECTOR(R.string.vpn_history_open)
+}
+
+internal enum class VpnStage(val label: Int) {
+    CHECKING(R.string.vpn_history_checking),
+    WAIT_RECEIVER(R.string.vpn_history_wait_receiver),
+    SOCKETS_OK(R.string.vpn_history_sockets_ok)
+}
+
 // Only these categories can enter the history, even for custom exception subclasses.
 internal data class ErrorInfo(val type: Type, val errno: Errno?) {
     enum class Type(val standard: Class<out Exception>) {
@@ -257,7 +284,10 @@ internal data class Snapshot(
     val assisting: Set<Transport> = emptySet(),
     val switchTarget: Transport? = null,
     val coded: CodedStats? = null,
-    val apps: AppConnectivity? = null
+    val apps: AppConnectivity? = null,
+    val vpnBlock: VpnBlockReason? = null,
+    val vpnBefore: VpnStage? = null,
+    val perAppVpn: Boolean = false
 ) {
     fun json(): JSONObject = JSONObject().apply {
         put("transport", transport.name)
@@ -265,6 +295,9 @@ internal data class Snapshot(
         classic?.let { put("classic", it.json()) }
         coded?.let { put("coded", it.json()) }
         apps?.let { put("apps", it.json()) }
+        put("vpnBlock", vpnBlock?.name)
+        put("vpnBefore", vpnBefore?.name)
+        if (perAppVpn) put("perAppVpn", true)
         put("classicVisible", classicVisible)
         if (assisting.isNotEmpty()) put("assisting", JSONArray(assisting.map { it.name }))
         put("switchTarget", switchTarget?.name)
@@ -363,7 +396,10 @@ internal data class Snapshot(
                 }.orEmpty(),
                 switchTarget = method(optString("switchTarget")),
                 coded = optJSONObject("coded")?.let(CodedStats::read),
-                apps = optJSONObject("apps")?.let(AppConnectivity::fromJson)
+                apps = optJSONObject("apps")?.let(AppConnectivity::fromJson),
+                vpnBlock = VpnBlockReason.entries.firstOrNull { it.name == opt("vpnBlock") },
+                vpnBefore = VpnStage.entries.firstOrNull { it.name == opt("vpnBefore") },
+                perAppVpn = opt("perAppVpn") == true
             )
         }
     }

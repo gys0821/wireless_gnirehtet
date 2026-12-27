@@ -21,189 +21,293 @@ import java.util.concurrent.atomic.AtomicLong
 internal class RoutingApplication : Application(), AppRoutePlatform {
     private val cm by lazy { requireNotNull(getSystemService(ConnectivityManager::class.java)) }
     override fun ownerLookup(): SocketOwner = cm::getConnectionOwnerUid
-    override fun registry(confirmedNetwork: Long): RouteRegistry {
-        val vpn = VpnEgressMonitor(cm, confirmedNetwork)
-        return RouteRegistry(listOf(vpn), vpn::diagnostics)
+    override fun registry(confirmedNetwork: Long, event: (VpnRouteEvent) -> Unit): RouteRegistry {
+        val vpn = VpnEgressMonitor(cm, confirmedNetwork, event)
+        return RouteRegistry(listOf(vpn), vpn::diagnostics, vpn)
     }
 }
 
-// Only the default VPN the user actually confirmed is eligible. Do not
-// request another app's VPN or switch the process default. Losing this grant
-// is terminal for the sharing session, including all transport retries.
+// A session watches the default network until sharing ends. Recovery updates
+// the candidate only. A revoked grant can never become valid again, even if
+// Android reuses the very same Network and the same routes.
 internal class VpnEgressMonitor(
-    private val cm: ConnectivityManager, handle: Long
-) : RouteSource {
+    private val cm: ConnectivityManager, handle: Long,
+    private val event: (VpnRouteEvent) -> Unit = {}
+) : RouteSource, VpnReapproval {
     override val grant = RouteGrant(APP_VPN_KEY, 1, 3)
-    private enum class State { CHECKING, READY, REVOKED }
+    private class Lease(val vpn: Network, val routes: VpnIpv4Routes)
+    private class Observation(val vpn: Network) {
+        var internet = false
+        var allowed = false
+        var routes: VpnIpv4Routes? = null
+        var count = 0
+        val complete get() = internet && allowed && routes != null
+    }
 
-    private val registered = AtomicBoolean()
     private val observers = mutableSetOf<Watch>()
     private val active = mutableSetOf<AndroidVpnConnector>()
-    private var available = false
-    private var internet = false
-    private var coverage: VpnIpv4Routes? = null
-    private var allowed = false
-    private var prefixCount = 0
     private val outside = AtomicLong()
-    private var reason = if (handle == 0L) "NO_VPN_AT_CONFIRM" else "DEFAULT_CHANGED_AT_START"
-    private val network = try {
-        if (handle == 0L) null else cm.activeNetwork?.takeIf { it.networkHandle == handle }
-    } catch (_: RuntimeException) {
-        reason = "DEFAULT_READ"
-        null
-    }
-    @Volatile private var state = if (network == null) State.REVOKED else State.CHECKING
+    private var registered = false
+    private var closed = false
+    private var withdrawing = false
+    private var observed: Observation? = null
+    private var token: VpnCandidate? = null
+    private var lastHandle = handle
+    private var lastRoutes: VpnIpv4Routes? = null
+    private var prefixCount = 0
+    private var blockedBy: VpnBlockReason? = null
+    private var confirmed: Network? = null
+    @Volatile private var lease: Lease? = null
 
-    // Live, session-local diagnostics only. Never include IPs or network identifiers.
     @Synchronized fun diagnostics(): String {
         val status = when {
-            state == State.REVOKED -> reason
-            !available -> "WAIT_AVAILABLE"
-            !internet -> "WAIT_CAPS"
-            coverage == null -> "WAIT_IPV4"
-            !allowed -> "WAIT_BLOCK_STATUS"
+            closed -> "SHARE_ENDED"
+            blockedBy != null -> checkNotNull(blockedBy).name
+            observed == null -> "WAIT_AVAILABLE"
+            observed?.internet != true -> "WAIT_CAPS"
+            observed?.routes == null -> "WAIT_IPV4"
+            observed?.allowed != true -> "WAIT_BLOCK_STATUS"
             active.isEmpty() -> "WAIT_RECEIVER"
             else -> "SOCKETS_OK"
         }
         val summary = "A · VPN CHECK · $status"
-        val ranges = coverage ?: return summary
+        val ranges = lastRoutes ?: return summary
         val scope = if (ranges.full) "FULL" else "PARTIAL"
         return "$summary\nIPv4 $prefixCount · $scope · OUTSIDE ${outside.get()}"
     }
 
+    private fun capabilityError(caps: NetworkCapabilities): VpnBlockReason? = when {
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> VpnBlockReason.NOT_VPN
+        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> VpnBlockReason.NO_INTERNET_CAP
+        else -> null
+    }
+
+    private fun ipv4(link: LinkProperties) = link.routes.filter { it.destination.address is Inet4Address }
+    private fun routeError(routes: List<RouteInfo>): VpnBlockReason? = when {
+        routes.isEmpty() -> VpnBlockReason.NO_IPV4
+        Build.VERSION.SDK_INT >= 33 && routes.any { it.type != RouteInfo.RTN_UNICAST } ->
+            VpnBlockReason.IPV4_EXCEPTION
+        else -> null
+    }
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = update(network) { available = true }
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return revoke("NOT_VPN")
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return revoke("NO_INTERNET_CAP")
-            update(network) { internet = true }
+        override fun onAvailable(network: Network) = update(network, available = true) { null }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = update(network) {
+            capabilityError(caps).also { internet = it == null }
         }
 
         override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
-            val routes = link.routes.filter { it.destination.address is Inet4Address }
-            if (routes.isEmpty()) return revoke("NO_IPV4")
-            // Do not treat explicit exclusions as positive coverage.
-            if (Build.VERSION.SDK_INT >= 33 && routes.any { it.type != RouteInfo.RTN_UNICAST }) {
-                return revoke("IPV4_EXCEPTION")
+            val entries = ipv4(link)
+            val error = routeError(entries)
+            val next = if (error == null) VpnIpv4Routes.from(entries.map { it.destination }) else null
+            update(network) {
+                if (routes != next) token = null
+                count = entries.size
+                routes = next
+                error
             }
-            val next = VpnIpv4Routes.from(routes.map { it.destination })
-            update(network, next) { prefixCount = routes.size }
         }
 
-        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) =
-            if (blocked) revoke("ANDROID_BLOCKED") else update(network) { allowed = true }
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = update(network) {
+            allowed = !blocked
+            if (blocked) VpnBlockReason.ANDROID_BLOCKED else null
+        }
 
         override fun onLost(network: Network) {
-            if (network == this@VpnEgressMonitor.network) revoke("NETWORK_LOST")
+            val release = synchronized(this@VpnEgressMonitor) {
+                if (closed || (network != observed?.vpn && network != confirmed)) return
+                observed = null
+                token = null
+                withdraw(VpnBlockReason.NETWORK_LOST)
+            }
+            release?.invoke()
         }
     }
 
     init {
-        if (network != null) try {
-            cm.registerDefaultNetworkCallback(callback)
-            registered.set(true)
-            // The first callback may have already rejected this network.
-            if (state == State.REVOKED) unregister()
+        val initial = try {
+            if (handle == 0L) VpnBlockReason.NO_VPN_AT_CONFIRM else {
+                confirmed = cm.activeNetwork?.takeIf { it.networkHandle == handle }
+                if (confirmed == null) VpnBlockReason.DEFAULT_CHANGED_AT_START else null
+            }
         } catch (_: RuntimeException) {
-            revoke("REGISTER_CALLBACK")
+            VpnBlockReason.DEFAULT_READ
+        }
+        if (initial != null) withdraw(initial)?.invoke()
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            registered = true
+        } catch (_: RuntimeException) {
+            synchronized(this) { withdraw(VpnBlockReason.REGISTER_CALLBACK) }?.invoke()
         }
     }
 
-    private fun unregister() {
-        if (registered.compareAndSet(true, false)) runCatching { cm.unregisterNetworkCallback(callback) }
+    private fun update(network: Network, available: Boolean = false,
+                       change: Observation.() -> VpnBlockReason?) {
+        val notify = synchronized(this) {
+            if (closed) return
+            if (available && observed?.vpn != network) {
+                observed = Observation(network)
+                token = null
+            }
+            val current = observed
+            if (current == null || current.vpn != network) {
+                // A foreign callback cannot fill in missing properties.
+                return@synchronized if (confirmed != null && confirmed != network)
+                    withdraw(VpnBlockReason.DEFAULT_CHANGED) else null
+            }
+            val error = current.change()
+            if (!current.complete) token = null
+            if (blockedBy != null) return
+            if (confirmed != network) return@synchronized withdraw(VpnBlockReason.DEFAULT_CHANGED)
+            if (error != null) return@synchronized withdraw(error)
+            val old = lease
+            if (old != null && old.routes != current.routes) {
+                return@synchronized withdraw(VpnBlockReason.IPV4_CHANGED)
+            }
+            lastRoutes = current.routes
+            prefixCount = current.count
+            if (old != null || !current.complete) return
+            activate(current)
+        }
+        notify?.invoke()
     }
 
-    private fun update(candidate: Network, routes: VpnIpv4Routes? = null, mark: () -> Unit) {
-        if (candidate != network) return revoke("DEFAULT_CHANGED")
+    // Only this process's current confirmation dialog has the one-use token.
+    // Never recycle it after loss, a blocked interval or a route-set change.
+    @Synchronized override fun status(): VpnRecoveryState? {
+        if (closed || !registered || blockedBy == null) return null
+        val current = observed
+        if (withdrawing || current == null || !current.complete) return VpnRecoveryState(null, false)
+        if (token == null) token = VpnCandidate()
+        return VpnRecoveryState(token, current.vpn.networkHandle == lastHandle)
+    }
+
+    // Run the Android reads on the explicit UI action, never in a network
+    // callback. Recheck the token after IPC in case another callback raced it.
+    override fun approve(candidate: VpnCandidate): Boolean {
+        val expected = synchronized(this) {
+            if (candidate !== token || closed || withdrawing || blockedBy == null) return false
+            val current = observed ?: return false
+            Lease(current.vpn, current.routes ?: return false)
+        }
+        val valid = try {
+            val vpn = expected.vpn
+            val caps = cm.getNetworkCapabilities(vpn)
+            val routes = cm.getLinkProperties(vpn)?.let(::ipv4)
+            caps != null && capabilityError(caps) == null && routes != null && routeError(routes) == null &&
+                VpnIpv4Routes.from(routes.map { it.destination }) == expected.routes && cm.activeNetwork == vpn
+        } catch (_: RuntimeException) {
+            false
+        }
         val notify = synchronized(this) {
-            if (state == State.REVOKED) return
-            // The live connector and its queued work are pinned to one union.
-            if (state == State.READY && routes != null && routes != coverage) {
-                return@synchronized withdraw("IPV4_CHANGED")
-            }
-            mark()
-            if (state == State.READY) return
-            if (routes != null) coverage = routes
-            if (!available || !internet || coverage == null || !allowed) return
-            state = State.READY
-            val targets = observers.toList()
-            return@synchronized { targets.forEach { it.refresh() } }
+            if (candidate !== token) return false
+            token = null
+            val current = observed ?: return false
+            if (!valid || closed || withdrawing || blockedBy == null || !current.complete ||
+                current.vpn != expected.vpn || current.routes != expected.routes) return false
+            blockedBy = null
+            confirmed = current.vpn
+            lastHandle = current.vpn.networkHandle
+            lastRoutes = current.routes
+            prefixCount = current.count
+            event(VpnRouteEvent.Reapproved)
+            activate(current)
         }
         notify()
+        return true
     }
 
-    private fun revoke(why: String) {
-        val cleanup = synchronized(this) {
-            if (state == State.REVOKED) return
-            withdraw(why)
+    private fun activate(current: Observation): () -> Unit {
+        lease = Lease(current.vpn, checkNotNull(current.routes))
+        val targets = observers.toList()
+        return { targets.forEach { it.refresh() } }
+    }
+
+    // Access is revoked before releasing the lock. Finish publishing BLOCKED
+    // before offering another approval so even a rapid retry gets a new epoch.
+    private fun withdraw(why: VpnBlockReason?): (() -> Unit)? {
+        if (why != null) {
+            if (closed || blockedBy != null) return null
+            blockedBy = why
         }
-        cleanup()
-    }
-
-    // Invalidate the grant under the monitor lock. Never close a connector or
-    // call an observer while holding that lock.
-    private fun withdraw(why: String): () -> Unit {
-        reason = why
-        state = State.REVOKED
+        val previous = when {
+            lease == null -> VpnStage.CHECKING
+            active.isEmpty() -> VpnStage.WAIT_RECEIVER
+            else -> VpnStage.SOCKETS_OK
+        }
+        lease = null
+        confirmed = null
+        token = null
+        withdrawing = true
         val connectors = active.toList()
         active.clear()
-        val notify = observers.toList()
-        observers.clear()
+        val targets = observers.toList()
+        if (why == null) observers.clear() else event(VpnRouteEvent.Blocked(why, previous))
         return {
             connectors.forEach { it.close() }
-            unregister()
-            notify.forEach { it.refresh() }
+            targets.forEach { it.refresh() }
+            synchronized(this) { withdrawing = false }
         }
     }
 
-    // Initial subscription, a network callback and a bind failure can race.
-    // Publish the latest state in order, outside the monitor's lock.
+    private fun fail(owner: Lease, reason: VpnBlockReason): Boolean {
+        val release = synchronized(this) {
+            if (lease !== owner) return false
+            withdraw(reason)
+        } ?: return false
+        release()
+        return true
+    }
+
     private inner class Watch(private val changed: (Boolean) -> Unit) : Closeable {
-        @Volatile private var closed = false
+        @Volatile private var removed = false
         private var last: Boolean? = null
 
         @Synchronized fun refresh() {
-            val current = state == State.READY
-            if (closed || last == current) return
+            val current = lease != null
+            if (removed || last == current) return
             last = current
             changed(current)
         }
 
         override fun close() {
-            closed = true
+            removed = true
             synchronized(this@VpnEgressMonitor) { observers.remove(this) }
         }
     }
 
     override fun watch(changed: (Boolean) -> Unit): Closeable {
         val watch = Watch(changed)
-        synchronized(this) { if (state != State.REVOKED) observers.add(watch) }
+        synchronized(this) { if (!closed) observers.add(watch) }
         watch.refresh()
         return watch
     }
 
-    override fun open(ref: RouteRef, reply: (ByteArray) -> Unit, failed: () -> Unit): RouteConnector {
-        val vpn = checkNotNull(network)
-        val routes = synchronized(this) {
-            check(state == State.READY && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
-            checkNotNull(coverage)
-        }
-        var bindError: String? = null
+    override fun capture(): RouteOpener? {
+        val owner = lease ?: return null
+        return RouteOpener { ref, reply, failed -> open(owner, ref, reply, failed) }
+    }
+
+    override fun open(ref: RouteRef, reply: (ByteArray) -> Unit, failed: () -> Unit) =
+        open(checkNotNull(lease), ref, reply, failed)
+
+    private fun open(owner: Lease, ref: RouteRef, reply: (ByteArray) -> Unit, failed: () -> Unit): RouteConnector {
+        check(lease === owner && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
+        var bindError: VpnBlockReason? = null
         val connector = try {
-            AndroidVpnConnector(ref, vpn, routes, outside, { state == State.READY },
+            AndroidVpnConnector(ref, owner.vpn, owner.routes, outside, { lease === owner },
                 { bindError = it }, reply) { retired, broken ->
+                if (broken && fail(owner, bindError ?: VpnBlockReason.RELAY_FAILURE)) failed()
                 synchronized(this) { active.remove(retired) }
-                if (broken && state == State.READY) {
-                    revoke(bindError ?: "RELAY_FAILURE")
-                    failed()
-                }
             }
         } catch (e: Exception) {
-            revoke(bindError ?: "OPEN_CONNECTOR")
+            fail(owner, bindError ?: VpnBlockReason.OPEN_CONNECTOR)
             throw e
         }
         synchronized(this) {
-            if (state == State.READY && !connector.closed) {
+            if (lease === owner && !connector.closed) {
                 active.add(connector)
                 return connector
             }
@@ -212,7 +316,16 @@ internal class VpnEgressMonitor(
         throw IOException("VPN changed while binding")
     }
 
-    override fun close() = revoke("SHARE_ENDED")
+    override fun close() {
+        val cleanup = synchronized(this) {
+            if (closed) return
+            closed = true
+            observed = null
+            withdraw(null)
+        }
+        if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
+        cleanup?.invoke()
+    }
 }
 
 private class AndroidVpnConnector(
@@ -221,7 +334,7 @@ private class AndroidVpnConnector(
     private val routes: VpnIpv4Routes,
     private val outside: AtomicLong,
     private val permitted: () -> Boolean,
-    private val bindFailed: (String) -> Unit,
+    private val bindFailed: (VpnBlockReason) -> Unit,
     reply: (ByteArray) -> Unit,
     private val retired: (AndroidVpnConnector, Boolean) -> Unit
 ) : RouteConnector {
@@ -233,7 +346,7 @@ private class AndroidVpnConnector(
         private fun verify() {
             if (!valid()) throw IOException("VPN no longer available")
         }
-        private fun bindChecked(operation: String, bind: () -> Unit) {
+        private fun bindChecked(operation: VpnBlockReason, bind: () -> Unit) {
             verify()
             try {
                 bind()
@@ -243,8 +356,8 @@ private class AndroidVpnConnector(
             }
             verify()
         }
-        override fun bind(socket: Socket) = bindChecked("BIND_TCP") { network.bindSocket(socket) }
-        override fun bind(socket: DatagramSocket) = bindChecked("BIND_UDP") { network.bindSocket(socket) }
+        override fun bind(socket: Socket) = bindChecked(VpnBlockReason.BIND_TCP) { network.bindSocket(socket) }
+        override fun bind(socket: DatagramSocket) = bindChecked(VpnBlockReason.BIND_UDP) { network.bindSocket(socket) }
     }
 
     init {

@@ -40,6 +40,10 @@ class VpnEgressMonitorTest {
     @Implements(ConnectivityManager::class)
     class Networks {
         var current: Network? = null
+        var caps: NetworkCapabilities? = null
+        var link: LinkProperties? = null
+        @Implementation fun getNetworkCapabilities(network: Network) = caps?.takeIf { current == network }
+        @Implementation fun getLinkProperties(network: Network) = link?.takeIf { current == network }
         var denyRead = false
         var denyWatch = false
         var callback: ConnectivityManager.NetworkCallback? = null
@@ -300,7 +304,7 @@ class VpnEgressMonitorTest {
                 events.ready()
                 source.assertBlocked()
                 assertEquals(listOf(false), states)
-                assertNull(networks.callback)
+                assertSame(events, networks.callback)
             }
         }
     }
@@ -313,7 +317,7 @@ class VpnEgressMonitorTest {
             events.ready(link = routes(split))
             source.assertBlocked()
             assertEquals(listOf(false), states)
-            assertNull(networks.callback)
+            assertSame(events, networks.callback)
         }
     }
 
@@ -330,6 +334,8 @@ class VpnEgressMonitorTest {
             first.assertBlocked()
             assertFalse(connector.trySend(packet(1234)))
             assertEquals(listOf(false, true, false), states)
+            assertSame(old, networks.callback)
+            first.close()
             assertNull(networks.callback)
             val other = Shadow.extract<Bindings>(replacement)
             assertTrue(other.tcp.isEmpty() && other.udp.isEmpty())
@@ -365,7 +371,7 @@ class VpnEgressMonitorTest {
                 source.assertBlocked()
                 assertFalse(connector.trySend(packet(1234)))
                 assertEquals(listOf(false, true, false), states)
-                assertNull(networks.callback)
+                assertSame(old, networks.callback)
             }
         }
         assertEquals(events.size, networks.removed)
@@ -453,6 +459,194 @@ class VpnEgressMonitorTest {
             old.ready()
             source.assertBlocked()
             connector.close()
+        }
+    }
+
+    private fun available(network: Network = vpn, link: LinkProperties = routes()) {
+        networks.current = network
+        networks.caps = caps()
+        networks.link = link
+        callback.ready(network, link)
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun aLostGrantRequiresNewConsentEvenBeforeBConnects() {
+        val log = mutableListOf<VpnRouteEvent>()
+        val link = routes(List(33) { "198.18.${it * 2}.0" to 24 })
+        VpnEgressMonitor(cm, vpn.networkHandle, log::add).use { source ->
+            available(link = link)
+            callback.onLost(vpn)
+            assertEquals("A · VPN CHECK · NETWORK_LOST\nIPv4 33 · PARTIAL · OUTSIDE 0", source.diagnostics())
+            assertNull(source.status()?.candidate)
+            available(link = link)
+            source.assertBlocked()
+            val pending = checkNotNull(source.status())
+            assertTrue(pending.sameNetwork)
+            val token = checkNotNull(pending.candidate)
+            assertFalse(source.approve(VpnCandidate()))
+            assertTrue(source.approve(token))
+            assertFalse(source.approve(token))
+            assertNull(source.status())
+            assertTrue(source.diagnostics().contains("WAIT_RECEIVER"))
+            source.connector().use { old ->
+                assertTrue(source.diagnostics().contains("SOCKETS_OK"))
+                callback.onLost(vpn)
+                assertFalse(old.trySend(packet(1234)))
+            }
+            assertEquals(listOf(
+                VpnRouteEvent.Blocked(VpnBlockReason.NETWORK_LOST, VpnStage.WAIT_RECEIVER),
+                VpnRouteEvent.Reapproved,
+                VpnRouteEvent.Blocked(VpnBlockReason.NETWORK_LOST, VpnStage.SOCKETS_OK)), log)
+        }
+        assertNull(networks.callback)
+        assertEquals(1, networks.removed)
+    }
+
+    @Test fun noInitialVpnDoesNotInheritConsentAndCannotReuseAPromptAcrossSessions() {
+        val first = monitor(0)
+        val old = callback
+        old.onAvailable(vpn)
+        old.onCapabilitiesChanged(vpn, caps(isVpn = false))
+        old.onBlockedStatusChanged(vpn, false)
+        old.onLinkPropertiesChanged(vpn, routes())
+        assertNull(first.status()?.candidate)
+        available()
+        val pending = checkNotNull(first.status())
+        assertFalse(pending.sameNetwork)
+        val token = checkNotNull(pending.candidate)
+        first.assertBlocked()
+        first.close()
+        old.ready()
+        assertNull(first.status())
+        assertFalse(first.approve(token))
+        monitor(0).use { second ->
+            available()
+            assertFalse(second.approve(token))
+            second.assertBlocked()
+            assertTrue(second.approve(checkNotNull(second.status()?.candidate)))
+            second.connector().close()
+        }
+    }
+
+    @Test fun interimChangesInvalidatePendingConsentAndCallbacksCannotRestoreARevokedGrant() {
+        monitor().use { source ->
+            available()
+            callback.onLost(vpn)
+            callback.onAvailable(vpn)
+            callback.onCapabilitiesChanged(vpn, caps())
+            callback.onLinkPropertiesChanged(vpn, routes())
+            assertNull(source.status()?.candidate)
+            callback.onBlockedStatusChanged(vpn, false)
+            val changes = listOf<() -> Unit>(
+                { callback.onBlockedStatusChanged(vpn, true) },
+                { callback.onLinkPropertiesChanged(vpn, routes(listOf("127.0.0.1" to 32))) },
+                { callback.onCapabilitiesChanged(vpn, caps(internet = false)) },
+                { callback.onLinkPropertiesChanged(vpn, routes(exclude = true)) },
+                { callback.onLost(vpn) },
+                { available(replacement) }
+            )
+            for (change in changes) {
+                val ticket = checkNotNull(source.status()?.candidate)
+                change()
+                available()
+                assertFalse(source.approve(ticket))
+                source.assertBlocked()
+            }
+            assertEquals(listOf(false, true, false), states)
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            assertEquals(listOf(false, true, false, true), states)
+        }
+    }
+
+    @Test fun approvalRechecksActualDefaultCapabilitiesAndScopeIfCallbacksLag() {
+        monitor(0).use { source ->
+            val changes = listOf<() -> Unit>(
+                { networks.current = replacement },
+                { networks.caps = caps(isVpn = false) },
+                { networks.caps = caps(internet = false) },
+                { networks.link = null },
+                { networks.link = routes(exclude = true) },
+                { networks.link = routes(listOf("192.0.2.0" to 24)) },
+                { networks.denyRead = true }
+            )
+            for (change in changes) {
+                available()
+                val ticket = checkNotNull(source.status()?.candidate)
+                change()
+                assertFalse(source.approve(ticket))
+                networks.denyRead = false
+                available()
+                assertFalse(source.approve(ticket))
+                source.assertBlocked()
+            }
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            source.connector().close()
+        }
+    }
+
+    @Test fun queuedOpenCannotBindToOrInvalidateTheNewGrant() {
+        monitor().use { source ->
+            available()
+            val queued = checkNotNull(source.capture())
+            callback.onLost(vpn)
+            assertNull(source.capture())
+            available()
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            assertThrows(IllegalStateException::class.java) { queued.open(ref, {}, {}) }
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+            source.connector(RouteRef(1, 4)).close()
+            assertEquals(listOf(false, true, false, true), states)
+        }
+    }
+
+    @Test fun oldBindFinishingAfterReapprovalCannotRevokeOrUseTheNewPermission() {
+        monitor().use { source ->
+            available()
+            bound.onBind = {
+                bound.onBind = {}
+                callback.onLost(vpn)
+                available(replacement)
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            }
+            assertThrows(IOException::class.java) { source.connector() }
+            assertTrue(bound.allClosed())
+            assertEquals(listOf(false, true, false, true), states)
+            source.connector(RouteRef(1, 4)).use {
+                assertTrue(source.diagnostics().contains("SOCKETS_OK"))
+                val next = Shadow.extract<Bindings>(replacement)
+                assertEquals(1, next.tcp.size)
+                assertEquals(1, next.udp.size)
+            }
+        }
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun blockedTcpNeverConnectsAndFreshTcpWorksOnlyAfterConsentAndBinding() {
+        monitor().use { source ->
+            available()
+            val previous = source.connector()
+            callback.onLost(vpn)
+            available()
+            val responses = LinkedBlockingQueue<ByteArray>()
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                val request = packet(server.localPort, tcp = true)
+                assertFalse(previous.trySend(request))
+                source.assertBlocked()
+                server.soTimeout = 150
+                assertThrows(SocketTimeoutException::class.java) { server.accept().close() }
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+                assertFalse(previous.trySend(request))
+                source.open(RouteRef(1, 4), { responses.add(it) }, { fail() }).use { fresh ->
+                    server.soTimeout = 3000
+                    assertTrue(fresh.trySend(request))
+                    server.accept().use { socket ->
+                        assertEquals(0x12, checkNotNull(responses.poll(3, SECONDS))[33].toInt())
+                        assertEquals(socket.port, bound.tcp.last().localPort)
+                    }
+                }
+            }
         }
     }
 }

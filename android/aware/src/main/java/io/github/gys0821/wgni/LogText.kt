@@ -73,6 +73,11 @@ internal class LogText(private val context: Context) {
 
     fun reason(entry: ConnectionLog.Entry): String? {
         val snapshot = entry.snapshot
+        if (entry.event == LogEvent.VPN_BLOCKED) {
+            return listOfNotNull(snapshot?.vpnBlock?.let { text(it.message) },
+                snapshot?.vpnBefore?.let { text(it.label) }).joinToString("\n").ifEmpty { null }
+        }
+        if (entry.event == LogEvent.VPN_REAPPROVED) return text(R.string.vpn_history_rechecking)
         if (snapshot?.probe != null) {
             val result = text(R.string.diag_probe, text(snapshot.probe.title), snapshot.probeMs ?: 0L)
             if (!entry.host && snapshot.probe == ProbeResult.OK && snapshot.apps?.legacyConnected == false) {
@@ -83,8 +88,11 @@ internal class LogText(private val context: Context) {
         return entry.reason?.let { text(it) }
     }
 
-    fun code(entry: ConnectionLog.Entry) = listOfNotNull(entry.fault?.name, entry.snapshot?.error?.label())
-        .joinToString(" · ").ifEmpty { null }
+    fun code(entry: ConnectionLog.Entry) = when (entry.event) {
+        LogEvent.VPN_BLOCKED -> listOfNotNull(entry.snapshot?.vpnBlock?.name, entry.snapshot?.vpnBefore?.name)
+        LogEvent.VPN_REAPPROVED -> emptyList()
+        else -> listOfNotNull(entry.fault?.name, entry.snapshot?.error?.label())
+    }.joinToString(" · ").ifEmpty { null }
 
     fun isIssue(entry: ConnectionLog.Entry) = entry.fault != Fault.REMOTE_STOP &&
         entry.event.issue
@@ -124,7 +132,12 @@ internal class LogText(private val context: Context) {
             entry.event == LogEvent.VPN_DROP -> R.string.hint_drop
             entry.event == LogEvent.DATA_STALL -> R.string.hint_stall
             entry.event == LogEvent.PROBE_FAILED -> R.string.hint_probe
-            entry.event == LogEvent.ROUTE_CHANGED -> R.string.hint_route
+            entry.event == LogEvent.VPN_BLOCKED -> R.string.hint_vpn_blocked
+            entry.event == LogEvent.VPN_REAPPROVED -> return null
+            // Older snapshots only identified per-app mode after negotiation.
+            entry.event == LogEvent.ROUTE_CHANGED -> if (data?.perAppVpn == true ||
+                data?.traffic?.routes?.containsKey(APP_VPN_KEY) == true) R.string.hint_route_per_app
+                else R.string.hint_route
             entry.event == LogEvent.WRITE_STALL ||
                 (data?.traffic?.writeMs ?: 0L) >= writeStallLimit(data?.transport == Transport.CODED) -> when (entry.transport) {
                 Transport.AWARE -> R.string.hint_write

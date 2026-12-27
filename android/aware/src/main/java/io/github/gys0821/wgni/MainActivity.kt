@@ -54,6 +54,7 @@ internal object Link {
     var timerPending = false
     var inspect: (() -> Snapshot)? = null
     var inspectRoutes: (() -> String)? = null
+    var vpnReapproval: VpnReapproval? = null
     var reportProbe: ((ProbeResult, Long) -> Unit)? = null
     var listener: (() -> Unit)? = null
     private var starting = false

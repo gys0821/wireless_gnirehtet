@@ -3,6 +3,7 @@ package io.github.gys0821.wgni
 import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import java.io.DataInputStream
@@ -41,11 +42,16 @@ class SplitRouteIntegrationTest {
     private val tun = TestTun()
     private val vpn = ShadowNetwork.newInstance(41)
     private val bound = Shadow.extract<VpnEgressMonitorTest.Bindings>(vpn)
+    private val app = RuntimeEnvironment.getApplication() as RoutingApplication
+    private val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
+    private val networks = Shadow.extract<VpnEgressMonitorTest.Networks>(cm).apply { current = vpn }
+    private val callback get() = checkNotNull(networks.callback)
     private val states = LinkedBlockingQueue<Boolean>()
     private val faults = LinkedBlockingQueue<Fault>()
     private val failed: (Fault, Exception?) -> Unit = { fault, _ -> faults.add(fault) }
     private val outside = InetAddress.getByName("192.0.2.99")
     private val selected = 32001
+    private val fresh = 32002
 
     // 33 IPv4 unicast routes, no default route. Only the last covers our echo.
     private fun routes(local: InetAddress) = LinkProperties().apply {
@@ -60,6 +66,22 @@ class SplitRouteIntegrationTest {
         add(local, 32)
         assertEquals(33, this.routes.size)
         assertFalse(this.routes.any { it.isDefaultRoute })
+    }
+
+    private fun ready(network: Network, local: InetAddress) {
+        val caps = ShadowNetworkCapabilities.newInstance().also {
+            shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            shadowOf(it).removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        val link = routes(local)
+        networks.current = network
+        networks.caps = caps
+        networks.link = link
+        callback.onAvailable(network)
+        callback.onCapabilitiesChanged(network, caps)
+        callback.onLinkPropertiesChanged(network, link)
+        callback.onBlockedStatusChanged(network, false)
     }
 
     private fun packet(dst: InetAddress, port: Int, src: Int, data: ByteArray, reply: Boolean = false) =
@@ -88,23 +110,24 @@ class SplitRouteIntegrationTest {
         assertArrayEquals(response, tun.incoming.poll(3, SECONDS))
     }
 
-    private fun covered(echo: DatagramSocket) {
+    private fun covered(echo: DatagramSocket, src: Int, bindings: VpnEgressMonitorTest.Bindings): DatagramSocket {
         val data = Random.nextBytes(16)
-        val request = packet(echo.localAddress, echo.localPort, selected, data)
+        val request = packet(echo.localAddress, echo.localPort, src, data)
         tun.send(request)
         val received = DatagramPacket(ByteArray(64), 64)
         echo.receive(received)
         assertEquals(echo.localAddress, received.address)
         assertArrayEquals(data, received.data.copyOf(received.length))
-        assertEquals(bound.udp.single { !it.isClosed }.localSocketAddress, received.socketAddress)
+        val socket = bindings.udp.single { !it.isClosed }
+        assertEquals(socket.localSocketAddress, received.socketAddress)
         echo.send(received)
         val reply = checkNotNull(tun.incoming.poll(3, SECONDS)) { "No TUN reply, faults=$faults" }
         assertEquals(FlowKey.parse(request, request.size), FlowKey.parse(reply, reply.size, reply = true))
         assertArrayEquals(data, reply.copyOfRange(28, reply.size))
+        return socket
     }
 
-    private fun exercise(host: Transfer, peer: Transfer, echo: DatagramSocket,
-                         callback: ConnectivityManager.NetworkCallback) {
+    private fun exercise(host: Transfer, peer: Transfer, test: (Socket) -> Unit) {
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 3000
             peer.connect(listener.localSocketAddress as InetSocketAddress) {}
@@ -115,20 +138,7 @@ class SplitRouteIntegrationTest {
                 assertEquals(false, states.poll(3, SECONDS))
                 assertEquals(true, states.poll(3, SECONDS))
                 ordinary(relay)
-                covered(echo)
-
-                tun.send(packet(outside, 443, selected, Random.nextBytes(16)))
-                covered(echo) // Same VPN worker, after rejecting the uncovered packet.
-                ordinary(relay) // Any direct fallback would be read first here.
-                assertEquals(1L, host.sample().filtered)
-                assertEquals(2, bound.udp.size) // Preflight plus one covered socket.
-                assertTrue(states.isEmpty())
-
-                callback.onLinkPropertiesChanged(vpn, routes(outside))
-                assertEquals(false, states.poll(3, SECONDS))
-                tun.send(packet(echo.localAddress, echo.localPort, selected, Random.nextBytes(16)))
-                ordinary(relay)
-                assertEquals(1L, peer.sample().filtered)
+                test(relay)
                 assertTrue(faults.isEmpty())
                 host.requestStop()
                 assertEquals(Fault.REMOTE_STOP, faults.poll(3, SECONDS))
@@ -136,7 +146,7 @@ class SplitRouteIntegrationTest {
         }
     }
 
-    @Test fun splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux() {
+    private fun connected(test: (RouteRegistry, Transfer, Transfer, DatagramSocket, Socket) -> Unit) {
         val local = NetworkInterface.getNetworkInterfaces().asSequence()
             .filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.asSequence() }
             .filterIsInstance<Inet4Address>().firstOrNull { ip ->
@@ -144,27 +154,11 @@ class SplitRouteIntegrationTest {
                 ip.isSiteLocalAddress && Frames.allowedDestination(a, b, c, d)
             }
         assumeTrue("Requires a private IPv4 address on a local interface", local != null)
-        val app = RuntimeEnvironment.getApplication() as RoutingApplication
-        val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
-        val networks = Shadow.extract<VpnEgressMonitorTest.Networks>(cm).apply { current = vpn }
-        // Permit preflight and one local echo flow. Never connect off-host,
-        // even if the destination check regresses.
-        bound.onBind = {
-            if (bound.udp.size > 2 || bound.tcp.size > 1) throw IOException("Unexpected new socket")
-        }
         val receiver = ReceiverRoutes(RoutePolicy(mapOf(10101 to APP_VPN_KEY)),
-            owner = { _, src, _ -> if (src.port == selected) 10101 else 10102 },
+            owner = { _, src, _ -> if (src.port == selected || src.port == fresh) 10101 else 10102 },
             nanoTime = { 0L }, status = { states.add(it) })
         app.registry(vpn.networkHandle).use { registry ->
-            val callback = checkNotNull(networks.callback)
-            callback.onAvailable(vpn)
-            callback.onCapabilitiesChanged(vpn, ShadowNetworkCapabilities.newInstance().also {
-                shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                shadowOf(it).removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            })
-            callback.onLinkPropertiesChanged(vpn, routes(checkNotNull(local)))
-            callback.onBlockedStatusChanged(vpn, false)
+            ready(vpn, checkNotNull(local))
             DatagramSocket(0, checkNotNull(local)).use { echo ->
                 echo.soTimeout = 3000
                 TunnelSession(failed).use { tunnel ->
@@ -173,14 +167,90 @@ class SplitRouteIntegrationTest {
                         providerRoutes = registry).use { host ->
                         Transfer({ true }, { null }, {}, failed, enhanced = true,
                             tunnel = tunnel, receiverRoutes = receiver).use { peer ->
-                            exercise(host, peer, echo, callback)
-                            val report = checkNotNull(registry.diagnostics).invoke()
-                            assertTrue(report.contains("IPV4_CHANGED"))
-                            assertTrue(report.contains("IPv4 33 · PARTIAL · OUTSIDE 1"))
+                            exercise(host, peer) { relay -> test(registry, host, peer, echo, relay) }
                         }
                     }
                 }
             }
         }
+    }
+
+    @Test fun splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux() {
+        // Permit preflight and one local echo flow. Never connect off-host,
+        // even if the destination check regresses.
+        bound.onBind = {
+            if (bound.udp.size > 2 || bound.tcp.size > 1) throw IOException("Unexpected new socket")
+        }
+        connected { registry, host, peer, echo, relay ->
+            covered(echo, selected, bound)
+            tun.send(packet(outside, 443, selected, Random.nextBytes(16)))
+            covered(echo, selected, bound) // Same VPN worker, after rejecting the uncovered packet.
+            ordinary(relay) // Any direct fallback would be read first here.
+            assertEquals(1L, host.sample().filtered)
+            assertEquals(2, bound.udp.size) // Preflight plus one covered socket.
+            assertTrue(states.isEmpty())
+
+            callback.onLinkPropertiesChanged(vpn, routes(outside))
+            assertEquals(false, states.poll(3, SECONDS))
+            tun.send(packet(echo.localAddress, echo.localPort, selected, Random.nextBytes(16)))
+            ordinary(relay)
+            assertEquals(1L, peer.sample().filtered)
+            val report = checkNotNull(registry.diagnostics).invoke()
+            assertTrue(report.contains("IPV4_CHANGED"))
+            assertTrue(report.contains("IPv4 33 · PARTIAL · OUTSIDE 1"))
+        }
+    }
+
+    @Test fun lostVpnRequiresManualReapprovalEvenWhenTheSameHandleReturns() = reapprove(vpn)
+
+    @Test fun replacementVpnRequiresManualReapprovalWithoutReconnectingEitherPeer() =
+        reapprove(ShadowNetwork.newInstance(42))
+
+    private fun reapprove(next: Network) = connected { registry, host, peer, echo, relay ->
+        val recovery = checkNotNull(registry.vpnReapproval)
+        val events = callback
+        val old = covered(echo, selected, bound)
+        assertNull(recovery.status())
+        networks.current = null
+        networks.caps = null
+        networks.link = null
+        events.onLost(vpn)
+        assertEquals(false, states.poll(3, SECONDS))
+        val report = checkNotNull(registry.diagnostics).invoke()
+        assertTrue(report.contains("NETWORK_LOST"))
+        assertTrue(report.contains("IPv4 33 · PARTIAL · OUTSIDE 0"))
+        assertNull(checkNotNull(recovery.status()).candidate)
+        val deadline = System.nanoTime() + SECONDS.toNanos(3)
+        while (!old.isClosed && System.nanoTime() < deadline) Thread.sleep(2)
+        assertTrue(old.isClosed)
+
+        fun blocked(src: Int, drops: Long) {
+            tun.send(packet(echo.localAddress, echo.localPort, src, Random.nextBytes(16)))
+            ordinary(relay) // Drain the same B writer and catch any fallback on the original socket.
+            assertEquals(drops, peer.sample().filtered)
+        }
+        blocked(selected, 1L)
+        val bindings = Shadow.extract<VpnEgressMonitorTest.Bindings>(next)
+        val prior = bindings.udp.size
+        assertSame(events, callback)
+        ready(next, echo.localAddress)
+        val pending = checkNotNull(recovery.status())
+        assertEquals(next == vpn, pending.sameNetwork)
+        val token = checkNotNull(pending.candidate)
+        blocked(fresh, 2L)
+        assertEquals(prior, bindings.udp.size)
+        assertFalse(peer.sample().routes.getValue(APP_VPN_KEY).ready)
+        assertTrue(states.isEmpty())
+
+        assertTrue(recovery.approve(token))
+        // B accepts READY after BLOCKED only for a strictly newer epoch.
+        assertEquals(true, states.poll(3, SECONDS))
+        assertNull(recovery.status())
+        blocked(selected, 3L) // The old UDP tuple cannot move to the new epoch.
+        assertNotSame(old, covered(echo, fresh, bindings))
+        assertEquals(prior + 2, bindings.udp.size) // Fresh preflight and a fresh bound flow.
+        ordinary(relay)
+        assertEquals(0L, host.sample().filtered)
+        assertTrue(states.isEmpty())
     }
 }

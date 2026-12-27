@@ -153,6 +153,7 @@ class LinkService : VpnService() {
         val power = getSystemService(PowerManager::class.java)!!
         return Snapshot(
             transport = transport, standbyFast = Link.standbyFast, stage = stage,
+            perAppVpn = providerRoutes?.vpnReapproval != null,
             route = if (host) runCatching { providerRoute().route }.getOrNull() else null,
             interactive = power.isInteractive, saving = power.isPowerSaveMode, idle = power.isDeviceIdleMode,
             elapsedMs = Link.activeSince?.takeIf { active }?.let { SystemClock.elapsedRealtime() - it },
@@ -318,8 +319,21 @@ class LinkService : VpnService() {
                 if (transport == Transport.AWARE && store.providerAllowed() &&
                     intent?.hasExtra("appRouteVpnHandle") == true) {
                     val platform = checkNotNull(application as? AppRoutePlatform)
-                    providerRoutes = platform.registry(intent.getLongExtra("appRouteVpnHandle", 0L))
-                    Link.inspectRoutes = providerRoutes?.diagnostics
+                    val session = logSession
+                    val registry = platform.registry(intent.getLongExtra("appRouteVpnHandle", 0L)) { event ->
+                        main.post {
+                            if (running && host && logSession == session && providerRoutes != null) {
+                                when (event) {
+                                    is VpnRouteEvent.Blocked -> record(LogEvent.VPN_BLOCKED,
+                                        snapshot = snapshot().copy(vpnBlock = event.reason, vpnBefore = event.before))
+                                    VpnRouteEvent.Reapproved -> record(LogEvent.VPN_REAPPROVED, snapshot = snapshot())
+                                }
+                            }
+                        }
+                    }
+                    providerRoutes = registry
+                    Link.inspectRoutes = registry.diagnostics
+                    Link.vpnReapproval = registry.vpnReapproval
                 }
                 return true
             }
@@ -524,6 +538,7 @@ class LinkService : VpnService() {
         if ((host || direct != null) && active && enhanced) {
             // Allow the peer to receive STOP before closing the relay and the link.
             stopping = true
+            Link.vpnReapproval = null
             Link.changeTimer = null
             clearDirect()
             Link.listener?.invoke()
@@ -1930,6 +1945,7 @@ class LinkService : VpnService() {
         Link.classicVisibilityEstimated = false
         Link.inspect = null
         Link.inspectRoutes = null
+        Link.vpnReapproval = null
         logSession = 0
         lastRoute = null
         running = false

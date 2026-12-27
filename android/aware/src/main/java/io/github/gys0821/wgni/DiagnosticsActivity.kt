@@ -5,14 +5,17 @@ import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 
 class DiagnosticsActivity : WgniActivity() {
     private val history by lazy { ConnectionLog(this) }
     private val format by lazy { LogText(this) }
     private val root by lazy { findViewById<View>(R.id.log_diagnostics) }
     private val check by lazy { findViewById<Button>(R.id.check_internet) }
+    private val reapprove by lazy { findViewById<Button>(R.id.vpn_reapprove) }
     private var subscription: AutoCloseable? = null
     private var dialog: AlertDialog? = null
+    private var confirmation: Confirmation? = null
     private var report: ((ProbeResult, Long) -> Unit)? = null
     private val internet by lazy { InternetCheck(this, check) { result, ms -> report?.invoke(result, ms) } }
     private val live = Runnable { renderLive() }
@@ -24,6 +27,7 @@ class DiagnosticsActivity : WgniActivity() {
         showScreen(R.layout.diagnostics)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         check.setOnClickListener { Link.provider?.let { internet.start(it) } }
+        reapprove.setOnClickListener { confirmVpn() }
     }
 
     override fun onStart() {
@@ -40,7 +44,67 @@ class DiagnosticsActivity : WgniActivity() {
         report = null
         dialog?.dismiss()
         dialog = null
+        dismissVpn()
         super.onStop()
+    }
+
+    // A replacement sharing session or VPN cannot inherit an open prompt.
+    private class Confirmation(
+        val owner: VpnReapproval, val state: VpnRecoveryState, val dialog: AlertDialog
+    ) {
+        private val session = Link.sessionVersion
+        fun matches(current: VpnReapproval?, status: VpnRecoveryState?) =
+            session == Link.sessionVersion && current === owner && state == status
+    }
+
+    private fun approvalSource() = Link.vpnReapproval?.takeIf {
+        BuildConfig.APP_ROUTES && subscription != null && !isFinishing && Link.provider == true
+    }
+
+    private fun dismissVpn() {
+        val pending = confirmation
+        confirmation = null
+        pending?.dialog?.dismiss()
+    }
+
+    private fun renderVpn() {
+        val owner = approvalSource()
+        val state = owner?.status()
+        if (confirmation?.matches(owner, state) == false) dismissVpn()
+        val message = when {
+            state == null -> null
+            state.candidate == null -> getString(R.string.app_routes_wait_vpn)
+            state.sameNetwork -> getString(R.string.app_routes_restored_vpn)
+            else -> getString(R.string.app_routes_new_vpn)
+        }
+        text(R.id.vpn_recovery).apply {
+            if (text.toString() != message.orEmpty()) showText(message)
+        }
+        reapprove.visibility = if (state?.candidate != null) View.VISIBLE else View.GONE
+    }
+
+    private fun confirmVpn() {
+        if (confirmation != null) return
+        val owner = approvalSource() ?: return
+        val state = owner.status() ?: return renderVpn()
+        val candidate = state.candidate ?: return renderVpn()
+        val prompt = AlertDialog.Builder(this)
+            .setTitle(R.string.app_routes_reapprove)
+            .setMessage(R.string.app_routes_reapprove_note)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.allow) { source, _ ->
+                val pending = confirmation
+                if (pending == null || pending.dialog !== source) return@setPositiveButton
+                confirmation = null
+                val current = approvalSource()
+                if (!pending.matches(current, current?.status()) || !owner.approve(candidate)) {
+                    Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_SHORT).show()
+                }
+                renderVpn()
+            }.create()
+        confirmation = Confirmation(owner, state, prompt)
+        prompt.setOnDismissListener { if (confirmation?.dialog === prompt) confirmation = null }
+        prompt.show()
     }
 
     private fun refresh() {
@@ -80,6 +144,7 @@ class DiagnosticsActivity : WgniActivity() {
         val routes = if (host == true) Link.inspectRoutes?.invoke() else null
         val overview = snapshot?.let(format::overview)?.ifEmpty { null }
         text(R.id.live_summary).showText(listOfNotNull(routes, overview).joinToString("\n").ifEmpty { null })
+        renderVpn()
         val info = buildList {
             if (host != null) {
                 snapshot?.let { add(format.readings(it, host, live = true)) }

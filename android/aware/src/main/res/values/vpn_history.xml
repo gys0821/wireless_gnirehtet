@@ -1,0 +1,26 @@
+<resources>
+    <string name="log_vpn_blocked">Per-app VPN blocked</string>
+    <string name="log_vpn_reapproved">VPN sharing approved again</string>
+    <string name="vpn_history_rechecking">A accepted the new approval. Selected apps on B can send traffic once the VPN checks pass.</string>
+    <string name="vpn_history_checking">Before the block · Checking the VPN</string>
+    <string name="vpn_history_wait_receiver">Before the block · Waiting for B</string>
+    <string name="vpn_history_sockets_ok">Before the block · VPN sockets active</string>
+    <string name="vpn_history_no_vpn">No default VPN was available to WGNI Routes when sharing was confirmed.</string>
+    <string name="vpn_history_changed_at_start">The approved VPN was no longer the default when sharing started.</string>
+    <string name="vpn_history_default_read">WGNI Routes could not check the default network on A.</string>
+    <string name="vpn_history_not_vpn">Android did not identify the network as a VPN.</string>
+    <string name="vpn_history_no_internet">The VPN did not report internet capability to Android.</string>
+    <string name="vpn_history_no_ipv4">The VPN provided no IPv4 routes.</string>
+    <string name="vpn_history_ipv4_exception">The VPN reported an excluded or unreachable IPv4 route.</string>
+    <string name="vpn_history_android_blocked">Android blocked access to the VPN on A.</string>
+    <string name="vpn_history_lost">The approved VPN became unavailable to WGNI Routes.</string>
+    <string name="vpn_history_register">WGNI Routes could not start monitoring the default network on A.</string>
+    <string name="vpn_history_default_changed">The default network on A changed after approval.</string>
+    <string name="vpn_history_ipv4_changed">The set of IPv4 destinations covered by the VPN changed.</string>
+    <string name="vpn_history_tcp">A could not bind a TCP socket to the VPN.</string>
+    <string name="vpn_history_udp">A could not bind a UDP socket to the VPN.</string>
+    <string name="vpn_history_relay">The VPN relay on A stopped unexpectedly.</string>
+    <string name="vpn_history_open">A could not start the VPN relay.</string>
+    <string name="hint_vpn_blocked">If the route is still blocked, check the VPN on A and tap “Approve current VPN” in Diagnostics. Selected apps on B stay blocked until the VPN route is ready.</string>
+    <string name="hint_route_per_app">For per-app routing, check the VPN settings on A. Include WGNI Routes in the VPN and exclude Termux.</string>
+</resources>

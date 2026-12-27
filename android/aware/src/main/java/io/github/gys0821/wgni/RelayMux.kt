@@ -83,20 +83,22 @@ internal class RelayMux(
     // Only the writer changes epochs. The source must also check its own
     // availability on open, bind and send in case a notification is queued.
     private fun enable(slot: Slot, source: RouteSource, revision: Long) {
-        synchronized(this) {
+        val opener = synchronized(this) {
             if (slot.active != null || closed || slot.revision != revision) return
+            source.capture() ?: return
         }
         val ref = advance(slot)
         // Binding can call Android services. Keep the shared response writer
         // available for the other routes while a connector is opening.
         try {
-            slot.output.execute { open(slot, source, revision, ref) }
+            slot.output.execute { open(slot, opener, revision, ref) }
         } catch (_: RejectedExecutionException) {
             // Closed during admission. The route is still blocked.
         }
     }
 
-    private fun open(slot: Slot, source: RouteSource, revision: Long, ref: RouteRef) {
+    private fun open(slot: Slot, source: RouteOpener, revision: Long, ref: RouteRef) {
+        synchronized(this) { if (closed || slot.revision != revision) return }
         val broken = AtomicBoolean()
         val connector = try {
             source.open(ref, { reply -> receive(ref, reply) }, {
@@ -120,10 +122,10 @@ internal class RelayMux(
         val old = synchronized(this) {
             if (expected != null && slot.active?.ref != expected) return
             slot.revision++
-            val connector = slot.active ?: return
-            slot.active = null
             slot.output.queue.clear()
             slot.replies.clear()
+            val connector = slot.active ?: return
+            slot.active = null
             schedule { state(advance(slot), false) }
             connector
         }
