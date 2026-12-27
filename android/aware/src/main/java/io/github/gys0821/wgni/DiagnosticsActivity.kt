@@ -77,7 +77,9 @@ class DiagnosticsActivity : WgniActivity() {
         check.visibility = if (report != null && host != null) View.VISIBLE else View.GONE
         text(R.id.live_state).setText(if (host == null) R.string.log_inactive else Link.message)
         val snapshot = if (host != null) Link.inspect?.invoke() else null
-        text(R.id.live_summary).showText(snapshot?.let(format::overview)?.ifEmpty { null })
+        val routes = if (host == true) Link.inspectRoutes?.invoke() else null
+        val overview = snapshot?.let(format::overview)?.ifEmpty { null }
+        text(R.id.live_summary).showText(listOfNotNull(routes, overview).joinToString("\n").ifEmpty { null })
         val info = buildList {
             if (host != null) {
                 snapshot?.let { add(format.readings(it, host, live = true)) }

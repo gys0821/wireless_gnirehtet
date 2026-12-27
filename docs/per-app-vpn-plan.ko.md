@@ -95,7 +95,7 @@ interface RouteConnector : Closeable {
 2. **VPN 경로.** [settings.gradle][gradle]에 순수 JVM 모듈 `:relay-java`를 등록하고 `:aware`에서 의존한다. [기존 Rust 빌드][rust]와 같은 gnirehtet v2.5.1 `67e1faf`의 Java 릴레이 부분만 검토·이식한다. CLI·ADB·새 로컬 리스너는 제외하고 Apache 2.0 고지와 변경 내역은 [upstream](../upstream/README.md)에 남긴다.
 3. **릴레이 수명.** `AndroidVpnConnector`가 해당 세대의 `VpnRelay`를 소유한다. JVM 쪽 `Router`·`Client`의 패킷 입출력과 NIO 채널 생성을 분리한다. 내부 큐에 별도 클라이언트 ID를 넣지 않는다. 입력·중단 시 selector를 깨우고 종료 시 채널·버퍼를 회수한다. 동시 흐름 수, 총 메모리와 유휴 시간을 제한하고 MTU 1500에서 큰 하향 응답을 시험한다. 프로필 처리와 사업자 인증은 외부 VPN 앱에 맡긴다.
 4. **소켓 바인딩.** 채널 생성기에 Android의 `VpnSocketBinder`를 주입한다. 연결 전 TCP·UDP 소켓을 확인한 VPN의 `Network`에 묶고 생성 전·연결 완료 후·실제 송신 전에 세대를 검사한다. 실패하면 채널을 닫고 해당 경로만 차단한다. Aware 무선 소켓의 기존 바인딩과 B의 `protect`는 유지한다.
-5. **감시.** [ProviderRoute][provider]는 기존 공유 가능 여부에 사용한다. 시험판의 `VpnEgressMonitor`는 A가 확인한 WGNI의 기본 VPN 핸들 하나에 동의를 고정한다. `registerDefaultNetworkCallback`으로 WGNI가 VPN 대상에서 빠진 경우도 감지한다. 동일 `Network`의 사용 가능 여부·VPN과 인터넷 기능·IPv4 기본 경로·차단 해제 정보를 모으고 TCP와 UDP 바인딩을 확인한 후에만 승인한다. API 33부터 노출되는 IPv4 제외 경로는 거부한다. 같은 `Network` 내부의 서버나 국가 변경은 자동 판별할 수 없다. 소실·교체·차단 시 공유를 다시 시작해 동의를 받아야 한다.
+5. **감시.** [ProviderRoute][provider]는 기존 공유 가능 여부에 사용한다. 시험판의 `VpnEgressMonitor`는 A가 확인한 WGNI의 기본 VPN 핸들 하나에 동의를 고정한다. `registerDefaultNetworkCallback`으로 WGNI가 VPN 대상에서 빠진 경우도 감지한다. 동일 `Network`의 사용 가능 여부·VPN과 인터넷 기능·IPv4 경로·차단 해제 정보를 모으고 TCP와 UDP 바인딩을 확인한 후에만 승인한다. `VpnIpv4Routes`는 IPv4 유니캐스트 경로의 합집합을 고정한다. 단일 `/0` 없이 여러 경로를 쓰는 VPN도 지원한다. A는 릴레이에 패킷을 넣기 전에 목적지가 이 범위에 드는지 확인하고, 범위 밖이면 해당 패킷을 폐기한다. API 33부터 노출되는 IPv4 제외 경로는 거부한다. 승인 후 경로의 순서나 분할 방식만 바뀌면 유지하고, 실제 범위가 달라지면 해당 VPN 경로를 닫는다. 같은 `Network` 내부의 서버나 국가 변경은 자동 판별할 수 없다. 소실·교체·차단 시 공유를 다시 시작해 동의를 받아야 한다.
 6. **장애 격리.** [LinkService.monitor][service]의 기본망 소실 처리는 `pauseUntil → closeAttempt`로 공유까지 닫을 수 있다. 일반망과 무선이 살아 있는 분리 연결에서는 VPN 소실·교체·차단·릴레이 장애 시 해당 ID의 전송 권한을 먼저 폐기한다. 세대를 갱신하고 기존 처리기·큐·응답을 정리한 뒤 차단 상태를 알린다. 복구 때 새 세대에 새 인스턴스를 연결한다. 이전 네트워크의 늦은 콜백은 무시한다. 실제 일반 릴레이·무선 장애와 수동 종료에는 기존 절차를 적용한다.
 
 ## P3 · ROUTES v1 협상과 양방향 전송
@@ -182,7 +182,7 @@ TCP와 UDP의 활성 기록은 각 8,192개로 제한한다. B는 60초간 사�
 | T02 | 신규 `AppRouteResolverTest` | 동명 앱, 공유 UID와 상충 키, 서명 변경·삭제 후 UID 재사용, 다른 앱으로 정책 승계 방지 |
 | T03 | 신규 `FlowClassifierTest`, `RoutePolicyTest` | 동일 서버의 두 앱, TCP 재전송·종료, 미연결 UDP·포트 재사용, 미확인·시간 초과·버퍼 재사용, 규칙 없는 확인된 UID만 기본 키 사용 |
 | T04 | `PeerWireTest`, 신규 `RouteHandshakeTest`, `RouteFrameCodecTest` | 구버전 양방향 조합, 승인·거절, 잘린 헤더·잘못된 방향·길이·버전, 65,535바이트 IP, 레코드 분할, ID별 초기 STATE와 모순·역전, 기존 바이트 보존 |
-| T05 | 신규 `VpnEgressMonitorTest`, `AwareTest` | 새 Network 뒤 늦은 이전 소실, 바인딩 실패, 차단, 이전 세대 재활성화 방지, 기본망 일시 소실 중 일반 공유 유지 |
+| T05 | `VpnEgressMonitorTest`, `VpnIpv4RoutesTest`, `SplitRouteIntegrationTest`, `AwareTest` | IPv4 분할 범위와 미포함 목적지 차단, 새 Network 뒤 늦은 이전 소실, 바인딩 실패, 차단, 이전 세대 재활성화 방지, 기본망 일시 소실 중 일반 공유 유지 |
 | T06 | 신규 `RelayMuxTest` | 큐 포화, 틀린 처리기·역방향 키·세대·지연 UDP 응답 폐기, 버퍼 반환, 중복 종료 |
 | T07 | `TransferSessionTest` | 양방향 DATA 왕복, VPN 장애 중 일반 기존·신규 통신 유지, 협상 실패 시 무송신, 상태 전송 전 응답 차단 |
 | T08 | `ClassicBatcherTest`, `CodedSenderTest`, `CodedAckTransferTest` | 혼합 배치·우선순위·분할 후 ID와 세대 보존, IP별 7바이트 반영, DNS·ACK 지연, 오래된 항목 폐기 후 송신 지속 |

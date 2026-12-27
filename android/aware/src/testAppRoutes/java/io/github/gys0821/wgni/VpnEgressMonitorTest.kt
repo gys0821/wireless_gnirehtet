@@ -10,11 +10,13 @@ import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -107,25 +109,27 @@ class VpnEgressMonitorTest {
             if (internet) shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
 
-    private fun routes(ipv6: Boolean = false, exclude: Boolean = false) = LinkProperties().apply {
+    private fun routes(
+        prefixes: List<Pair<String, Int>> = listOf("0.0.0.0" to 0), exclude: Boolean = false
+    ) = LinkProperties().apply {
         interfaceName = "tun0"
         fun route(address: String, prefix: Int, type: Int) {
             val destination = IpPrefix(InetAddress.getByName(address), prefix)
             // Android 11's null-gateway branch refers to Inet4Address.ANY,
             // a hidden Android field unavailable on the desktop test JVM.
-            val gateway = InetAddress.getByName(if (ipv6) "::" else "0.0.0.0")
+            val gateway = InetAddress.getByName(if (':' in address) "::" else "0.0.0.0")
             addRoute(ReflectionHelpers.callConstructor(RouteInfo::class.java,
                 from(IpPrefix::class.java, destination), from(InetAddress::class.java, gateway),
                 from(String::class.java, interfaceName), from(Int::class.javaPrimitiveType!!, type)))
         }
-        route(if (ipv6) "::" else "0.0.0.0", 0, RouteInfo.RTN_UNICAST)
+        for ((address, prefix) in prefixes) route(address, prefix, RouteInfo.RTN_UNICAST)
         if (exclude) route("192.0.2.0", 24, RouteInfo.RTN_THROW)
     }
 
-    private fun ConnectivityManager.NetworkCallback.ready(network: Network = vpn) {
+    private fun ConnectivityManager.NetworkCallback.ready(network: Network = vpn, link: LinkProperties = routes()) {
         onAvailable(network)
         onCapabilitiesChanged(network, caps())
-        onLinkPropertiesChanged(network, routes())
+        onLinkPropertiesChanged(network, link)
         onBlockedStatusChanged(network, false)
     }
 
@@ -191,6 +195,128 @@ class VpnEgressMonitorTest {
         assertNull(networks.callback)
     }
 
+    @Test @Config(sdk = [30, 35])
+    fun splitDefaultSurvivesReorderingOverlapAndEquivalentDefaultButNotNarrowing() {
+        val halves = listOf("0.0.0.0" to 1, "128.0.0.0" to 1)
+        monitor().use { source ->
+            val events = callback
+            events.ready(link = routes(halves))
+            assertEquals(listOf(false, true), states)
+            source.connector().use { connector ->
+                events.onLinkPropertiesChanged(vpn, routes(halves.reversed() + halves + ("127.0.0.0" to 8)))
+                events.onLinkPropertiesChanged(vpn, routes())
+                assertEquals(listOf(false, true), states)
+                DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+                    assertTrue(connector.trySend(packet(server.localPort)))
+                    server.receiveOne()
+                }
+                events.onLinkPropertiesChanged(vpn, routes(halves.take(1)))
+                events.ready()
+                assertFalse(connector.trySend(packet(1234)))
+                source.assertBlocked()
+                assertEquals(listOf(false, true, false), states)
+            }
+        }
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun thirtyThreeUnicastPrefixesAllowOnlyCoveredDestinationsAndPinTheUnion() {
+        // Each /30 leaves a gap before the next. Both the allowed address
+        // and the first gap use loopback even if the filter regresses.
+        val prefixes = List(32) { "127.0.0.${it * 8}" to 30 } + ("192.0.2.0" to 24)
+        val link = routes(prefixes)
+        assertEquals(33, link.routes.size)
+        assertFalse(link.routes.any { it.isDefaultRoute })
+        monitor().use { source ->
+            val events = callback
+            events.ready(link = link)
+            assertEquals(listOf(false, true), states)
+            source.connector().use { connector ->
+                DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+                    val port = server.localPort
+                    assertTrue(connector.trySend(packet(port)))
+                    val original = server.receiveOne()
+                    assertFalse(connector.trySend(packet(port, 0x7f000004)))
+                    assertFalse(connector.trySend(packet(port, 0x7f000004, tcp = true)))
+                    // A mutable LinkProperties instance cannot silently widen
+                    // the grant. Its next callback must revoke the old one.
+                    link.addRoute(routes(listOf("127.0.0.4" to 32)).routes.single())
+                    assertFalse(connector.trySend(packet(port, 0x7f000004)))
+                    events.onLinkPropertiesChanged(vpn, routes(prefixes.reversed()))
+                    assertTrue(connector.trySend(packet(port)))
+                    assertEquals(original, server.receiveOne())
+                    assertEquals(2, bound.udp.size) // preflight and one live socket
+                    assertEquals(1, bound.tcp.size) // preflight only
+                    assertEquals(listOf(false, true), states)
+                    events.onLinkPropertiesChanged(vpn, link)
+                    events.ready(link = routes(prefixes))
+                    assertFalse(connector.trySend(packet(port)))
+                    assertEquals(listOf(false, true, false), states)
+                    source.assertBlocked()
+                }
+            }
+        }
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun coveredTcpSynOpensOnlyTheBoundSocketAfterAnUncoveredSyn() {
+        val prefixes = List(32) { "192.0.2.${it * 4}" to 31 } + ("127.0.0.1" to 32)
+        val replies = LinkedBlockingQueue<ByteArray>()
+        monitor().use { source ->
+            callback.ready(link = routes(prefixes))
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                server.soTimeout = 3000
+                source.open(ref, { replies.add(it) }, { fail("Unexpected connector failure") }).use { connector ->
+                    assertFalse(connector.trySend(packet(server.localPort, 0x7f000002, tcp = true)))
+                    assertTrue(connector.trySend(packet(server.localPort, tcp = true)))
+                    server.accept().use { accepted ->
+                        val response = checkNotNull(replies.poll(3, SECONDS))
+                        assertEquals(0x12, response[33].toInt()) // SYN-ACK
+                        assertEquals(2, bound.tcp.size) // Preflight and one admitted destination.
+                        assertEquals(accepted.port, bound.tcp.last().localPort)
+                        assertTrue(source.diagnostics().contains("IPv4 33 · PARTIAL · OUTSIDE 1"))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun DatagramSocket.receiveOne(): Int {
+        soTimeout = 3000
+        val packet = DatagramPacket(ByteArray(8), 8)
+        receive(packet)
+        assertEquals(1, packet.length)
+        assertEquals(1, packet.data[0].toInt())
+        return packet.port
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun noIpv4CoverageCannotBecomeReadyOnALaterCallback() {
+        for (link in listOf(routes(emptyList()), routes(listOf("::" to 0)))) {
+            states.clear()
+            monitor().use { source ->
+                val events = callback
+                events.ready(link = link)
+                events.ready()
+                source.assertBlocked()
+                assertEquals(listOf(false), states)
+                assertNull(networks.callback)
+            }
+        }
+    }
+
+    @Test fun explicitIpv4ExclusionWithSplitUnicastRoutesNeverBecomesReady() {
+        val split = listOf("0.0.0.0" to 1, "128.0.0.0" to 1)
+        monitor().use { source ->
+            val events = callback
+            events.ready(link = routes(split, exclude = true))
+            events.ready(link = routes(split))
+            source.assertBlocked()
+            assertEquals(listOf(false), states)
+            assertNull(networks.callback)
+        }
+    }
+
     @Test fun replacementBeforeOldLossNeverInheritsConsent() {
         monitor().use { first ->
             val old = callback
@@ -225,7 +351,7 @@ class VpnEgressMonitorTest {
             { it.onBlockedStatusChanged(vpn, true) },
             { it.onCapabilitiesChanged(vpn, caps(isVpn = false)) },
             { it.onCapabilitiesChanged(vpn, caps(internet = false)) },
-            { it.onLinkPropertiesChanged(vpn, routes(ipv6 = true)) },
+            { it.onLinkPropertiesChanged(vpn, routes(listOf("::" to 0))) },
             { it.onLinkPropertiesChanged(vpn, routes(exclude = true)) }
         )
         for (invalidate in events) {
@@ -270,6 +396,7 @@ class VpnEgressMonitorTest {
                     else if (bound.udp.isNotEmpty()) throw IOException("rejected")
                 }
                 assertThrows(IOException::class.java) { source.connector() }
+                assertTrue(source.diagnostics().contains(if (lose) "NETWORK_LOST" else "BIND_UDP"))
                 assertTrue(bound.allClosed())
                 assertEquals(listOf(false, true, false), states)
                 old.ready()
@@ -280,17 +407,23 @@ class VpnEgressMonitorTest {
         assertEquals(1, bound.udp.size)
     }
 
-    private fun packet(port: Int) = OwnedPacket(ByteBuffer.allocate(29).apply {
-        put(0, 0x45)
-        putShort(2, 29)
-        put(9, 17)
-        putInt(12, 0x0a000002)
-        putInt(16, 0x7f000001)
-        putShort(20, 31000)
-        putShort(22, port.toShort())
-        putShort(24, 9)
-        put(28, 1)
-    }.array())
+    private fun packet(port: Int, destination: Int = 0x7f000001, tcp: Boolean = false) =
+        OwnedPacket(ByteBuffer.allocate(if (tcp) 40 else 29).apply {
+            put(0, 0x45)
+            putShort(2, capacity().toShort())
+            put(9, if (tcp) 6 else 17)
+            putInt(12, 0x0a000002)
+            putInt(16, destination)
+            putShort(20, 31000)
+            putShort(22, port.toShort())
+            if (tcp) {
+                put(32, 0x50)
+                put(33, 2)
+            } else {
+                putShort(24, 9)
+                put(28, 1)
+            }
+        }.array())
 
     @Test fun runtimeBindFailureNeverSendsAnUnboundDatagram() {
         val failures = AtomicInteger()
@@ -315,6 +448,7 @@ class VpnEgressMonitorTest {
             assertEquals(2, bound.udp.size)
             assertTrue(bound.allClosed())
             assertEquals(1, failures.get())
+            assertTrue(source.diagnostics().contains("BIND_UDP"))
             assertEquals(listOf(false, true, false), states)
             old.ready()
             source.assertBlocked()

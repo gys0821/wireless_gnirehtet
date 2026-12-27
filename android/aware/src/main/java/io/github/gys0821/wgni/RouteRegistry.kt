@@ -17,7 +17,10 @@ internal interface RouteSource : Closeable {
     override fun close() = Unit
 }
 
-internal class RouteRegistry(sources: List<RouteSource>) : Closeable {
+internal class RouteRegistry(
+    sources: List<RouteSource>,
+    val diagnostics: (() -> String)? = null
+) : Closeable {
     private val direct = RouteGrant(APP_DIRECT_KEY, 0, 3)
     private val registered = sources.toList()
     private val entries = listOf(direct) + registered.map { it.grant }

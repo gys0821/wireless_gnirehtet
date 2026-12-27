@@ -768,6 +768,11 @@ class AwareTest {
         val monitor = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(service, "monitor")
         service.activate()
         if (registry != null) {
+            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+            try {
+                val summary = diagnostics.get().findViewById<TextView>(R.id.live_summary)
+                assertTrue(summary.text.contains("A · VPN CHECK · NO_VPN_AT_CONFIRM"))
+            } finally { diagnostics.pause().stop().destroy() }
             val table = RouteTable(checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY))))
             val transfer = Transfer({ false }, { null }, {}, { _, _ -> })
             val mux = RelayMux(registry, table, { _, _ -> }, { _, _, _ -> false }, { _, _ -> })
@@ -785,6 +790,7 @@ class AwareTest {
         } else assertEquals(R.string.mobile_wait, Link.message)
         controller.destroy()
         assertNull(ReflectionHelpers.getField<RouteRegistry?>(service, "providerRoutes"))
+        assertNull(Link.inspectRoutes)
     }
 
     @Test fun appRoutesDiagnosticsPersistOnlyKnownAggregates() {

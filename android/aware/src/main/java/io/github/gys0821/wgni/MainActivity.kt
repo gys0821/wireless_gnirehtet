@@ -53,6 +53,7 @@ internal object Link {
     var changeTimer: ((Int) -> Unit)? = null
     var timerPending = false
     var inspect: (() -> Snapshot)? = null
+    var inspectRoutes: (() -> String)? = null
     var reportProbe: ((ProbeResult, Long) -> Unit)? = null
     var listener: (() -> Unit)? = null
     private var starting = false

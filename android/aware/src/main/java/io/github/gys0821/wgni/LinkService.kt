@@ -319,6 +319,7 @@ class LinkService : VpnService() {
                     intent?.hasExtra("appRouteVpnHandle") == true) {
                     val platform = checkNotNull(application as? AppRoutePlatform)
                     providerRoutes = platform.registry(intent.getLongExtra("appRouteVpnHandle", 0L))
+                    Link.inspectRoutes = providerRoutes?.diagnostics
                 }
                 return true
             }
@@ -1928,6 +1929,7 @@ class LinkService : VpnService() {
         Link.classicVisible = null
         Link.classicVisibilityEstimated = false
         Link.inspect = null
+        Link.inspectRoutes = null
         logSession = 0
         lastRoute = null
         running = false
