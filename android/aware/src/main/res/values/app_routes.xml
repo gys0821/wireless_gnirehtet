@@ -1,22 +1,22 @@
 <resources>
     <string name="app_routes_title">Per-app VPN</string>
-    <string name="app_routes_aware">For this preview, select Wi-Fi Aware on both devices. Auto and Bluetooth do not support per-app VPN.</string>
+    <string name="app_routes_aware">To use per-app VPN, select Wi-Fi Aware on both devices. Auto and Bluetooth do not support per-app VPN.</string>
     <string name="app_routes_allow">Allow per-app VPN requests from B</string>
-    <string name="app_routes_provider_note">Only allow a trusted B. Its requests can reach private networks through your VPN. A cannot verify which app made a request. Include this WGNI app in the external VPN and exclude Termux.</string>
+    <string name="app_routes_provider_note">Only allow a trusted B. Its requests can reach private networks through your VPN. A cannot verify which app made a request. For per-app VPN, use split tunneling in the VPN app on A. Include this WGNI app in the VPN and exclude Termux.</string>
     <string name="app_routes_confirm">Allow B to use the current Android VPN? Check the VPN and server on A. By default, you must approve a reconnected VPN in Diagnostics on A.</string>
     <string name="app_routes_auto_reapprove">Automatically reapprove during this session</string>
     <string name="app_routes_auto_warning">If Android hides the VPN app’s identity, a different VPN covering the same IPv4 addresses could also be approved.</string>
     <string name="app_routes_no_vpn">No active VPN detected. Only the regular connection is available. To unblock selected apps, connect the VPN and approve it in Diagnostics on A.</string>
-    <string name="app_routes_wait_vpn">Selected apps on B are blocked. Connect a VPN that includes WGNI on A.</string>
+    <string name="app_routes_wait_vpn">Selected apps on B are blocked. On A, connect a VPN that includes this WGNI app.</string>
     <string name="app_routes_restored_vpn">The previous VPN is available again. Selected apps on B are blocked until you approve it again.</string>
     <string name="app_routes_new_vpn">A new VPN is available. Selected apps on B are blocked until you approve it.</string>
     <string name="app_routes_reapprove">Approve current VPN</string>
     <string name="app_routes_reapprove_note">Allow B to use this VPN? Check the current VPN and server on A first. B may be able to reach private networks. If the VPN is unavailable, selected apps stay blocked and cannot switch to the regular connection.</string>
     <string name="app_routes_reapprove_failed">Could not approve this VPN. Check the current VPN and server on A.</string>
     <string name="app_routes_receiver_note">Selected apps use the VPN on A. If it is unavailable, their connections are blocked while sharing. Other apps use the regular connection. System DNS and requests by other apps follow the actual socket owner. Apps sharing a UID use the same route.</string>
-    <string name="app_routes_edit">Choose VPN apps</string>
+    <string name="app_routes_edit">Choose apps to use the VPN</string>
     <string name="app_routes_disable">Turn off per-app VPN</string>
-    <string name="app_routes_disable_note">The next connection will use the regular relay for all apps, including those you selected.</string>
+    <string name="app_routes_disable_note">On the next connection, all apps on B will use the Termux relay on A. To send all shared traffic through the VPN, include Termux in the VPN on A.</string>
     <string name="app_routes_locked">Stop sharing or disconnect before changing these settings.</string>
     <string name="app_routes_invalid">Check the installed apps and save your selection again.</string>
     <string name="app_routes_off">Per-app VPN off</string>
@@ -24,7 +24,7 @@
     <string name="app_routes_waiting">Checking VPN</string>
     <string name="app_routes_ready">VPN ready</string>
     <string name="app_routes_blocked">Blocked</string>
-    <string name="app_routes_summary">VPN apps · %1$d · %2$s</string>
+    <string name="app_routes_summary">Apps selected for VPN · %1$d · %2$s</string>
     <string name="app_route_search">Search by name or package</string>
     <string name="app_route_count">Selected · %1$d</string>
     <string name="app_route_loading">Loading installed apps…</string>

@@ -37,7 +37,7 @@ internal sealed interface VpnRouteEvent {
     data object AutoReapproved : VpnRouteEvent
 }
 
-// Only the isolated routing preview supplies the Android networking adapter.
+// The ordinary app supplies this adapter. P0 has its own Application and probes.
 internal interface AppRoutePlatform {
     fun ownerLookup(): SocketOwner
     fun registry(confirmedNetwork: Long, autoReapprove: Boolean = false,

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.6.0). Defaults to v<versionName> from build.gradle.'
+        description: 'Release tag (e.g. v0.7.0). Defaults to v<versionName> from build.gradle.'
         required: false
         type: string
       prerelease:
@@ -65,8 +65,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
-      - name: Run Android unit tests and lint
-        run: ./gradlew :aware:testDebugUnitTest :aware:lintDebug
+      - name: Run VPN relay tests, Android unit tests and lint
+        run: ./gradlew :relay-java:test :aware:testDebugUnitTest :aware:lintDebug
 
       - name: Run host relay tests
         run: bash tests/host/run.sh
@@ -128,6 +128,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           cat <<EOF > release-notes.md
+          **Debug build.** This APK uses the runner's test key. It cannot update a release-signed installation.
+          Keep the installed app and use an APK signed with the original release key to preserve your settings.
+
+          Per-app VPN is off by default. To use it, install this version on both devices and select Wi-Fi Aware on both.
+          In the VPN app on A, include WGNI Aware and exclude Termux. Select the apps to route over the VPN on B.
+
           ## Release Assets
 
           - \`WGNI-Aware-${VERSION}-debug.apk\` — Android APK to install on both Provider (A) and Receiver (B)
@@ -157,7 +163,17 @@ jobs:
           SUMS: ${{ steps.package.outputs.sums }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$ZIP" "$SUMS" --clobber
+            # Never replace a signed update's ZIP, checksums, or release notes
+            # with artifacts from the runner's temporary debug keystore.
+            assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              if [[ ( "$asset" == *.apk && "$asset" != *-debug.apk ) ||
+                    "$asset" == "${APK##*/}" || "$asset" == "${ZIP##*/}" || "$asset" == "${SUMS##*/}" ]]; then
+                echo "::error::Release already contains an APK or a conflicting asset. Files and notes were left untouched."
+                exit 1
+              fi
+            done <<< "$assets"
+            gh release upload "$TAG" "$APK" "$ZIP" "$SUMS"
             EDIT_ARGS=(--title "$TITLE" --notes-file release-notes.md)
             if [[ "$PRERELEASE" == "true" ]]; then
               EDIT_ARGS+=(--prerelease)

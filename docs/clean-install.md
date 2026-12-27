@@ -1,24 +1,27 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.6.2 (Android version code 16). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 22). For a [local build](../README.md#build), install the same debug APK on both devices.
 
-**Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Install [WGNI Aware 0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) on both devices. Android requires a matching application ID and signing key for an in-place update. An in-place update retains saved fixed codes, the relay PIN and DNS settings.
+**Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
-If you already use the 0.5.0, 0.6.0 or 0.6.1 relay, you can keep it. Replace `wgni-0.6.2` in the relay commands with the name of your installed folder. Otherwise, stop any older relay on A with **Ctrl+C** and [extract the 0.6.2 ZIP](#3-extract-the-new-files-on-a).
+**Used the WGNI Routes preview?** Stop the preview on both devices. WGNI Aware uses `io.github.gys0821.wgni` and has separate settings from `io.github.gys0821.wgni.preview.approutes`. Check or set the fixed code on each device, grant permissions and recreate any app selections. Update A’s external VPN app list to point to WGNI Aware.
 
-- For regular sharing, run `bash ~/wgni-0.6.2/relay.sh`.
+Keep the 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay if already installed. Replace `wgni-0.7.0` in the commands with your existing folder, for example `wgni-0.6.2`. Otherwise, stop any older relay on A with **Ctrl+C** and [extract the 0.7.0 ZIP](#3-extract-the-new-files-on-a).
+
+- For regular sharing, run `bash ~/wgni-0.7.0/relay.sh`.
 - For **Use --timer relay**, follow the [sharing timer instructions](../README.md#sharing-timer).
 - On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
 - Adjust [DNS settings](../README.md#dns-settings) on B if needed, then connect with a [fixed code](../README.md#fixed-code). After a successful connection, B [tries to reconnect automatically](../README.md#stop-and-reconnect) if the link drops while A still allows connections.
+- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose **Wi-Fi Aware** explicitly on both phones. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Pick the apps on B before connecting. Automatic reapproval on A requires separate consent each time sharing starts.
 
 **Migrating from 0.1.0?** Follow the steps below. A shares internet access with B. Both devices need Android 11 or later. This walkthrough uses Wi-Fi Aware. You can also [connect over Bluetooth](../README.md#connect-the-devices). A also needs the 64-bit ARM build of Termux. Keep Termux and its data.
 
-| Device | Remove from 0.1.0 | Install for 0.6.2 |
+| Device | Remove from 0.1.0 | Install for 0.7.0 |
 | --- | --- | --- |
-| A | Old WGNI helper, `wgni` command and associated files | WGNI Aware 0.6.2 APK and the relay in `wgni-aware-0.6.2.zip` |
-| B | Gnirehtet VPN app used for testing | The same WGNI Aware 0.6.2 APK |
+| A | Old WGNI helper, `wgni` command and associated files | WGNI Aware 0.7.0 APK and the relay in `wgni-aware-0.7.0.zip` |
+| B | Gnirehtet VPN app used for testing | The same WGNI Aware 0.7.0 APK |
 
-**Check the ZIP name.** The cleanup tool comes with `wgni-aware-0.6.2.zip`. The earlier `wgni-aware-arm64.zip` lacks it. Both `wgni-arm64.zip` and `WGNI-debug.apk` belong to 0.1.0.
+**Check the ZIP name.** The cleanup tool comes with `wgni-aware-0.7.0.zip`. The earlier `wgni-aware-arm64.zip` lacks it. Both `wgni-arm64.zip` and `WGNI-debug.apk` belong to 0.1.0.
 
 ## 1. End the old session
 
@@ -29,26 +32,26 @@ If you already use the 0.5.0, 0.6.0 or 0.6.1 relay, you can keep it. Replace `wg
 
 ## 2. Uninstall the old Android apps
 
-- **A** — Under **Settings → Apps**, uninstall the old WGNI helper (`io.github.gys0821.wgni`). Version 0.6.2 uses the same package name. If you already installed WGNI Aware 0.2.0 or later, keep it and follow the upgrade instructions above.
+- **A** — Under **Settings → Apps**, uninstall the old WGNI helper (`io.github.gys0821.wgni`). Version 0.7.0 uses the same package name. If you already installed WGNI Aware 0.2.0 or later, keep it and follow the upgrade instructions above.
 - **B** — Under **Settings → Apps**, uninstall Gnirehtet (`com.genymobile.gnirehtet`). It may have no app drawer icon. If you still use it over USB, you can keep it with its VPN disconnected.
 - **Keep Termux installed and leave its storage intact.** Uninstalling it or clearing its storage also deletes other projects, settings and keys.
 
 ## 3. Extract the new files on A
 
-Save `wgni-aware-0.6.2.zip`, `WGNI-Aware-0.6.2-release.apk` and `SHA256SUMS-0.6.2` from the [v0.6.2 release page](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) in Downloads. [Verify the release files](../README.md#install-or-update) before extracting. Check for suffixes such as `(1)` if you downloaded multiple copies. In Termux, run the following commands and grant storage access if prompted.
+Save `wgni-aware-0.7.0.zip`, its matching APK and `SHA256SUMS-0.7.0` in Downloads. [Verify the files](../README.md#install-or-update) before extracting. Check for suffixes such as `(1)` if you downloaded multiple copies. In Termux, run the following commands and grant storage access if prompted.
 
 ```bash
 cd "$HOME"
 test -d "$HOME/storage/downloads" || termux-setup-storage
 ```
 
-Extract the archive in the Termux home directory. Running executables from Downloads can cause permission errors. The `-n` option preserves existing files. If `~/wgni-0.6.2` already exists, inspect and rename that directory before extracting the ZIP. The cleanup tool leaves this directory untouched.
+Extract the archive in the Termux home directory. Running executables from Downloads can cause permission errors. The `-n` option preserves existing files. If `~/wgni-0.7.0` already exists, inspect and rename that directory before extracting the ZIP. The cleanup tool leaves this directory untouched.
 
 ```bash
 pkg install unzip
 cd "$HOME"
-unzip -n "$HOME/storage/downloads/wgni-aware-0.6.2.zip"
-cd "$HOME/wgni-0.6.2"
+unzip -n "$HOME/storage/downloads/wgni-aware-0.7.0.zip"
+cd "$HOME/wgni-0.7.0"
 (cd arm64 && sha256sum -c SHA256SUMS)
 ```
 
@@ -61,7 +64,7 @@ The 0.1.0 installer included Python. Run `pkg install python` only if you see `p
 **Preview the cleanup first.** This command leaves all files in place.
 
 ```bash
-python "$HOME/wgni-0.6.2/clean-0.1.0.py"
+python "$HOME/wgni-0.7.0/clean-0.1.0.py"
 ```
 
 Review the listed files under these three paths.
@@ -75,18 +78,18 @@ If the tool reports an active session or a conflict on port `31416`, stop the ol
 **Run the next commands only after checking the preview.** The `--apply` option deletes the verified 0.1.0 files. The last command previews what remains.
 
 ```bash
-python "$HOME/wgni-0.6.2/clean-0.1.0.py" --apply
+python "$HOME/wgni-0.7.0/clean-0.1.0.py" --apply
 hash -r
-python "$HOME/wgni-0.6.2/clean-0.1.0.py"
+python "$HOME/wgni-0.7.0/clean-0.1.0.py"
 ```
 
 `Verified files: 0` means there are no more files eligible for automatic cleanup. Modified files, custom builds, files installed elsewhere and personal files may remain. Keep the directories even if the tool flags them for review. The new version ignores those paths. Leave `~/.android`, shared packages and Downloads intact.
 
-## 5. Install 0.6.2 on both devices
+## 5. Install 0.7.0 on both devices
 
-1. Install `WGNI-Aware-0.6.2-release.apk` on **both devices**. A [locally built bundle](../README.md#build) contains `WGNI-Aware-0.6.2-debug.apk`. Allow installs from the file manager only if prompted, then revoke the permission.
-2. Check that both devices show **WGNI Aware 0.6.2**. Tap **Settings** on each device to [choose a language](../README.md#language-settings). Keep Wi-Fi enabled and turn off mobile hotspots and Wi-Fi Direct. The app discovers the other device automatically. Skip manual pairing in Wi-Fi settings.
-3. On A, use validated mobile data or an internet-capable VPN as WGNI’s default network. Wi-Fi alone is unsupported. To [share a VPN](../README.md#connect-the-devices), include both WGNI and Termux. On B, disable mobile data and disconnect from other internet connections for the test. Keep Wi-Fi enabled on both devices.
+1. Install the same verified APK on **both devices**. Use `WGNI-Aware-0.7.0-release.apk` for a release-signed build or `WGNI-Aware-0.7.0-debug.apk` for a [local test build](../README.md#build). Allow installs from the file manager only if prompted, then revoke the permission.
+2. Check that both devices show **WGNI Aware 0.7.0**. Tap **Settings** on each device to [choose a language](../README.md#language-settings). Keep Wi-Fi enabled and turn off mobile hotspots and Wi-Fi Direct. The app discovers the other device automatically. Skip manual pairing in Wi-Fi settings.
+3. On A, use validated mobile data or an internet-capable VPN as WGNI’s default network. Wi-Fi alone is unsupported. For the first test, leave per-app VPN off. To [share A’s VPN for all forwarded traffic](../README.md#connect-the-devices), include both WGNI Aware and Termux. On B, disable mobile data and disconnect from other internet connections for the test. Keep Wi-Fi enabled on both devices.
 4. If Wi-Fi Aware is temporarily unavailable, check Wi-Fi, location services, battery saver and other wireless sharing features, then reopen the app. Devices without Wi-Fi Aware can use a supported Bluetooth method. WGNI has no hotspot fallback.
 
 ## 6. Connect with a fixed code
@@ -96,12 +99,12 @@ Before connecting, open **Settings → DNS settings** on B, or tap the **DNS set
 Run the relay **once** in Termux on A and leave that session open.
 
 ```bash
-bash "$HOME/wgni-0.6.2/relay.sh"
+bash "$HOME/wgni-0.7.0/relay.sh"
 ```
 
 1. Select **A · Provider** on A and **B · Receiver** on B. Choose **Wi-Fi Aware** on both devices. [Save the same code](../README.md#fixed-code) on both devices before the first connection.
 2. Tap **Allow connections** on A and **Connect** on B. Grant **Nearby devices** on Android 13 or later. On Android 11 and 12, grant **Precise location** and turn on location services. Approve the VPN request on B. If setup times out after two minutes, check the saved codes and retry.
-3. Open a fresh HTTPS page and download a file on B. For VPN sharing, verify the expected public IP or an authorized internal site from B. Mobile data charges may apply on A. WGNI does not support `ping`. Version 0.6.2 works without wireless debugging, `wgni pair`, `wgni connect`, `wgni start` or a separate `gnirehtet.apk`.
+3. Open a fresh HTTPS page and download a file on B. For VPN sharing, verify the expected public IP or an authorized internal site from B. Mobile data charges may apply on A. WGNI does not support `ping`. Version 0.7.0 works without wireless debugging, `wgni pair`, `wgni connect`, `wgni start` or a separate `gnirehtet.apk`.
 4. When finished, tap **Disconnect** on B and **Stop allowing** on A. Press **Ctrl+C** in Termux on A. For later sessions, run the relay again and reconnect using the saved code.
 
 ## Verify the installation
@@ -112,4 +115,4 @@ bash "$HOME/wgni-0.6.2/relay.sh"
 | Internet on B | With other internet connections disabled, fresh HTTPS requests succeed only while WGNI is connected. |
 | [Connection log](../README.md#connection-log) | On the main screen, tap **Log** for recent events or **Diagnostics** for the current status and most recent issue. |
 
-Use the [device test checklist](aware-test.md) to record results and test idle connections, automatic recovery and the [optional timer](../README.md#sharing-timer) on physical devices running 0.6.2.
+Use the [device test checklist](aware-test.md) to record results and test idle connections, automatic recovery and the [optional timer](../README.md#sharing-timer) on physical devices running 0.7.0. Before relying on app separation, [verify each route and test loss of A’s VPN](aware-test.md#12-test-per-app-vpn). Protection ends when B’s WGNI VPN stops.

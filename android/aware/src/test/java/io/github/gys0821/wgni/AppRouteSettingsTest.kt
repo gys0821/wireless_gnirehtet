@@ -103,7 +103,7 @@ class AppRouteSettingsTest {
         assertTrue(store.save(AppRouteSelection()))
     }
 
-    @Test fun settingsArePreviewOnlyAndRequireConfirmationBeforeSwitchingOff() {
+    @Test fun perAppVpnSettingsFollowBuildSupportAndRequireConfirmationBeforeSwitchingOff() {
         val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         val screen = settings.get()
         val controls = screen.findViewById<View>(R.id.app_route_settings)

@@ -10,16 +10,16 @@
     <string name="vpn_history_checking">阻止前 · 正在检查 VPN</string>
     <string name="vpn_history_wait_receiver">阻止前 · 正在等待 B 连接</string>
     <string name="vpn_history_sockets_ok">阻止前 · VPN 套接字已启用</string>
-    <string name="vpn_history_no_vpn">确认共享时，WGNI Routes 没有可用的默认 VPN。</string>
+    <string name="vpn_history_no_vpn">确认共享时，此应用在 A 上没有可用的默认 VPN。</string>
     <string name="vpn_history_changed_at_start">开始共享时，已批准的 VPN 已不再是默认网络。</string>
-    <string name="vpn_history_default_read">WGNI Routes 无法获取 A 的默认网络。</string>
+    <string name="vpn_history_default_read">此应用无法获取 A 的默认网络。</string>
     <string name="vpn_history_not_vpn">Android 未将此网络识别为 VPN。</string>
     <string name="vpn_history_no_internet">VPN 未向 Android 声明支持访问互联网。</string>
     <string name="vpn_history_no_ipv4">VPN 未提供 IPv4 路由。</string>
     <string name="vpn_history_ipv4_exception">VPN 中存在被排除或无法到达的 IPv4 路由。</string>
     <string name="vpn_history_android_blocked">Android 阻止了 A 上的 VPN 访问。</string>
-    <string name="vpn_history_lost">WGNI Routes 无法再使用已批准的 VPN。</string>
-    <string name="vpn_history_register">WGNI Routes 无法开始监测 A 的默认网络变化。</string>
+    <string name="vpn_history_lost">此应用无法再使用 A 上已授权的 VPN。</string>
+    <string name="vpn_history_register">此应用无法开始监测 A 的默认网络变化。</string>
     <string name="vpn_history_default_changed">批准后，A 的默认网络发生了变化。</string>
     <string name="vpn_history_ipv4_changed">VPN 覆盖的 IPv4 目标地址范围发生了变化。</string>
     <string name="vpn_history_tcp">A 无法将 TCP 套接字绑定到 VPN。</string>
@@ -27,5 +27,5 @@
     <string name="vpn_history_relay">A 的 VPN 中继意外停止。</string>
     <string name="vpn_history_open">A 无法启动 VPN 中继。</string>
     <string name="hint_vpn_blocked">如果仍被阻止，请在 A 上确认 VPN，然后在诊断页面点按“授权当前 VPN”。VPN 路径就绪前，B 上选定的应用仍无法通信。</string>
-    <string name="hint_route_per_app">使用按应用分流时，请在 A 的外部 VPN 设置中将 WGNI Routes 纳入 VPN，并排除 Termux。</string>
+    <string name="hint_route_per_app">按应用使用 VPN 时，请检查 A 的外部 VPN 应用中的分流设置。请将此 WGNI 应用纳入 VPN，并排除 Termux。</string>
 </resources>

@@ -9,7 +9,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: bash gradlew -PwgniPreview="r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}" :aware:testDebugUnitTest :aware:assembleDebug
+      - name: Build and check the isolated preview
+        run: |
+          PREVIEW="r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          bash gradlew -PwgniPreview="$PREVIEW" :relay-java:test :aware:testDebugUnitTest :aware:assembleDebug
+          python3 scripts/check_apk.py --preview "$PREVIEW" android/aware/build/outputs/apk/debug/aware-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: wgni-aware-apk

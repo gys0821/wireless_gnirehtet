@@ -3,10 +3,11 @@ plugins {
     id 'org.jetbrains.kotlin.android' version '2.1.20'
 }
 
-// Only the preview workflow opts in. Release jobs also build the debug APK.
+// settings.gradle validates the reserved preview ids and their opt-in flags.
+// Only the P0 lab replaces the normal application and socket owner lookup.
 def preview = providers.gradleProperty('wgniPreview').orNull
-def routeProbe = providers.gradleProperty('wgniRouteProbe').orNull == 'true'
-def appRoutes = providers.gradleProperty('wgniAppRoutes').orNull == 'true'
+def routeProbe = preview == 'routeprobe'
+def routesPreview = preview == 'approutes'
 
 android {
     namespace 'io.github.gys0821.wgni'
@@ -19,9 +20,11 @@ android {
         applicationId 'io.github.gys0821.wgni'
         minSdk 30
         targetSdk 35
-        versionCode 16
-        versionName '0.6.2'
-        buildConfigField 'boolean', 'APP_ROUTES', 'false'
+        versionCode 22
+        versionName '0.7.0'
+        // Build availability only. Both sharing consent and app selection
+        // still default to off, including on upgrade from 0.6.2.
+        buildConfigField 'boolean', 'APP_ROUTES', (!routeProbe).toString()
     }
     if (preview != null) {
         if (!(preview ==~ /[a-z][a-z0-9]{0,31}/)) {
@@ -31,20 +34,10 @@ android {
             applicationIdSuffix ".preview.${preview}"
             debuggable false
         }
-        if (!routeProbe && !appRoutes) sourceSets.debug.res.srcDir 'src/preview/res'
-    }
-    if (appRoutes) {
-        defaultConfig.versionCode = 21
-        defaultConfig.versionName = '0.7.0-fix4'
-        buildTypes.debug.buildConfigField 'boolean', 'APP_ROUTES', 'true'
-        sourceSets.debug {
-            java.srcDir 'src/appRoutes/java'
-            res.srcDir 'src/appRoutes/res'
-            manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
+        if (!routeProbe) {
+            sourceSets.debug.res.srcDir(routesPreview ? 'src/appRoutes/res' : 'src/preview/res')
         }
-        sourceSets.testDebug.java.srcDir 'src/testAppRoutes/java'
     }
-    // The published APK also uses debug. Never put lab code in src/debug.
     if (routeProbe) {
         sourceSets.debug {
             java.srcDir 'src/routeProbe/java'
@@ -52,6 +45,13 @@ android {
             manifest.srcFile 'src/routeProbe/AndroidManifest.xml'
         }
         sourceSets.testDebug.java.srcDir 'src/testRouteProbe/java'
+    } else {
+        // Both package.sh (debug) and a release-key build need the adapter.
+        // Keep the WGNI Routes test label out of ordinary APKs.
+        sourceSets.main.java.srcDir 'src/appRoutes/java'
+        sourceSets.debug.manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
+        sourceSets.release.manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
+        sourceSets.test.java.srcDir 'src/testAppRoutes/java'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -61,8 +61,17 @@ android {
         unitTests.includeAndroidResources = true
     }
 }
+
+// Only debug previews receive an isolated application id. Never let lab
+// flags produce an APK with the installed application's id.
+if (preview != null) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) {
+        it.enable = false
+    }
+}
+
 dependencies {
-    if (appRoutes) debugImplementation project(':relay-java')
+    if (!routeProbe) implementation project(':relay-java')
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
 }

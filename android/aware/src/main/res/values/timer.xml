@@ -5,7 +5,7 @@
     <string name="timer_duration">Duration (minutes)</string>
     <string name="timer_range">1–1440 minutes</string>
     <string name="timer_setup">Stop any previous relay. Install Python once with <tt>pkg install python</tt>. Run this command before each session. On first use, choose a PIN in Termux and enter it below to save it on A.</string>
-    <string name="timer_command" translatable="false">bash ~/wgni-0.6.2/relay.sh --timer</string>
+    <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh --timer</string>
     <string name="timer_pin_label">Relay PIN</string>
     <string name="timer_pin_hint">8 digits set in Termux</string>
     <string name="timer_pin_saved">Leave blank to use saved PIN</string>

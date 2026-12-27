@@ -1,10 +1,10 @@
-# WGNI Aware 0.6.2 · How it works
+# WGNI Aware 0.7.0 · How it works
 
-[Setup](../README.md) · [DNS](#dns-server-selection-and-response-checks) · [Reconnection](#standby-and-reconnection) · [Sharing timer](#sharing-timer) · [Diagnostics](#connection-log) · [Source](#source)
+[Setup](../README.md) · [Per-app VPN](#per-app-vpn-on-wi-fi-aware) · [DNS](#dns-server-selection-and-response-checks) · [Reconnection](#standby-and-reconnection) · [Sharing timer](#sharing-timer) · [Diagnostics](#connection-log) · [Source](#source)
 
 See the [v0.6.0 release guide](https://github.com/gys0821/wireless_gnirehtet/blob/v0.6.0/docs/how-it-works.md) for the previous Classic search and batching behavior and adaptive LE coding.
 
-**When B opens a web page, the Termux relay on A connects to the web server.** The selected wireless link carries packets between the devices. Android routes the outbound sockets according to the network settings for Termux. The diagram shows Wi-Fi Aware, the initial method on B. [Bluetooth setup](#bluetooth-setup) changes how A and B establish the stream before exchanging the session ID.
+**By default, the Termux relay on A connects to the web server when B opens a page.** Android routes those sockets according to Termux’s network settings. The diagram shows ordinary sharing over Wi-Fi Aware. The optional [per-app VPN](#per-app-vpn-on-wi-fi-aware) adds a separate relay inside WGNI on A for apps selected on B. [Bluetooth setup](#bluetooth-setup) changes how A and B establish the stream before exchanging the session ID.
 
 ```mermaid
 sequenceDiagram
@@ -35,17 +35,17 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.6.2 APK** (version code 16). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes both devices run the **0.7.0 APK** (version code 22). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
-WGNI Aware 0.6.2 uses only the **fixed code** introduced in 0.3.0. If the other device offers a choice, select **Fixed code** on it. Once both devices save a code, A can accept future sessions without generating another one. Tap **Allow connections** on A before B can join. [Fixed code setup](../README.md#fixed-code) · [Standby and reconnection](#standby-and-reconnection)
+WGNI Aware 0.7.0 uses only the **fixed code** introduced in 0.3.0. If the other device offers a choice, select **Fixed code** on it. Once both devices save a code, A can accept future sessions without generating another one. Tap **Allow connections** on A before B can join. [Fixed code setup](../README.md#fixed-code) · [Standby and reconnection](#standby-and-reconnection)
 
 ## 1. How the devices find each other
 
 On A, tap **Allow connections**. WGNI accepts its Android default network if it is validated cellular data or a VPN with `NET_CAPABILITY_INTERNET`. WGNI accepts this VPN capability even when Android has not validated internet access. Wi-Fi alone is unsupported.
 
-**Split tunneling on A.** Android can route WGNI and Termux differently. To share a VPN, include both apps and check the intended destination from B. B can reach private services accessible to the relay. If the VPN disconnects and mobile data becomes the default, sharing may continue outside the VPN.
+**Choosing A’s exit.** Android can route WGNI and Termux differently. To send all forwarded traffic through a VPN, leave per-app VPN off and include both apps in A’s external VPN. In that mode, sharing may continue over mobile data when the VPN disconnects. To separate apps, include WGNI Aware and exclude Termux. Only share with a trusted B because it can reach private services available to A’s relays.
 
 When you tap **Connect** on B, the app requests Android VPN consent if needed. B creates the VPN interface only after the relay responds.
 
@@ -71,6 +71,36 @@ For Wi-Fi Aware, Android supplies link-local IPv6 addresses and identifies the n
 5. After reading all four bytes, B opens **TUN**, Android’s virtual network interface. During recovery it reuses the existing interface. WGNI reads outbound IP packets from TUN and writes returning packets to it.
 
 A displays **Connected** after sending the client ID and, with WG03, receiving B’s readiness confirmation. B displays it when TUN is ready. Neither step tests access to a remote server. To check internet access, disable B’s mobile data and other internet connections, then open a fresh HTTPS page on B. See the [device test checklist](aware-test.md) for more checks.
+
+### Per-app VPN on Wi-Fi Aware
+
+This [optional configuration](../README.md#per-app-vpn) starts off. Both devices must choose **Wi-Fi Aware** explicitly. B uses its existing Android VPN to capture traffic. A runs a separate external VPN client. Neither Auto nor Bluetooth negotiates the per-app routes.
+
+```mermaid
+flowchart LR
+    X["Selected app on B"] --> T["B · WGNI TUN and socket owner lookup"]
+    Y["Other app on B"] --> T
+    T -->|"Route ID and generation over Wi-Fi Aware"| M["A · WGNI"]
+    T -->|"Unknown owner or blocked route"| D["Drop"]
+    M -->|"Direct · 0"| R["A · Termux Rust relay"]
+    M -->|"VPN · 1"| J["A · WGNI Java relay"]
+    R --> N["Termux network"]
+    J -->|"Bound TCP and UDP sockets"| V["Approved external VPN"]
+```
+
+**Negotiation.** In step 3 above, B sends a versioned request for `direct` and `android-vpn` in place of the ordinary WG01 acknowledgment. A must have permission to share the VPN. The request contains no app names, UIDs or signing certificates. A checks the requested routes and returns their IDs and supported protocols. An incompatible peer or rejected request cannot silently switch B to ordinary forwarding. The Termux relay and its client ID remain necessary even if B selects every listed app.
+
+**Route state.** Both routes start blocked. A advertises each route’s availability separately. Data in either direction carries a seven-byte header with a frame type, a 16-bit route ID and a 32-bit generation number. A change of generation invalidates older traffic for that route. WGNI strips the header before handing a packet to a relay or TUN. Classic grouping, Long Range segmentation and the Long Range DNS cache do not run on this path.
+
+**App identity.** B stores the selected package names and signing information, then resolves their UIDs for the active session. B checks socket ownership for new TCP connections and each UDP datagram, and rechecks the owner of UDP replies. Unresolved packets are dropped. Different apps sharing a UID use the same policy. System DNS and delegated requests follow the owner of the actual socket. A trusts B’s route choice and cannot identify the originating app. If a selected package changes, B suspends forwarding during revalidation and ends the session if it cannot confirm the policy.
+
+**VPN checks on A.** A tracks the confirmed default Android VPN, its internet capability, Android’s blocked status and its IPv4 routes. The approved address set may consist of several unicast prefixes. A drops destinations outside that set. On Android 13 and later a reported IPv4 exclusion or other non-unicast route blocks the VPN route. Before announcing readiness, A verifies that it can bind both TCP and UDP sockets. It also binds each real destination socket to the approved network before connecting. The Java relay allows 64 TCP flows and 64 UDP flows independently.
+
+**Loss and reapproval.** A revokes the current VPN route on loss, replacement, changed coverage, Android blocking or a binding failure. A closes the old VPN sockets. The Direct route can continue while the relay and Wi-Fi Aware link are healthy. On B, selected traffic stays blocked while WGNI’s VPN is running. Once the external VPN returns, A can approve it in **Diagnostics**. A new generation requires fresh sockets. A reused UDP address and port combination can remain blocked for the rest of the transfer attempt.
+
+At sharing start, A can opt into **Automatically reapprove during this session** for an active VPN. The external client must restore the VPN first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Manual approval and stopping sharing both cancel automatic consent.
+
+Android can hide a VPN’s owner. When it does so for both observations, a different VPN with the same IPv4 coverage can qualify. WGNI cannot verify the server, account or routing inside the external VPN. **B’s protection ends when its WGNI VPN closes**, including after permission loss or process termination. See [the two-device tests](aware-test.md#12-test-per-app-vpn) before relying on either exit.
 
 ### Receiver selection and switching
 
@@ -125,7 +155,7 @@ With **Connect to saved device** enabled, B can try the selected address at the 
 
 #### Bluetooth LE Long Range
 
-**Discovery.** A advertises its service UUID and dynamic channel number (PSM) using connectable extended advertising. It requests high transmit power and LE Coded on both the primary and secondary advertising channels. In 0.6.2, the initial advertising interval is nominally 100 ms (`INTERVAL_LOW`), compared with 250 ms in v0.6.0. The [standby intervals](#receiver-selection-and-switching) stay the same. More frequent advertisements give B more chances to discover A and can use more power while waiting. When Auto initially offers both Bluetooth methods, A opens RFCOMM immediately and runs the Classic BLE helper at low power for the first eight seconds or until the Coded listener fails. This can delay discovery by Classic peers.
+**Discovery.** A advertises its service UUID and dynamic channel number (PSM) using connectable extended advertising. It requests high transmit power and LE Coded on both the primary and secondary advertising channels. Since 0.6.2, the initial advertising interval is nominally 100 ms (`INTERVAL_LOW`), compared with 250 ms in v0.6.0. The [standby intervals](#receiver-selection-and-switching) stay the same. More frequent advertisements give B more chances to discover A and can use more power while waiting. When Auto initially offers both Bluetooth methods, A opens RFCOMM immediately and runs the Classic BLE helper at low power for the first eight seconds or until the Coded listener fails. This can delay discovery by Classic peers.
 
 **Connection checks.** Each stage is subject to the remaining setup or recovery time.
 
@@ -135,7 +165,7 @@ With **Connect to saved device** enabled, B can try the selected address at the 
 
 B can restart discovery after transient failures before the socket opens. It reads the channel number from a fresh advertisement. The [scan limits](#receiver-selection-and-switching) still apply. Retries and scan delays count toward the original two-minute initial setup deadline. Authentication and the sharing window checks still apply to every connection.
 
-**Transmit coding.** The [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8) adjusts its requests between S=2 and S=8. In 0.6.2, both phones request **S=8** regardless of signal strength or traffic. B sets its preference during GATT setup and sends an encrypted S=8 hint when both peers support hints. Once the peer authenticates, acknowledges the sharing window and wins admission, A starts the S=8 request asynchronously before opening the relay. Activation also triggers the request if it has yet to start. A keeps its S=8 preference even when an older B sends no hint or requests S=2. These rules also apply after a switch through Auto.
+**Transmit coding.** The [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8) adjusts its requests between S=2 and S=8. Since 0.6.2, both phones request **S=8** regardless of signal strength or traffic. B sets its preference during GATT setup and sends an encrypted S=8 hint when both peers support hints. Once the peer authenticates, acknowledges the sharing window and wins admission, A starts the S=8 request asynchronously before opening the relay. Activation also triggers the request if it has yet to start. A keeps its S=8 preference even when an older B sends no hint or requests S=2. These rules also apply after a switch through Auto.
 
 A uses a GATT server on the existing connection. If Android omits the peer notification, A tries the preference after five seconds and can reapply it when the notification arrives. A can retry a transient registration or preference failure once after five seconds. A blocked registration does not start a second worker. Failure to apply this optional preference does not relax B’s mandatory PHY check.
 
@@ -163,7 +193,7 @@ After authentication the devices continue at step 3 with the same session, relay
 
 RFCOMM and LE CoC sockets have no Android `Network`. A VPN can carry working internet traffic while [getActiveNetworkInfo](https://developer.android.com/reference/android/net/ConnectivityManager#getActiveNetworkInfo()) reports no connected underlying network. One example of a client using this check is [AndroidX Media3](https://github.com/androidx/media/blob/release/libraries/common/src/main/java/androidx/media3/common/util/NetworkTypeObserver.java). Other clients can use different criteria. WGNI samples its own VPN ownership, Android internet and validation capabilities, and legacy connectivity independently. The optional HTTPS test measures actual access to one site.
 
-On a fresh install of 0.6.2, the control link is off on both devices. To enable it before connecting, turn on **Allow Wi-Fi Aware control links** on A and select **Wi-Fi Aware control link** on B. The selection applies to both Bluetooth methods, including sessions with Auto on A.
+Since 0.6.2, fresh installations start with the control link off on both devices. To enable it before connecting, turn on **Allow Wi-Fi Aware control links** on A and select **Wi-Fi Aware control link** on B. The selection applies to both Bluetooth methods, including sessions with Auto on A.
 
 ##### Wi-Fi Aware control link
 
@@ -185,7 +215,7 @@ B reads each octet as decimal, strips leading zeros and saves duplicate addresse
 
 WGNI excludes `0.0.0.0/8`, loopback (`127.0.0.0/8`), link-local (`169.254.0.0/16`) and addresses whose first octet is 224 or higher. It also excludes B’s TUN address `10.0.0.2` and `10.0.2.2`, which gnirehtet maps to A’s loopback. Version 0.4.1 also accepts documentation and test address ranges excluded in 0.4.0. Saving an address does not verify server reachability.
 
-Forwarded DNS queries follow the same path as other IPv4 packets. A’s relay forwards them to the selected server on UDP or TCP port 53. All three methods encrypt the link between A and B. Choosing an address alone does not encrypt DNS traffic beyond A. Android Private DNS and apps using DNS over HTTPS (DoH) may handle queries differently.
+Forwarded DNS queries follow the same rules as other IPv4 packets. A’s relay forwards ordinary DNS to the selected server on UDP or TCP port 53. With per-app VPN enabled, a system resolver’s socket can follow Direct even when the requesting app uses the VPN. All three methods encrypt the link between A and B. Choosing an address alone does not encrypt DNS traffic beyond A. Android Private DNS and apps using DNS over HTTPS (DoH) may handle queries differently.
 
 **Long Range DNS cache.** On LE Coded, B temporarily holds DNS questions and answers in memory for this connection. It combines identical plain UDP queries to the same configured resolver, including basic EDNS0 requests with the same advertised size and no options. While a query is queued, a duplicate normally joins the same request. The retry interval starts when the local write completes. The first retry uses twice the recent smoothed round-trip time for that resolver, clamped to 3–6 seconds. Without a fresh sample, or after a retry, B uses six seconds. Only a new query from an app can trigger forwarding. WGNI never generates a DNS retry on its own. Each caller receives a reply with its own port and transaction ID.
 
@@ -199,7 +229,7 @@ Long Range diagnostics show P50, P95 and maximum latency over the last 128 match
 
 ## 3. One round trip to a website
 
-The diagram above follows a browser on B making an HTTPS connection over TCP port 443.
+The first diagram follows a browser on B making an HTTPS connection over TCP port 443 with per-app VPN off.
 
 1. **B captures packets.** WGNI sets the TUN address to `10.0.0.2/32`, the IPv4 default route to `0.0.0.0/0` and the MTU to 1,500 bytes. Android routes IPv4 packets from apps using the VPN into TUN.
 2. **B sends packets to A.** B writes allowed IPv4 packets back to back on the encrypted stream. A reads the Total Length field of each IPv4 header to separate packets and checks the packets again before forwarding them to the local relay.
@@ -224,13 +254,13 @@ For example, during a download A can return an ACK for a separate upload before 
 
 **DNS and connection setup.** When no eligible ACK is waiting, B can promote a UDP/53 query to a configured resolver. A can promote a matched DNS reply or a 40-byte SYN-ACK. DNS messages up to 512 bytes qualify. A matches reverse endpoints and transaction ID once against up to 128 queries less than 30 seconds old. A priority record spends its encrypted size from a 558-byte budget. SYN-ACK bursts also retain a 256-byte limit. Each ordinary write restores one eighth of its encrypted size, rounded down. Unknown headers, fragments and earlier packets in the same flow prevent overtaking. A packet already being written or still unread cannot be rescheduled.
 
-**VPN queue pressure on B.** On Long Range only, B retries TCP packets and UDP DNS replies from configured resolvers on a full nonblocking TUN. The attempts at 1, 4 and 12 ms share a 24 ms wait budget per one-second window, including cached and coalesced answers. A waiting thread releases the VPN lock and never retries on a replacement path. Other UDP traffic keeps its original behavior. Only final drops count toward the existing VPN drop total. The DNS delivery counters are a subset of VPN statistics.
+**VPN queue pressure on B.** On Wi-Fi Aware and Long Range, B retries TCP replies from the Termux relay when the nonblocking TUN is full. Long Range also retries UDP DNS replies from configured resolvers. The attempts at 1, 4 and 12 ms share a 24 ms wait budget per one-second window, including cached and coalesced answers. A waiting thread releases the VPN lock and never retries on a replacement path. The Java VPN relay handles its own TCP retransmissions. Only final drops count toward the VPN drop total. The DNS delivery counters are a subset of VPN statistics.
 
 **IPv6 and IPv4.** Wi-Fi Aware uses a TCP connection over IPv6 between the devices. Bluetooth uses its own sockets. In both cases the app traffic is IPv4 TCP or UDP. WGNI filters out packets with IPv4 options, fragments, ICMP, and loopback traffic. This is why `ping` is unsuitable as a connectivity test.
 
 ## Idle link checks
 
-WGNI enables TCP keepalive (`SO_KEEPALIVE`) on Wi-Fi Aware sockets. With 0.4.2 or later on both devices, either side queues a `PING` after **20 seconds without receiving anything**. The peer replies with a `PONG`. Ordinary packets and heartbeat signals from the peer both reset the idle timer. With 0.6.2 on both devices, Long Range allows four 15-second waits for a reply. Classic and Wi-Fi Aware allow three 10-second waits. If Android reports a lost data path first, WGNI acts immediately.
+WGNI enables TCP keepalive (`SO_KEEPALIVE`) on Wi-Fi Aware sockets. With 0.4.2 or later on both devices, either side queues a `PING` after **20 seconds without receiving anything**. The peer replies with a `PONG`. Ordinary packets and heartbeat signals from the peer both reset the idle timer. With 0.7.0 on both devices, Long Range allows four 15-second waits for a reply. Classic and Wi-Fi Aware allow three 10-second waits. If Android reports a lost data path first, WGNI acts immediately.
 
 A `HEARTBEAT` failure normally occurs about 80 seconds after the last incoming packet on Long Range and 50 seconds on Classic or Wi-Fi Aware. If a Long Range `PING` takes at least a second to leave the local sender and finishes during the last wait, the peer can still get up to 15 seconds to reply. This allowance ends by 95 seconds after the last incoming frame under normal scheduling. A write that stays blocked gets no extension.
 
@@ -244,7 +274,7 @@ WGNI inserts heartbeat, switch, coding and stop signals only between IPv4 packet
 
 ## Standby and reconnection
 
-A accepts one receiver at a time. The table below assumes both devices run 0.6.2.
+A accepts one receiver at a time. The table below assumes both devices run 0.7.0.
 
 | Action or event | What the app does |
 | --- | --- |
@@ -253,7 +283,8 @@ A accepts one receiver at a time. The table below assumes both devices run 0.6.2
 | Tap **Connect** on B | B begins discovery. A starts its own setup timer once it selects a peer and requests the data path. |
 | Tap **Disconnect** on B or revoke VPN permission | B cancels retries and closes the VPN. A returns to standby with the same code. Tap **Connect** on B to start a new session. |
 | Move out of range or temporarily lose Wi-Fi Aware after connecting | A returns to standby. B shows **Reconnecting** and tries to resume the same session once the link is available again. |
-| A loses its supported default network | A displays **Waiting for mobile data or VPN** and pauses forwarding until validated cellular data or an internet-capable VPN becomes the default again. |
+| A loses its supported default network during ordinary sharing | A displays **Waiting for mobile data or VPN** and pauses forwarding until validated cellular data or an internet-capable VPN becomes the default again. |
+| A loses the external VPN during active per-app sharing | A blocks the VPN route. A working Direct route and Wi-Fi Aware link can stay open. [Reapproval](#per-app-vpn-on-wi-fi-aware) restores the VPN route independently. |
 | The Termux relay stops on A | For a regular relay, A keeps access enabled while you restart the relay. Losing the `--timer` relay ends sharing even with the countdown off. |
 | Tap **Stop allowing** on A | A stops listening, cancels retries and sends a stop signal to the connected B. B disconnects if it receives the signal. The code stays saved. |
 
@@ -298,6 +329,8 @@ Open [Log](../README.md#connection-log) and tap a warning, failure or retry to r
 | LE Long Range | Compare the S=8 requests and B’s RSSI with actual send and receive rates. B shows the age of the last valid RSSI and marks it as stale after 15 seconds. A reports the current TCP packet size limit for downloads. Where available, the latest Android scan, GATT connection and PHY error numbers help identify the failing stage. A retry may have succeeded since that error. |
 | Long Range packet sizes | ATT MTU and the CoC socket’s maximum send and receive sizes describe separate limits. A counts original TCP packets split for delivery. A zero count is normal if no eligible oversized packet arrived. |
 | A’s default network | A can pause on plain Wi-Fi, an unvalidated cellular network, a VPN without internet capability or no default route. The **VPN** label alone does not confirm internet access. A brief change can appear even if the route recovered before the app had to pause. |
+| Per-app VPN | A’s `SOCKETS_OK` confirms socket binding. `OUTSIDE` counts packets outside the approved address ranges and `LIMIT` appears after capacity drops. Both counts span the sharing session. During a block the displayed IPv4 coverage reflects the previous approval. |
+| Direct and VPN traffic | The counters measure the peer link. A can drop a packet after B counts it as sent. On B, an unknown socket owner means WGNI could not classify a packet. Neither these counts nor the internet check identifies the public exit address. |
 | Peer response and data ages | Time since the latest incoming frame includes heartbeat activity. Data age uses ordinary packets only. A peer warning can appear after 30 seconds of silence. |
 | Send and receive totals | A blocked write can trigger a warning after 10 seconds on LE Coded or five seconds on Wi-Fi Aware and Classic. On B, continued sending with no incoming data for about 15 seconds can also trigger a warning. Some apps send one-way traffic by design. |
 | TCP ACK batching on A | Bytes saved on the encrypted Bluetooth stream during this transfer. The IP totals above still include all ACKs. Zero is normal if they arrive individually. |
@@ -344,6 +377,9 @@ Open the file links in the [source repository](https://github.com/gys0821/wirele
 | [TimerControls.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TimerControls.kt) | Duration, Relay PIN and alarm access |
 | [ShareTimer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/ShareTimer.kt) · [timed_relay.py](../termux/timed_relay.py) | Sharing deadline and relay shutdown |
 | [Transfer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/Transfer.kt) | Sockets, packet checks and bidirectional transfer |
+| [AppRouteResolver.kt](../android/aware/src/main/java/io/github/gys0821/wgni/AppRouteResolver.kt) · [FlowClassifier.kt](../android/aware/src/main/java/io/github/gys0821/wgni/FlowClassifier.kt) | App identity and routing on B |
+| [RouteHandshake.kt](../android/aware/src/main/java/io/github/gys0821/wgni/RouteHandshake.kt) · [RouteFrameCodec.kt](../android/aware/src/main/java/io/github/gys0821/wgni/RouteFrameCodec.kt) · [RelayMux.kt](../android/aware/src/main/java/io/github/gys0821/wgni/RelayMux.kt) | Route negotiation, framing and dispatch on A |
+| [RoutingApplication.kt](../android/aware/src/appRoutes/java/io/github/gys0821/wgni/RoutingApplication.kt) · [VpnRelay.java](../android/relay-java/src/main/java/io/github/gys0821/wgni/relay/VpnRelay.java) | VPN monitoring, reapproval and network-bound relay sockets on A |
 | [PeerWire.kt](../android/aware/src/main/java/io/github/gys0821/wgni/PeerWire.kt) | Idle link checks and stop signals |
 | [TunnelSession.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TunnelSession.kt) | B’s VPN during recovery |
 | [relay.sh](../termux/relay.sh) · [gnirehtet v2.5.1](https://github.com/Genymobile/gnirehtet/tree/67e1fafcc2cb8bbe0f04606ddb2b108dee9bebb6/relay-rust/src/relay) | Termux relay and outbound sockets |

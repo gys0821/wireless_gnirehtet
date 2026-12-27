@@ -56,7 +56,7 @@ internal data class RouteChoice(
 internal class AppRouteResolver(private val context: Context) {
     private val pm = context.packageManager
 
-    // Called only by the opt-in preview. Its manifest declares the exact
+    // Only the picker and enabled receiver use this query. The manifest declares the
     // launcher intent below. Other builds deliberately omit package queries.
     @android.annotation.SuppressLint("QueryPermissionsNeeded")
     private fun launcherPackages(): Set<String> {

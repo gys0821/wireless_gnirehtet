@@ -1,8 +1,10 @@
-# WGNI Aware 0.6.2 · Device test checklist
+# WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. Install the same [0.6.2 APK](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) (version code 16) on A and B. For comparison, test the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8) on the same phones before upgrading or use separate application IDs. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 22) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
-For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, leave **Use --timer relay** off and run the regular relay. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
+For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
+
+Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, leave **Use --timer relay** off and run the regular relay. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
 
 ## 1. Check the Wi-Fi network list
 
@@ -33,7 +35,7 @@ On A and B, leave Wi-Fi on and turn off mobile hotspots and Wi-Fi Direct. Before
 
 ## 3. Diagnose a disconnect during setup
 
-1. Install the same 0.6.2 APK on both devices and save the same fixed code. Run just one relay in Termux on A. Tap **Allow connections** on A and **Connect** on B. Approve the VPN if prompted.
+1. Install the same 0.7.0 APK on both devices and save the same fixed code. Run just one relay in Termux on A. Tap **Allow connections** on A and **Connect** on B. Approve the VPN if prompted.
 2. When B shows the VPN icon, open a new HTTPS page with all other internet connections on B disabled.
 3. If the test fails, open **Log** on both devices. Tap the first warning or failure near the time of the interruption. Compare the setup stage, status and diagnostic identifier with the table below. Record both models, Android versions and whether the VPN icon appeared on B. **Never record the 16-character code or relay PIN.**
 
@@ -80,14 +82,14 @@ Before testing [DNS settings](../README.md#dns-settings), record the Android Pri
 - [ ] Disconnect B, select **Cloudflare** and save. Reopen the app and reconnect with the existing fixed code. Verify that the saved DNS choice persists and that editing is disabled while connected.
 - [ ] Choose **Custom**. Test one IPv4 address, then two. Enter `001.001.001.001` for **DNS 1** and `1.1.1.1` for **DNS 2**. Verify that only one copy of `1.1.1.1` is saved.
 - [ ] Check that the app rejects a blank **DNS 1**, octets above 255, `10.0.0.2`, `10.0.2.2`, loopback and link-local addresses, IPv6, hostnames and addresses with a port.
-- [ ] With both devices on 0.6.2, test private and carrier-grade NAT (CGNAT) DNS addresses separately on B. Use test servers reachable from A’s relay. Verify that the servers receive queries from B without another prompt on A. If A’s relay can reach an internal test server through a VPN while WGNI still uses mobile data as its default network, also check HTTPS access from B.
+- [ ] With both devices on 0.7.0, test private and carrier-grade NAT (CGNAT) DNS addresses separately on B. Use test servers reachable from A’s relay. Verify that the servers receive queries from B without another prompt on A. If A’s relay can reach an internal test server through a VPN while WGNI still uses mobile data as its default network, also check HTTPS access from B.
 - [ ] If you manage a test DNS server, save only its address. Pause replies on UDP port 53 and send a query from B. After about eight seconds, B should show **Connected · DNS response delayed** and stay connected. In **Diagnostics**, check the slow query count. Restore replies. Allow 30 seconds for unanswered queries to expire, then make a new query. Verify that a matching answer clears the warning.
 - [ ] With a controlled resolver, return `SERVFAIL` for a test query. Check for an increase in DNS errors and a last error of RCODE 2. Return `NXDOMAIN` for a different test name. Verify that this negative answer does not increase the error count.
 - [ ] Restore **Default** on B and reconnect. If the app reports a DNS configuration error, save a valid address and try again. A successful HTTPS request alone cannot identify which resolver handled the query.
 
 ## 6. Test idle connections and automatic recovery
 
-Install 0.6.2 on both devices and connect with a fixed code. Open a fresh HTTPS page on B before and after each test. For any failure, record the time, messages on both devices, screen and power-saving states, and any displayed frequency and retry count. Record whether the connection stayed up or recovered after a break.
+Install 0.7.0 on both devices and connect with a fixed code. Open a fresh HTTPS page on B before and after each test. For any failure, record the time, messages on both devices, screen and power-saving states, and any displayed frequency and retry count. Record whether the connection stayed up or recovered after a break.
 
 - [ ] Leave the devices side by side for 10 minutes without downloads or streaming. In **Diagnostics**, check that the peer response age resets as frames arrive. Then leave both screens off for at least 30 minutes. Wake the devices and check internet access without reconnecting manually. On B, check **Diagnostics** for automatic recoveries and **Log** for warnings during the interval.
 - [ ] Take B out of range. Verify that B shows **Reconnecting** and the VPN icon. After more than two minutes, return to range and verify that B reconnects automatically with the same DNS settings. On B, turn Wi-Fi off briefly and back on to test recovery again.
@@ -96,7 +98,7 @@ Install 0.6.2 on both devices and connect with a fixed code. Open a fresh HTTPS 
 - [ ] During recovery, tap **Disconnect** on B. The VPN icon should disappear and B should stay disconnected when back in range. Reconnect and repeat by revoking WGNI’s VPN permission in B’s Android settings.
 - [ ] While connected, tap **Stop allowing** on A and check that B disconnects when it receives the signal. Reconnect, move B out of range and stop allowing connections on A. Allow connections again with the same code. When B returns, it should detect the new session and stop recovery. Tap **Connect** on B to join the new session.
 - [ ] Attempt the first connection on B before A allows connections. Verify that B times out after two minutes with no VPN left running.
-- [ ] If a device running 0.4.1 is available, pair it with a device running 0.6.2 and test both role assignments with **Fixed code** selected on 0.4.1. HTTPS should work. Automatic recovery should stay disabled.
+- [ ] If a device running 0.4.1 is available, pair it with a device running 0.7.0 and test both role assignments with **Fixed code** selected on 0.4.1. HTTPS should work. Automatic recovery should stay disabled.
 
 ## 7. Test timed sharing
 
@@ -104,7 +106,7 @@ On A, stop the regular relay and follow the [sharing timer instructions](../READ
 
 - [ ] Verify that only **A · Provider** offers the timer. With the timer enabled, a blank or invalid duration, a wrong PIN or a missing relay must prevent sharing.
 - [ ] Choose an 8-digit PIN starting with zero. Reopen the app and restart the script. Check that the saved PIN works with the input blank. Use `--set-pin` to change it. Verify that the previous PIN fails and the new one works. Forget the PIN in the app and confirm that the fixed code remains.
-- [ ] In Termux run `bash "$HOME/wgni-0.6.2/relay.sh" --timer` or substitute your installed relay folder. In WGNI enable **Use --timer relay** and turn off **Sharing timer**. Connect B, enter one minute on A and tap **Start timer**. Enter three minutes and tap **Apply new time**. Verify that B can still open a new page after the first deadline. Shorten it to one minute and check the new countdown.
+- [ ] In Termux run `bash "$HOME/wgni-0.7.0/relay.sh" --timer` or substitute your installed relay folder. In WGNI enable **Use --timer relay** and turn off **Sharing timer**. Connect B, enter one minute on A and tap **Start timer**. Enter three minutes and tap **Apply new time**. Verify that B can still open a new page after the first deadline. Shorten it to one minute and check the new countdown.
 - [ ] Before expiry, tap **Turn off timer**. Check that the countdown disappears from the app and notification. Wait past the last deadline. Verify that B is still connected and the same relay is running. Restart the timer and verify automatic shutdown.
 - [ ] On Android 12 or later, deny **Alarms & reminders** access and verify that timed sharing stays off. Grant access, return and tap **Allow connections** again.
 - [ ] Set one minute, lock A and leave B disconnected. After expiry, verify that A has stopped waiting, the notification is gone, Termux shows the prompt and B cannot connect.
@@ -173,7 +175,7 @@ Use two phones that support LE Coded and extended advertising. Keep A in the sam
 
 - [ ] **Single method.** Select **Bluetooth LE Long Range** on both devices. Start close together. Confirm LE L2CAP CoC and B’s bidirectional LE Coded check in **Diagnostics**.
 - [ ] **Measure separately.** Download on B for at least 30 seconds, pause, then upload for at least 30 seconds. Check completed files against their original hashes where supported. Record useful bytes divided by elapsed seconds for each direction. B’s received and sent counters should rise respectively. Allow for protocol overhead and background traffic.
-- [ ] **Range during a transfer.** Move only B farther away in measured steps, keeping its orientation constant. At each point, record distance, obstacles, B’s RSSI when available, throughput in each direction, stalls and disconnects. Bring B back along the same path. On 0.6.2, check for S=8 requests even at close range. Record any warning about limited LE adjustments. The 0.6.1 base build may request S=2 near A.
+- [ ] **Range during a transfer.** Move only B farther away in measured steps, keeping its orientation constant. At each point, record distance, obstacles, B’s RSSI when available, throughput in each direction, stalls and disconnects. Bring B back along the same path. On 0.7.0, check for S=8 requests even at close range. Record any warning about limited LE adjustments. The 0.6.1 base build may request S=2 near A.
 - [ ] **Discovery at a distance.** End sharing and start a new session at each marked distance. Time the interval from tapping **Connect** on B until both phones show **Connected**. Record failed attempts too. Open a fresh HTTPS page to check forwarding. A link established close by may keep working beyond the distance where a new connection succeeds.
 - [ ] **Intermittent setup.** At the last position where discovery works, briefly move B farther away as setup begins, then return. If B repeats discovery after a temporary error, check that the two-minute setup timer still runs from the first tap. Compare the first failure and any scan, GATT or PHY error numbers in both logs. Cancel during a retry and verify that B stays disconnected.
 - [ ] **Slow downloads.** At a weak but usable position, open a small HTTPS page while downloading a large file. Return closer to A. Check the file hash on completion, A’s TCP split count and any `WRITE_STALL`, `PEER_SLOW` or `HEARTBEAT` events. A write delay alone does not indicate a radio disconnect.
@@ -181,3 +183,31 @@ Use two phones that support LE Coded and extended advertising. Keep A in the sam
 - [ ] **Auto.** Restart A with **Auto · B chooses**. Repeat with B choosing Long Range initially, then with B switching from Wi-Fi Aware or Classic. Start each timed transfer after the switch completes. Check the VPN and compare both phones’ diagnostics and history.
 
 Run each case three times per build. Compare connection success counts, time to connect, time to resume traffic and median download and upload rates at the same distances. Near the range limit, also compare disconnects over equal observation periods. Android reports the PHY but cannot verify S=8. The phones, obstacles, interference and A’s internet connection can all affect the results. No minimum range is guaranteed.
+
+## 12. Test per-app VPN
+
+Use two trusted phones and non-sensitive requests. Keep B’s Wi-Fi radio on, disconnect from internet access points and turn off B’s mobile data. Leave B’s other VPN clients stopped. Keep A’s mobile data, Wi-Fi Aware and one Termux relay running throughout the test.
+
+### Establish two known exits
+
+1. Select **Wi-Fi Aware** explicitly on both phones. Follow [Per-app VPN](../README.md#per-app-vpn). On A, include WGNI Aware and a test browser in the external VPN and exclude **Termux**. In traditional all-traffic sharing both WGNI and Termux would be included.
+2. Use an HTTPS service you trust that reports the caller’s public IPv4 address. The service sees your address. In A’s browser, record the VPN exit as **V**. From a separate Termux session on A, make a fresh IPv4 request to the same service and record the ordinary exit as **D**. If D and V match, the test cannot distinguish the routes. Recheck both after network changes.
+3. On B, choose two independent browsers with different Android UIDs. Select only **X** for VPN use. Leave **Y** unselected. Use a fresh request each time. Two tabs in one browser share a policy. Disable browser proxies for the test and avoid cached pages.
+
+### Check isolation and recovery
+
+| Test | Expected evidence |
+| --- | --- |
+| Start sharing on A with automatic reapproval unchecked. Connect B and load the same IPv4 check in X and Y. | A shows `SOCKETS_OK`. B shows both routes ready. X reports V and Y reports D. |
+| Keep making fresh requests from both apps. Disconnect only A’s external VPN. Leave WGNI running. | B’s VPN route becomes blocked. X’s new requests fail. Y continues to report D on the same Wi-Fi Aware link. A keeps the ordinary relay active. |
+| Restore A’s external VPN. Open **Diagnostics → Approve current VPN** on A, cancel, then approve. | X stays blocked until approval. A repeats its socket checks. Once ready, a new connection in X reports the current V. Y continues through D. |
+| Disconnect B and select Y instead of X. Reconnect and repeat the exit check. | X reports D and Y reports V. The result follows B’s selection. |
+| Start a fresh sharing session on A with **Automatically reapprove during this session** checked. Confirm this in Diagnostics. Disconnect and restore only the external VPN without reopening WGNI on A. | Selected traffic stays blocked during loss. When the original IPv4 coverage and available owner information match, A logs automatic reapproval and B’s new requests resume through V. |
+| Change the VPN’s IPv4 coverage on A while sharing. Restore the original coverage. | Different coverage requires manual approval or restoration of the matching VPN. If A still has automatic consent, WGNI rechecks the restored match. A successful manual approval ends automatic reapproval for this session. |
+| Start another session with permission for per-app requests disabled on A and B’s selection still enabled. Also test Auto on A. | B cannot establish the requested routes. No automatic downgrade to ordinary forwarding occurs. |
+
+Record request start and finish times and compare the logs on both devices. A selected app reporting D during a confirmed block is a failure. If both apps stall, check for relay, mobile data or wireless loss before judging isolation. A cached page, an in-flight reply, a peer heartbeat or **Check internet** alone cannot prove the exit. Use new sockets after recovery, especially for UDP.
+
+**Scope.** These HTTPS checks cover only the requests observed. To check UDP or look for packets that left without a reply, compare request identifiers and source addresses in logs on an authorized test endpoint. System DNS can use the ordinary route. Android can hide the VPN owner, so another VPN with matching IPv4 coverage may be approved automatically. WGNI cannot detect a server or account change inside the same VPN app. Stopping B’s WGNI VPN ends its protection.
+
+After testing, disconnect B, stop sharing on A, turn off per-app VPN on B and revoke A’s permission for per-app requests if no longer needed. Restore the original external VPN and browser settings.

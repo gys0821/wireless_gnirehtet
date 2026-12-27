@@ -10,16 +10,16 @@
     <string name="vpn_history_checking">차단 직전 · VPN 확인 중</string>
     <string name="vpn_history_wait_receiver">차단 직전 · B 연결 대기 중</string>
     <string name="vpn_history_sockets_ok">차단 직전 · VPN 소켓 활성 상태</string>
-    <string name="vpn_history_no_vpn">공유를 허용할 때 WGNI Routes에서 사용할 수 있는 기본 VPN이 없었습니다.</string>
+    <string name="vpn_history_no_vpn">공유를 허용할 때 A에서 이 앱이 사용할 수 있는 기본 VPN이 없었습니다.</string>
     <string name="vpn_history_changed_at_start">공유를 시작할 때 A의 기본 네트워크가 허용한 VPN과 달랐습니다.</string>
-    <string name="vpn_history_default_read">WGNI Routes에서 A의 기본 네트워크를 확인할 수 없었습니다.</string>
+    <string name="vpn_history_default_read">이 앱에서 A의 기본 네트워크를 확인할 수 없었습니다.</string>
     <string name="vpn_history_not_vpn">Android가 해당 네트워크를 VPN으로 인식하지 않았습니다.</string>
     <string name="vpn_history_no_internet">VPN이 Android에 인터넷 지원 여부를 알리지 않았습니다.</string>
     <string name="vpn_history_no_ipv4">VPN에 IPv4 경로가 없었습니다.</string>
     <string name="vpn_history_ipv4_exception">VPN에 제외되거나 도달할 수 없는 IPv4 경로가 있었습니다.</string>
     <string name="vpn_history_android_blocked">Android가 A에서 VPN 사용을 차단했습니다.</string>
-    <string name="vpn_history_lost">WGNI Routes에서 허용한 VPN을 더 이상 사용할 수 없게 되었습니다.</string>
-    <string name="vpn_history_register">WGNI Routes에서 A의 기본 네트워크 변경 감시를 시작할 수 없었습니다.</string>
+    <string name="vpn_history_lost">A에서 이 앱이 승인된 VPN을 더 이상 사용할 수 없게 되었습니다.</string>
+    <string name="vpn_history_register">이 앱에서 A의 기본 네트워크 변경 감시를 시작할 수 없었습니다.</string>
     <string name="vpn_history_default_changed">VPN 공유를 허용한 뒤 A의 기본 네트워크가 바뀌었습니다.</string>
     <string name="vpn_history_ipv4_changed">VPN을 통해 접속할 수 있는 IPv4 주소 범위가 바뀌었습니다.</string>
     <string name="vpn_history_tcp">A에서 TCP 소켓을 VPN에 바인딩하지 못했습니다.</string>
@@ -27,5 +27,5 @@
     <string name="vpn_history_relay">A의 VPN 릴레이가 예기치 않게 종료되었습니다.</string>
     <string name="vpn_history_open">A에서 VPN 릴레이를 시작하지 못했습니다.</string>
     <string name="hint_vpn_blocked">차단이 계속되면 A에서 VPN을 확인한 뒤 진단 화면에서 ‘현재 VPN 허용’을 누르세요. VPN 경로가 준비될 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
-    <string name="hint_route_per_app">앱별 VPN을 사용하려면 A의 외부 VPN 설정에서 WGNI Routes에는 VPN을 적용하고 Termux는 제외하세요.</string>
+    <string name="hint_route_per_app">앱별 VPN을 사용하려면 A의 외부 VPN 앱에서 분할 터널링 설정을 확인하세요. 이 WGNI 앱을 VPN에 포함하고 Termux는 제외하세요.</string>
 </resources>

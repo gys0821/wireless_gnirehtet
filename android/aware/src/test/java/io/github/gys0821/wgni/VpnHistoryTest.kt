@@ -101,6 +101,19 @@ class VpnHistoryTest {
             val context = localized(tag)
             val format = LogText(context)
             val hint = context.getString(R.string.hint_route_per_app)
+            // Settings and history must agree about the relay used by ordinary apps.
+            val excludeRelay = when (tag) {
+                "ko" -> "Termux는 제외"
+                "zh-CN" -> "排除 Termux"
+                else -> "exclude Termux"
+            }
+            assertTrue(excludeRelay in hint)
+            assertTrue(excludeRelay in context.getString(R.string.app_routes_provider_note))
+            for (id in listOf(R.string.hint_route, R.string.app_routes_disable_note)) {
+                val fullVpn = context.getString(id)
+                assertTrue("Termux" in fullVpn)
+                assertFalse(excludeRelay in fullVpn)
+            }
             assertEquals(hint, format.hint(routed))
             assertEquals(hint, format.hint(waiting))
             assertEquals(context.getString(R.string.hint_route), format.hint(normal))
