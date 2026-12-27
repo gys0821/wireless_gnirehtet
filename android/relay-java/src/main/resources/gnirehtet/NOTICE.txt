@@ -1,0 +1,12 @@
+WGNI VPN relay
+Based on Genymobile/gnirehtet v2.5.1, relay-java
+https://github.com/Genymobile/gnirehtet/tree/67e1fafcc2cb8bbe0f04606ddb2b108dee9bebb6/relay-java
+Copyright (C) 2017 Genymobile
+Licensed under the Apache License, Version 2.0. See LICENSE.txt in this directory.
+
+WGNI modifications
+- Adapted StreamBuffer and the TCP sequence, window and packet checksum logic.
+- Replaced the listening server, client protocol and logging with a bounded
+  session queue, a callback, and mandatory per-socket network binding.
+- Added connection limits, expiration, TCP retransmission, half-close support
+  and packet generation for an IPv4 MTU of 1500. No loopback remapping.

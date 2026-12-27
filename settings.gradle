@@ -15,13 +15,19 @@ dependencyResolutionManagement {
 rootProject.name = 'wireless_gnirehtet'
 include ':aware'
 project(':aware').projectDir = file('android/aware')
+include ':relay-java'
+project(':relay-java').projectDir = file('android/relay-java')
 
 def probe = providers.gradleProperty('wgniRouteProbe').orElse('false').get()
 def preview = providers.gradleProperty('wgniPreview').orNull
 if (!(probe in ['true', 'false']) || (probe == 'true') != (preview == 'routeprobe')) {
     throw new GradleException('P0 requires both -PwgniPreview=routeprobe and -PwgniRouteProbe=true')
 }
-if (probe == 'true') {
+def routing = providers.gradleProperty('wgniAppRoutes').orElse('false').get()
+if (!(routing in ['true', 'false']) || (routing == 'true') != (preview == 'approutes')) {
+    throw new GradleException('Routing preview requires -PwgniPreview=approutes and -PwgniAppRoutes=true')
+}
+if (probe == 'true' || routing == 'true') {
     include ':route-client'
     project(':route-client').projectDir = file('android/route-client')
 }
