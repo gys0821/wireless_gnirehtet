@@ -49,7 +49,11 @@ internal object Frames {
 
     // Private and CGNAT (Tailscale) destinations are forwarded on every port, so
     // the paired peer can reach whatever A's relay can reach, including A's VPN.
-    fun allowed(buf: ByteArray, size: Int): Boolean {
+    fun allowed(buf: ByteArray, size: Int): Boolean =
+        validPacket(buf, size) &&
+            allowedDestination(byte(buf[16]), byte(buf[17]), byte(buf[18]), byte(buf[19]))
+
+    fun validPacket(buf: ByteArray, size: Int): Boolean {
         if (size !in 20..buf.size || size != length(buf) || byte(buf[0]) != 0x45) return false
         if (byte(buf[6]) and 0x3f != 0 || byte(buf[7]) != 0) return false
         when (byte(buf[9])) {
@@ -57,7 +61,7 @@ internal object Frames {
             17 -> if (size < 28 || byte(buf[24]) * 256 + byte(buf[25]) != size - 20) return false
             else -> return false
         }
-        return allowedDestination(byte(buf[16]), byte(buf[17]), byte(buf[18]), byte(buf[19]))
+        return true
     }
 
     // 10.0.0.2 is B's TUN address. gnirehtet maps 10.0.2.2 to A's loopback.
@@ -90,7 +94,9 @@ internal data class TrafficSample(
     val tcpAttempts: Int = 0,
     val writeMs: Long = 0,
     val ackSavedBytes: Long? = null,
-    val ackDelay: AckDelay? = null
+    val ackDelay: AckDelay? = null,
+    val routes: Map<String, RouteSample> = emptyMap(),
+    val unknownOwners: Long = 0
 )
 
 // An asynchronous gate owns a copy of any packet it retains beyond submit().
@@ -125,7 +131,9 @@ internal class Transfer(
     private val probeTarget: Transport? = null,
     private val onProbe: ((Transport) -> Unit)? = null,
     private val onProbeReady: (() -> Unit)? = null,
-    private val receiverGate: (() -> PacketGate)? = null
+    private val receiverGate: (() -> PacketGate)? = null,
+    private val providerRoutes: RouteRegistry? = null,
+    private val receiverRoutes: ReceiverRoutes? = null
 ) : Closeable {
     private val offers = offers.toSet()
     private val workers = Executors.newFixedThreadPool(2)
@@ -134,6 +142,10 @@ internal class Transfer(
     private var attempt = if (beforeAttach == null && probeTarget == null && onProbe == null) vpn.attempt() else null
     @Volatile private var ended = false
     @Volatile private var wire: PeerWire? = null
+    @Volatile private var routeTable: RouteTable? = null
+    @Volatile private var classifier: FlowClassifier? = null
+    @Volatile private var mux: RelayMux? = null
+    val hasRoutes get() = mux != null || classifier != null
     private var bluetoothTransport: Transport? = null
     @Volatile private var batcher: ClassicBatcher? = null
     // The radio owner keeps lifetime control, including on a handover. A
@@ -189,9 +201,11 @@ internal class Transfer(
         val now = nowMs()
         fun age(start: Long) = if (start == Long.MIN_VALUE) null else (now - start).coerceAtLeast(0)
         return TrafficSample(
-            sent, received, filtered, dropped, peer?.lastResponseMs(), age(lastData),
+            sent, received, filtered + (classifier?.discarded ?: 0L) + (mux?.discarded ?: 0L),
+            dropped, peer?.lastResponseMs(), age(lastData),
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
-            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay()
+            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay(),
+            routeTable?.sample().orEmpty(), classifier?.unresolved ?: 0L
         )
     }
 
@@ -217,6 +231,8 @@ internal class Transfer(
     @Synchronized fun requestStop() {
         if (ended) return
         ended = true
+        classifier?.close()
+        mux?.close()
         batcher?.close()
         codedSender?.close()
         wire?.requestStop()
@@ -227,6 +243,8 @@ internal class Transfer(
     @Synchronized private fun fail(fault: Fault, error: Exception? = null) {
         if (ended) return
         ended = true
+        classifier?.close()
+        mux?.close()
         batcher?.close()
         codedSender?.close()
         failure(fault, error)
@@ -283,7 +301,10 @@ internal class Transfer(
             onBoost = if (wg03) onBoost else null,
             onCompanion = if (host && stream.companionCode != null) onCompanion else null,
             onCoding = if (host && stream.codedHints) { value -> coded?.peerCoding(value) } else null,
-            coded = bluetoothTransport == Transport.CODED)
+            coded = bluetoothTransport == Transport.CODED, routes = routeTable,
+            onRouteState = { ref, ready ->
+                if (!ended && ref.id == 1) receiverRoutes?.status?.invoke(ready)
+            })
         codingHints = stream.codedHints
         // Publish the queue before the wire. A WG03 TUN reader can begin
         // producing as soon as it sees a non-null wire after READY.
@@ -354,8 +375,23 @@ internal class Transfer(
         else {
             lastData = nowMs()
             received += size
+            routeTable?.count(checkNotNull(wire?.readRoute), received = size)
         }
         return size
+    }
+
+    private fun writeRouted(data: ByteArray, ref: RouteRef, current: () -> Boolean): Boolean {
+        if (ended) return false
+        writingSince = nowMs()
+        try {
+            val count = checkNotNull(wire).writeRouted(data, data.size, ref) { !ended && current() }
+            if (count <= 0) return false
+            sent += count
+            routeTable?.count(ref, sent = count)
+            return true
+        } finally {
+            writingSince = Long.MIN_VALUE
+        }
     }
 
     // Each direction has its own state so failures on simultaneous reads and
@@ -368,6 +404,13 @@ internal class Transfer(
             val io = Io(initial)
             try {
                 io.block()
+            } catch (e: RouteHandshake.Rejected) {
+                val fault = when (e.reason) {
+                    1, 4 -> Fault.ROUTE_DENIED
+                    3 -> Fault.ROUTE_TRANSPORT
+                    else -> Fault.ROUTE_HANDSHAKE
+                }
+                fail(fault, e)
             } catch (e: Exception) {
                 fail(io.step, e)
             }
@@ -471,6 +514,13 @@ internal class Transfer(
             peer.readTimeout(8000)
             when (peer.input.readUnsignedByte()) {
                 WINDOW_ACK -> Unit
+                RouteHandshake.REQUEST -> {
+                    step = Fault.ROUTE_HANDSHAKE
+                    if (bluetoothTransport != null || standby != null || mask != 0)
+                        RouteHandshake.reject(peer.output, 3)
+                    val registry = providerRoutes ?: RouteHandshake.reject(peer.output, 1)
+                    routeTable = RouteTable(RouteHandshake.accept(peer.input, peer.output, registry::approve))
+                }
                 PROBE -> {
                     // Only a direct listener authenticated with a per-session
                     // credential may accept probes. The requested radio can be
@@ -502,8 +552,9 @@ internal class Transfer(
         relay.tcpNoDelay = true
         step = Fault.RELAY_ID
         relay.soTimeout = 5000
-        val source = relay.getInputStream()
-        val id = DataInputStream(source).readInt()
+        val direct = DirectConnector(relay)
+        val source = direct.input
+        val id = direct.clientId
         relay.soTimeout = 0
         step = Fault.SEND_ID
         peer.output.write(byteArrayOf(
@@ -517,6 +568,7 @@ internal class Transfer(
             peer.readTimeout(0)
         }
         startWire(peer, true, offers, standby != null)
+        routeTable?.let { return serveRoutes(peer, direct, it) }
         if (bluetooth != null) ackSavedBytes = 0L
         activate()
         runIo(Fault.RELAY_READ) {
@@ -548,6 +600,30 @@ internal class Transfer(
         }
     }
 
+    private fun Io.serveRoutes(peer: PeerStream, direct: DirectConnector, table: RouteTable) {
+        step = Fault.PEER_WRITE
+        val channel = checkNotNull(wire)
+        val router = track(RelayMux(checkNotNull(providerRoutes), table,
+            { ref, ready -> channel.writeRouteState(ref, ready) }, ::writeRouted, ::fail))
+        mux = router
+        router.start(direct)
+        activate()
+        runIo(Fault.RELAY_READ) {
+            val packet = ByteArray(65535)
+            while (!ended) {
+                val size = Frames.read(direct.input, packet)
+                router.receive(direct.ref, packet.copyOf(size))
+            }
+        }
+        step = Fault.PEER_READ
+        val packet = ByteArray(65535)
+        while (!ended) {
+            val size = peer.read(packet)
+            if (ended || size < 0) return
+            router.submit(checkNotNull(channel.readRoute), packet, size)
+        }
+    }
+
     // The service may need its main thread to release the old attempt. Never
     // call it under a lock. Publish the new handle atomically with respect to close().
     private fun claimTunnel(): TunnelSession.Attempt? {
@@ -569,6 +645,11 @@ internal class Transfer(
 
     private fun Io.receive(peer: PeerStream) {
         step = Fault.RECEIVE_ID
+        if (receiverRoutes != null) {
+            if (!enhanced || receiverGate != null || bluetoothTransport != null || probeTarget != null)
+                return fail(Fault.ROUTE_TRANSPORT)
+            step = Fault.ROUTE_HANDSHAKE
+        }
         if (probeTarget != null && (window == null || standby?.supportsProbe != true)) return rejectWindow(peer)
         if (!enhanced && standby != null) return rejectWindow(peer)
         peer.readTimeout(8000)
@@ -593,7 +674,13 @@ internal class Transfer(
                 if (peer.input.readUnsignedByte() != PROBE_OK) throw IOException("Invalid probe reply")
                 return finishProbe { onProbeReady?.invoke() }
             }
-            peer.output.writeByte(WINDOW_ACK)
+            if (receiverRoutes == null) {
+                peer.output.writeByte(WINDOW_ACK)
+            } else {
+                if (methods.isNotEmpty() || session != null) return fail(Fault.ROUTE_TRANSPORT)
+                routeTable = RouteTable(RouteHandshake.request(peer.input, peer.output,
+                    receiverRoutes.policy.requiredKeys))
+            }
             offered
         } else null
         // Unmodified gnirehtet client ID.
@@ -605,6 +692,12 @@ internal class Transfer(
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, false)
+        val routing = receiverRoutes?.let { config ->
+            track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
+                dnsMonitor?.observe(data, data.size, reply = false)
+                writeRouted(data, ref, current)
+            }, ::fail)).also { classifier = it }
+        }
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(packet: ByteArray, size: Int, synthetic: Boolean = false) {
@@ -652,7 +745,8 @@ internal class Transfer(
                 }
                 if (ended) return@attach
                 if (Frames.allowed(packet, size)) {
-                    if (gate == null) forward(packet, size)
+                    if (routing != null) routing.submit(packet, size)
+                    else if (gate == null) forward(packet, size)
                     else gate.submit(packet, size, send, denied)
                 } else filtered++
             }
@@ -671,6 +765,18 @@ internal class Transfer(
             step = Fault.PEER_READ
             val n = peer.read(buf)
             if (ended) return
+            if (routing != null) {
+                val ref = checkNotNull(checkNotNull(wire).readRoute)
+                if (!routing.accepts(buf, n, ref)) {
+                    filtered++
+                    continue
+                }
+                if (!ended) {
+                    step = Fault.VPN_WRITE
+                    deliver(buf, n)
+                }
+                continue
+            }
             val extras = dnsCache?.onReply(buf, n).orEmpty()
             step = Fault.VPN_WRITE
             deliver(buf, n)

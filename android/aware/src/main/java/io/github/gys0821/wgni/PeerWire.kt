@@ -62,7 +62,9 @@ internal class PeerWire(
     private val onBoost: (() -> Unit)? = null,
     private val onCoding: ((Int) -> Unit)? = null,
     private val onCompanion: (() -> Unit)? = null,
-    private val coded: Boolean = false
+    private val coded: Boolean = false,
+    routes: RouteTable? = null,
+    private val onRouteState: (RouteRef, Boolean) -> Unit = { _, _ -> }
 ) : Closeable {
     private companion object {
         const val PING = 1
@@ -94,6 +96,10 @@ internal class PeerWire(
     // that exact stream, including bytes read ahead during the handshake.
     private val input = if (peer.buffered) peer.input else DataInputStream(peer.input.buffered())
     private val output = peer.output
+    private val codec = routes?.let(::RouteFrameCodec)
+    // Sole reader only. Copy this alongside the IP bytes before the next read.
+    var readRoute: RouteRef? = null
+        private set
     // Give queued controls a turn between bounded writes even when the relay
     // continually has data. The timer and socket close never need this lock.
     private val writeLock = ReentrantLock(true)
@@ -134,6 +140,7 @@ internal class PeerWire(
     // The sole reader consumes every control locally. Only an explicit STOP
     // returns -1. An EOF, including mid-frame, remains a transport failure.
     fun read(buf: ByteArray): Int {
+        readRoute = null
         while (true) {
             when (val first = input.readUnsignedByte()) {
                 PING, PONG -> received(first)
@@ -165,7 +172,26 @@ internal class PeerWire(
                     synchronized(this) { if (state == State.OPEN) state = State.REMOTE_STOP }
                     return -1
                 }
+                RouteFrameCodec.STATE -> {
+                    if (codec == null || host) throw IOException("Unexpected route state")
+                    codec.readState(input) { ref, ready ->
+                        if (state == State.OPEN) onRouteState(ref, ready)
+                    }
+                    received(first)
+                }
+                RouteFrameCodec.DATA -> {
+                    if (codec == null) throw IOException("Unexpected route data")
+                    val ref = codec.readRef(input)
+                    val n = Frames.read(input, buf)
+                    validate(buf, n)
+                    // Always consume a complete IP, even on a blocked or stale
+                    // route. A DATA frame can never open or advance a route.
+                    if (!received(first) || !codec.permits(ref, buf)) continue
+                    readRoute = ref
+                    return n
+                }
                 in 0x45..0x4f -> {
+                    if (codec != null) throw IOException("Missing route header")
                     val n = Frames.read(input, buf, first)
                     validate(buf, n)
                     received(first)
@@ -305,10 +331,33 @@ internal class PeerWire(
         if (n <= 0 || Frames.completeSize(buf, 0, n) != n) throw IOException("Invalid IPv4 frame")
     }
 
+    // STATE cannot use enqueue(signal), which would merge distinct routes.
+    // The provider calls this from its ordered state publisher, never a timer.
+    fun writeRouteState(ref: RouteRef, ready: Boolean): Boolean {
+        if (codec == null || !host) throw IOException("Unexpected route state")
+        return writeLock.withLock {
+            state == State.OPEN && codec.writeState(output, ref, ready)
+        }
+    }
+
+    // A stale packet (-1) is distinct from a closed sender (0). Count only
+    // IPv4 bytes on success, as in the original wire format.
+    fun writeRouted(buf: ByteArray, n: Int, ref: RouteRef, stillCurrent: () -> Boolean = { true }): Int {
+        if (codec == null) throw IOException("Unexpected route data")
+        validate(buf, n)
+        writeLock.withLock {
+            if (state != State.OPEN) return 0
+            if (!stillCurrent() || !codec.permits(ref, buf)) return -1
+            codec.writeData(output, buf, n, ref)
+            return n
+        }
+    }
+
     // The caller always supplies one whole IP packet. Only the single-reader
     // relay cache can extend it with individually checked, complete ACKs.
     // Return the IP bytes sent, or zero if the connection is closing.
     fun write(buf: ByteArray, n: Int, relay: BluetoothRelay? = null): Int {
+        if (codec != null) throw IOException("Missing route header")
         validate(buf, n)
         val total = if (host && relay != null) relay.appendAcks(buf, n) else n
         return writeFrames(buf, 0, total)
@@ -317,6 +366,7 @@ internal class PeerWire(
     // Validate the entire Bluetooth group before exposing any of it to the
     // encrypted stream. A control byte can never be injected as a packet.
     fun writeBatch(buf: ByteArray, offset: Int, size: Int): Int {
+        if (codec != null) throw IOException("Missing route header")
         if (offset < 0 || size < 20 || offset > buf.size - size) throw IOException("Invalid IPv4 batch")
         val end = offset + size
         var next = offset

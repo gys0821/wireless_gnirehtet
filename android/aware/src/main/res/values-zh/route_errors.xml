@@ -1,0 +1,9 @@
+<resources>
+    <string name="diag_app_direct">直连</string>
+    <string name="diag_app_ready">可用</string>
+    <string name="diag_app_route">%1$s · %2$s · 发送 %3$s · 接收 %4$s</string>
+    <string name="diag_app_unknown">未识别套接字所有者 · %1$d 次</string>
+    <string name="route_transport_error">此测试版的分应用 VPN 需要在两台设备上手动选择 Wi-Fi Aware。</string>
+    <string name="route_handshake_error">无法协商分应用路由。请检查两台设备是否安装了相同的测试版。</string>
+    <string name="route_denied_error">A 未批准所请求的路由。请检查 A 的分应用 VPN 权限。</string>
+</resources>

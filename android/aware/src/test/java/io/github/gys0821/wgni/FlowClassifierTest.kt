@@ -1,0 +1,229 @@
+package io.github.gys0821.wgni
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class FlowClassifierTest {
+    private val direct = RouteRef(0, 1)
+    private val vpn = RouteRef(1, 2)
+    private val third = RouteRef(257, 7)
+    private val table = RouteTable(listOf(
+        RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3), RouteGrant("extra", 257, 1)
+    )).apply { listOf(direct, vpn, third).forEach { update(it, true) } }
+    private val policy = RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10002 to "extra"))
+    private val sent = LinkedBlockingQueue<Pair<RouteRef, ByteArray>>()
+    private val errors = LinkedBlockingQueue<Fault>()
+    private val time = AtomicLong()
+    private val owner = AtomicInteger(10001)
+    private val calls = AtomicInteger()
+    private fun router(
+        accept: () -> Boolean = { true },
+        lookup: SocketOwner = { _, _, _ -> calls.incrementAndGet(); owner.get() }
+    ) = FlowClassifier(ReceiverRoutes(policy, lookup), table, { packet, ref, current ->
+        accept() && current() && sent.offer(ref to packet)
+    }, { fault, _ -> errors.offer(fault) }, time::get)
+
+    private fun packet(port: Int = 1111, reply: Boolean = false, flags: Int? = null, seq: Int = 1): ByteArray {
+        val local = 0x0a000002
+        val remote = 0xc0000201.toInt()
+        val size = if (flags != null) 40 else 29
+        return ByteBuffer.allocate(size).apply {
+            put(0, 0x45)
+            putShort(2, size.toShort())
+            put(9, if (flags == null) 17 else 6)
+            putInt(12, if (reply) remote else local)
+            putInt(16, if (reply) local else remote)
+            putShort(20, if (reply) 443 else port.toShort())
+            putShort(22, if (reply) port.toShort() else 443)
+            if (flags == null) putShort(24, 9) else {
+                putInt(24, seq)
+                put(32, 0x50)
+                put(33, flags.toByte())
+            }
+        }.array()
+    }
+
+    private fun FlowClassifier.send(data: ByteArray) = submit(data, data.size)
+    private fun got(ref: RouteRef, data: ByteArray) {
+        val item = checkNotNull(sent.poll(2, SECONDS))
+        assertEquals(ref, item.first)
+        assertArrayEquals(data, item.second)
+        assertTrue(errors.isEmpty())
+    }
+
+    private fun FlowClassifier.dropped(count: Long = 1) {
+        val deadline = System.nanoTime() + SECONDS.toNanos(2)
+        while (discarded < count && System.nanoTime() < deadline) Thread.sleep(2)
+        assertEquals(count, discarded)
+        assertTrue(sent.isEmpty())
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test fun sameDestinationUsesOriginalTupleAndOnlyKnownOwnersGetDefault() {
+        router { protocol, local, remote ->
+            assertEquals("10.0.0.2", local.address.hostAddress)
+            assertEquals("192.0.2.1", remote.address.hostAddress)
+            assertEquals(443, remote.port)
+            assertEquals(17, protocol)
+            if (local.port == 1111) 10001 else 10003
+        }.use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            r.send(packet(2222))
+            got(direct, packet(2222))
+            assertFalse(r.accepts(packet(reply = true), 29, direct))
+            assertFalse(r.accepts(packet(2222, true), 29, vpn))
+            assertTrue(r.accepts(packet(2222, true), 29, direct))
+            assertTrue(r.accepts(packet(reply = true), 29, vpn))
+        }
+    }
+
+    @Test fun retryOnlyOnceAndUnknownOwnerNeverFallsThrough() {
+        router { _, _, _ -> if (calls.incrementAndGet() == 2) 10001 else -1 }.use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            r.send(packet())
+            r.dropped()
+            assertEquals(4, calls.get())
+            assertEquals(1, r.unresolved)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+        }
+    }
+
+    @Test fun pendingCopyIsExactAndNoPacketCrossesAStateChange() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        router { _, _, _ -> entered.countDown(); resume.await(2, SECONDS); 10001 }.use { r ->
+            val data = packet().copyOf(1500)
+            r.submit(data, 29)
+            assertTrue(entered.await(2, SECONDS))
+            data.fill(0)
+            table.update(RouteRef(1, 3), false)
+            r.send(packet(2222))
+            table.update(RouteRef(1, 4), true)
+            resume.countDown()
+            r.dropped(2)
+            packet().copyInto(data)
+            r.submit(data, 29)
+            data.fill(0)
+            got(RouteRef(1, 4), packet())
+        }
+    }
+
+    @Test fun queueExpiryAndOverflowCancelTheEntirePendingRun() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        router { _, _, _ -> entered.countDown(); resume.await(2, SECONDS); 10001 }.use { r ->
+            r.send(packet())
+            assertTrue(entered.await(2, SECONDS))
+            repeat(99) { r.send(packet()) }
+            r.send(packet(3333))
+            time.set(100_000_000L)
+            resume.countDown()
+            r.dropped(101)
+            r.send(packet())
+            got(vpn, packet())
+        }
+    }
+
+    @Test fun udpRechecksRepliesAndQuarantinesPortAfterOwnerChange() {
+        router().use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            owner.set(10003)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            r.send(packet())
+            r.dropped()
+            owner.set(10001)
+            r.send(packet())
+            r.dropped(2)
+            assertEquals(4, calls.get())
+        }
+    }
+
+    @Test fun failedWritesAndInvalidLookupsRetainPreviousUdpOwner() {
+        router(accept = { calls.get() != 2 }).use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            r.send(packet())
+            r.dropped()
+            owner.set(-1)
+            r.send(packet())
+            r.dropped(2)
+            owner.set(10003)
+            r.send(packet())
+            r.dropped(3)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+        }
+    }
+
+    @Test fun tcpSynPinsOwnerAndOnlyNewSynCanStartAfterReset() {
+        router().use { r ->
+            val syn = packet(flags = 2)
+            val ack = packet(flags = 16)
+            repeat(2) { r.send(syn); got(vpn, syn) }
+            r.send(ack)
+            got(vpn, ack)
+            assertEquals(1, calls.get())
+            assertTrue(r.accepts(packet(reply = true, flags = 4), 40, vpn))
+            r.send(ack)
+            r.dropped()
+            owner.set(10002)
+            r.send(syn)
+            got(third, syn)
+            assertEquals(2, calls.get())
+            r.send(packet())
+            r.dropped(2) // extra only grants TCP
+        }
+    }
+
+    @Test fun blockedNewSynCannotInheritAnEarlierDirectConnection() {
+        router().use { r ->
+            val syn = packet(flags = 2)
+            owner.set(10003)
+            r.send(syn)
+            got(direct, syn)
+            owner.set(10001)
+            table.update(RouteRef(1, 3), false)
+            r.send(packet(flags = 2, seq = 2))
+            r.send(packet(flags = 16, seq = 3))
+            r.dropped(2)
+            assertFalse(r.accepts(packet(reply = true, flags = 16), 40, direct))
+        }
+    }
+
+    @Test fun permissionLossStopsTheSession() {
+        router { _, _, _ -> throw SecurityException() }.use { r ->
+            r.send(packet())
+            assertEquals(Fault.VPN_READ, errors.poll(2, SECONDS))
+            r.send(packet())
+            assertTrue(sent.isEmpty())
+        }
+    }
+
+    @Test fun tcpHalfCloseAndSessionScopedUdpTombstone() {
+        var now = 0L
+        val flows = RouteFlows { now }
+        val syn = packet(flags = 2)
+        val key = checkNotNull(FlowKey.parse(syn, syn.size))
+        val binding = checkNotNull(flows.admit(key, syn, vpn, 10001))
+        flows.observe(key, binding, packet(flags = 17), false)
+        now += 6000
+        assertSame(binding, flows.current(key))
+        flows.observe(key, binding, packet(reply = true, flags = 17), true)
+        now += 6000
+        assertNull(flows.current(key))
+        val udp = checkNotNull(FlowKey.parse(packet(), 29))
+        assertNotNull(flows.admit(udp, packet(), vpn, 10001))
+        now += 61_000
+        assertNull(flows.current(udp))
+        assertNull(flows.admit(udp, packet(), direct, 10003))
+        assertNotNull(RouteFlows().admit(udp, packet(), direct, 10003))
+    }
+}

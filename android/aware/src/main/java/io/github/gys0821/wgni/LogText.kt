@@ -106,6 +106,7 @@ internal class LogText(private val context: Context) {
         Fault.PEER_READ, Fault.PEER_WRITE -> text(R.string.log_peer_failure)
         Fault.RELAY_CONNECT, Fault.RELAY_ID, Fault.RELAY_READ, Fault.RELAY_WRITE -> text(R.string.log_relay_failure)
         Fault.VPN_START, Fault.VPN_ROUTE, Fault.VPN_READ, Fault.VPN_WRITE, Fault.VPN_PROTECT -> text(R.string.log_vpn_failure)
+        Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT, Fault.ROUTE_HANDSHAKE, Fault.ROUTE_DENIED -> text(entry.fault.message)
         else -> if (entry.reason == R.string.bt_visibility) text(R.string.log_bt_visibility) else title(entry)
     }
 
@@ -354,6 +355,18 @@ internal class LogText(private val context: Context) {
             add("")
             add(text(R.string.diag_traffic, Formatter.formatShortFileSize(context, it.sent),
                 Formatter.formatShortFileSize(context, it.received)))
+            for ((key, route) in it.routes) {
+                val name = when (key) {
+                    APP_DIRECT_KEY -> text(R.string.diag_app_direct)
+                    APP_VPN_KEY -> "VPN"
+                    else -> continue
+                }
+                add(text(R.string.diag_app_route, name,
+                    text(if (route.ready) R.string.diag_app_ready else R.string.app_routes_blocked),
+                    Formatter.formatShortFileSize(context, route.sent),
+                    Formatter.formatShortFileSize(context, route.received)))
+            }
+            if (!host && it.routes.isNotEmpty()) add(text(R.string.diag_app_unknown, it.unknownOwners))
             if (host && s.transport.isBluetooth && it.ackSavedBytes != null) {
                 add(text(R.string.diag_ack_savings, it.ackSavedBytes))
             }

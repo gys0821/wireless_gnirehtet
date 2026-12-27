@@ -1,0 +1,31 @@
+package io.github.gys0821.wgni
+
+import java.io.Closeable
+import java.net.InetSocketAddress
+
+internal data class RouteRef(val id: Int, val epoch: Long)
+internal data class RouteGrant(val key: String, val id: Int, val caps: Int)
+
+internal typealias SocketOwner = (Int, InetSocketAddress, InetSocketAddress) -> Int
+
+// A successful enqueue transfers the exact-length IP buffer to the connector.
+// Outgoing data and responses never include the route header.
+internal class OwnedPacket(val bytes: ByteArray)
+
+internal interface RouteConnector : Closeable {
+    val ref: RouteRef
+    fun trySend(packet: OwnedPacket): Boolean
+}
+
+// Only the isolated routing preview supplies the Android networking adapter.
+internal interface AppRoutePlatform {
+    fun ownerLookup(): SocketOwner
+    fun registry(confirmedNetwork: Long): RouteRegistry
+}
+
+internal class ReceiverRoutes(
+    val policy: RoutePolicy,
+    val owner: SocketOwner,
+    val nanoTime: () -> Long = System::nanoTime,
+    val status: (Boolean) -> Unit = {}
+)

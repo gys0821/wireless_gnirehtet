@@ -713,6 +713,96 @@ class AwareTest {
         }
     }
 
+    @Test fun appRoutesStopWhenSelectedPackageChangesAndRequireFreshResolution() {
+        enableReceiver()
+        val store = AppRouteStore(app)
+        val resolver = AppRouteResolver(app)
+        val selected = "net.test.player"
+        installRouteApp(selected, 10170)
+        val rule = resolver.choices().single { it.packageName == selected }.rule()
+        assertTrue(store.save(AppRouteSelection(true, listOf(rule))))
+        val intent = start.putExtra("host", false)
+        val controller = startWithSavedCode(intent)
+        try {
+            main.idle()
+            val policy = ReflectionHelpers.getField<RoutePolicy?>(controller.get(), "receiverPolicy")
+            assertEquals(false, Link.provider)
+            assertEquals(if (BuildConfig.APP_ROUTES) APP_VPN_KEY else null, policy?.keyFor(10170))
+            fun replace(name: String) {
+                app.sendBroadcast(Intent(Intent.ACTION_PACKAGE_REPLACED, android.net.Uri.parse("package:$name")))
+                main.idle()
+            }
+            replace("net.test.unrelated")
+            assertEquals(false, Link.provider)
+            replace(selected)
+            if (BuildConfig.APP_ROUTES) {
+                assertEquals(Fault.ROUTE_POLICY.message, Link.message)
+                assertNull(Link.provider)
+                assertTrue(Link.canEditAppRoutes)
+                assertTrue(shadowOf(controller.get()).isStoppedBySelf)
+            } else assertEquals(false, Link.provider)
+        } finally { controller.destroy() }
+
+        val invalid = rule.copy(signers = setOf("0".repeat(64)))
+        assertTrue(store.save(AppRouteSelection(true, listOf(invalid))))
+        enableReceiver()
+        val retry = startWithSavedCode(intent)
+        main.idle()
+        if (BuildConfig.APP_ROUTES) {
+            assertTrue(shadowOf(retry.get()).isStoppedBySelf)
+            assertEquals(Fault.ROUTE_POLICY, history.last().fault)
+        } else assertEquals(false, Link.provider)
+        retry.destroy()
+    }
+
+    @Test fun appRoutesKeepTheIndependentRelayWhenOnlyTheDefaultVpnDisappears() {
+        enableProvider()
+        AppRouteStore(app).setProviderAllowed(true)
+        val controller = startWithSavedCode(start.putExtra("appRouteVpnHandle", 0L))
+        main.idle()
+        val service = controller.get()
+        val registry = ReflectionHelpers.getField<RouteRegistry?>(service, "providerRoutes")
+        assertEquals(BuildConfig.APP_ROUTES, registry != null)
+        val original = service.path()
+        val cm = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
+        val monitor = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(service, "monitor")
+        service.activate()
+        if (registry != null) {
+            val table = RouteTable(checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY))))
+            val transfer = Transfer({ false }, { null }, {}, { _, _ -> })
+            val mux = RelayMux(registry, table, { _, _ -> }, { _, _, _ -> false }, { _, _ -> })
+            ReflectionHelpers.setField(transfer, "mux", mux)
+            ReflectionHelpers.setField(service, "transfer", transfer)
+            sessions.add(mux)
+        }
+        shadowOf(cm).setNetworkCapabilities(network, vpn(internet = false))
+        monitor.onLost(network)
+        main.idle()
+        if (BuildConfig.APP_ROUTES) {
+            assertSame(original, service.path())
+            assertEquals(R.string.active, Link.message)
+            assertEquals(LogEvent.ROUTE_CHANGED, history.last().event)
+        } else assertEquals(R.string.mobile_wait, Link.message)
+        controller.destroy()
+        assertNull(ReflectionHelpers.getField<RouteRegistry?>(service, "providerRoutes"))
+    }
+
+    @Test fun appRoutesDiagnosticsPersistOnlyKnownAggregates() {
+        val sample = TrafficSample(routes = mapOf(
+            APP_DIRECT_KEY to RouteSample(true, 1234, 2345),
+            APP_VPN_KEY to RouteSample(false, 5, 7)
+        ), unknownOwners = 123)
+        val snapshot = Snapshot(traffic = sample)
+        assertEquals(snapshot, Snapshot.read(snapshot.json()))
+        val extra = sample.copy(routes = sample.routes + ("custom" to RouteSample(true, 99, 100)))
+        val json = snapshot.copy(traffic = extra).json()
+        assertFalse(json.toString().contains("custom"))
+        assertEquals(snapshot, Snapshot.read(json))
+        val report = LogText(app).readings(snapshot, false)
+        assertTrue(report.contains(app.getString(R.string.app_routes_blocked)))
+        assertTrue(report.contains(app.getString(R.string.diag_app_unknown, 123)))
+    }
+
     @Test fun invalidDnsStopsOnlyTheReceiverBeforeDiscovery() {
         app.getSharedPreferences("choices", 0).edit().putString("dns_preset", "CUSTOM")
             .putString("dns_primary", "10.0.2.2").apply()

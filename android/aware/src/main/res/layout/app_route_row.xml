@@ -1,0 +1,4 @@
+<CheckBox xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/app_route_item" style="@style/Option"
+    android:drawableTint="@null" android:textColor="@color/ink"
+    android:drawablePadding="12dp" android:saveEnabled="false"/>

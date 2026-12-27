@@ -283,6 +283,15 @@ internal data class Snapshot(
                 .put("pings", it.pings).put("pongs", it.pongs)
                 .put("tcpAttempts", it.tcpAttempts).put("writeMs", it.writeMs)
                 .put("ackSavedBytes", it.ackSavedBytes)
+                .put("routes", if (it.routes.isEmpty()) null else JSONObject().apply {
+                    put("unknown", it.unknownOwners)
+                    // Never persist wire IDs, epochs or arbitrary peer strings.
+                    for (key in listOf(APP_DIRECT_KEY, APP_VPN_KEY)) {
+                        val route = it.routes[key] ?: continue
+                        put(key, JSONObject().put("ready", route.ready)
+                            .put("sent", route.sent).put("received", route.received))
+                    }
+                })
                 .put("ackDelay", it.ackDelay?.json()))
         }
         dns?.let {
@@ -321,7 +330,16 @@ internal data class Snapshot(
                         pings = it.getInt("pings"), pongs = it.getInt("pongs"),
                         tcpAttempts = it.getInt("tcpAttempts"), writeMs = it.getLong("writeMs"),
                         ackSavedBytes = it.optLong("ackSavedBytes", -1L).takeIf { bytes -> bytes >= 0 },
-                        ackDelay = it.optJSONObject("ackDelay")?.let(::readAckDelay)
+                        ackDelay = it.optJSONObject("ackDelay")?.let(::readAckDelay),
+                        unknownOwners = it.optJSONObject("routes")?.optLong("unknown") ?: 0L,
+                        routes = buildMap {
+                            val details = it.optJSONObject("routes") ?: return@buildMap
+                            for (key in listOf(APP_DIRECT_KEY, APP_VPN_KEY)) {
+                                val route = details.optJSONObject(key) ?: continue
+                                put(key, RouteSample(route.getBoolean("ready"),
+                                    route.getLong("sent"), route.getLong("received")))
+                            }
+                        }
                     )
                 },
                 dns = optJSONObject("dns")?.let {

@@ -125,6 +125,15 @@
                 <Button android:id="@+id/dns_edit" android:text="@string/dns_settings"
                     style="@style/Control" android:layout_width="wrap_content" android:textColor="@color/focus"/>
             </LinearLayout>
+            <LinearLayout android:id="@+id/app_route_controls" style="@style/Panel" android:visibility="gone">
+                <TextView android:id="@+id/app_routes_summary" style="@style/Label"
+                    android:drawableStart="@drawable/ic_shield" android:drawablePadding="8dp"
+                    android:gravity="center_vertical" android:accessibilityLiveRegion="polite"/>
+                <TextView android:id="@+id/app_routes_warning" style="@style/Body" android:visibility="gone"
+                    android:text="@string/app_routes_aware" android:textColor="@color/status_warn" android:layout_marginTop="6dp"/>
+                <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="8dp"
+                    android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"/>
+            </LinearLayout>
             <TextView android:id="@+id/safety" style="@style/Body" android:text="@string/fixed_notice"
                 android:textColor="@color/muted" android:drawableStart="@drawable/ic_shield"
                 android:drawablePadding="9dp" android:textSize="14sp" android:layout_marginTop="18dp"/>

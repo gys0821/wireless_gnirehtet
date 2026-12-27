@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -53,6 +55,21 @@ internal object Link {
     var inspect: (() -> Snapshot)? = null
     var reportProbe: ((ProbeResult, Long) -> Unit)? = null
     var listener: (() -> Unit)? = null
+    private var starting = false
+    val canEditAppRoutes get() = !starting && provider == null
+    var appVpnReady: Boolean? = null
+        private set
+
+    fun reserveAppRoutes() {
+        starting = true
+        listener?.invoke()
+    }
+
+    fun updateAppVpn(ready: Boolean?) {
+        if (provider != false || appVpnReady == ready) return
+        appVpnReady = ready
+        listener?.invoke()
+    }
 
     fun updateFrequencies(values: List<Int>) {
         // Android may report the new channel before a recovering transfer is active.
@@ -76,6 +93,8 @@ internal object Link {
     }
 
     fun show(status: Int, host: Boolean? = null, diagnostic: String? = null) {
+        starting = false
+        if (host != false || host != provider) appVpnReady = null
         val active = host != null && (status == R.string.active || status == R.string.dns_delay)
         if (host != false) cancelSwitch = null
         if (host != true) {
@@ -167,6 +186,7 @@ class MainActivity : WgniActivity() {
     private val host get() = roles.checkedRadioButtonId == R.id.provider
     private val options by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val dns by lazy { DnsDialog(this, options) }
+    private val routes by lazy { AppRouteStore(this) }
     private lateinit var codes: FixedCodes
     private lateinit var timer: TimerControls
     private val dialogs by lazy { CodeDialogs(this, codes) }
@@ -244,6 +264,11 @@ class MainActivity : WgniActivity() {
         text(R.id.edit).setOnClickListener { dialogs.edit(host) }
         text(R.id.forget).setOnClickListener { dialogs.forget(host) }
         text(R.id.dns_edit).setOnClickListener { if (!host) dns.edit() }
+        if (BuildConfig.APP_ROUTES) {
+            text(R.id.app_routes_edit).setOnClickListener {
+                if (!host && Link.canEditAppRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
+            }
+        }
         text(R.id.bt_renew).setOnClickListener {
             if (canRenew() && !Link.renewingVisibility) {
                 Link.renewingVisibility = true
@@ -491,7 +516,30 @@ class MainActivity : WgniActivity() {
     }
 
     private fun startLink(intent: Intent) {
+        if (BuildConfig.APP_ROUTES && host && transport == Transport.AWARE && routes.providerAllowed()) {
+            // Confirm this exact VPN before every sharing session. A replacement
+            // Network cannot inherit consent while the dialog is on screen.
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val handle = cm?.activeNetwork?.takeIf {
+                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }?.networkHandle ?: 0L
+            val note = if (handle == 0L) R.string.app_routes_no_vpn else R.string.app_routes_confirm
+            showChooser(AlertDialog.Builder(this).setTitle(R.string.app_routes_title)
+                .setMessage(note)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.allow) { _, _ ->
+                    if (Link.canEditAppRoutes && host && transport == Transport.AWARE && routes.providerAllowed()) {
+                        dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
+                    }
+                }.create())
+            return
+        }
+        dispatchLink(intent)
+    }
+
+    private fun dispatchLink(intent: Intent) {
         try {
+            if (BuildConfig.APP_ROUTES) Link.reserveAppRoutes()
             startForegroundService(intent)
             timer.clearPin()
         } catch (_: RuntimeException) {
@@ -567,6 +615,18 @@ class MainActivity : WgniActivity() {
         text(R.id.dns_summary).text = summary ?: getString(R.string.dns_needs_edit)
         text(R.id.dns_edit).visibility = if (running) View.GONE else View.VISIBLE
         toggle.isEnabled = running || (unavailable == null && saved && (host || summary != null))
+        if (BuildConfig.APP_ROUTES) {
+            findViewById<View>(R.id.app_route_controls).visibility = if (host) View.GONE else View.VISIBLE
+            if (!running && !Link.canEditAppRoutes) toggle.isEnabled = false
+            if (!host) {
+                val selection = routes.readForDisplay()
+                text(R.id.app_routes_summary).text = appRouteSummary(selection)
+                text(R.id.app_routes_edit).visibility = if (Link.canEditAppRoutes) View.VISIBLE else View.GONE
+                val unsupported = selection?.enabled == true && transport != Transport.AWARE
+                text(R.id.app_routes_warning).visibility = if (unsupported) View.VISIBLE else View.GONE
+                if (!running && (selection == null || unsupported)) toggle.isEnabled = false
+            }
+        }
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(
             0, 0, if (running) R.drawable.ic_stop else R.drawable.ic_next, 0)

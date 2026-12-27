@@ -6,6 +6,7 @@ plugins {
 // Only the preview workflow opts in. Release jobs also build the debug APK.
 def preview = providers.gradleProperty('wgniPreview').orNull
 def routeProbe = providers.gradleProperty('wgniRouteProbe').orNull == 'true'
+def appRoutes = providers.gradleProperty('wgniAppRoutes').orNull == 'true'
 
 android {
     namespace 'io.github.gys0821.wgni'
@@ -20,6 +21,7 @@ android {
         targetSdk 35
         versionCode 16
         versionName '0.6.2'
+        buildConfigField 'boolean', 'APP_ROUTES', 'false'
     }
     if (preview != null) {
         if (!(preview ==~ /[a-z][a-z0-9]{0,31}/)) {
@@ -29,7 +31,16 @@ android {
             applicationIdSuffix ".preview.${preview}"
             debuggable false
         }
-        if (!routeProbe) sourceSets.debug.res.srcDir 'src/preview/res'
+        if (!routeProbe && !appRoutes) sourceSets.debug.res.srcDir 'src/preview/res'
+    }
+    if (appRoutes) {
+        buildTypes.debug.buildConfigField 'boolean', 'APP_ROUTES', 'true'
+        sourceSets.debug {
+            java.srcDir 'src/appRoutes/java'
+            res.srcDir 'src/appRoutes/res'
+            manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
+        }
+        sourceSets.testDebug.java.srcDir 'src/testAppRoutes/java'
     }
     // The published APK also uses debug. Never put lab code in src/debug.
     if (routeProbe) {
@@ -49,6 +60,7 @@ android {
     }
 }
 dependencies {
+    if (appRoutes) debugImplementation project(':relay-java')
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
 }

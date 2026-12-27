@@ -39,6 +39,17 @@ class LinkService : VpnService() {
     private var running = false
     private var stopping = false
     private var monitoring = false
+    private var providerRoutes: RouteRegistry? = null
+    private var receiverPolicy: RoutePolicy? = null
+    private var watchingPackages = false
+    private val packagesChanged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val packages = receiverPolicy?.packages ?: return
+            if (intent.data?.schemeSpecificPart in packages) {
+                finish(Fault.ROUTE_POLICY.message, Fault.ROUTE_POLICY)
+            }
+        }
+    }
     private var watchingRadio = false
     // AUTO is a provider policy. The active transport always names one radio.
     private var auto = false
@@ -218,6 +229,10 @@ class LinkService : VpnService() {
                 }
                 if (current.usable) {
                     if (waitingFor == R.string.mobile_wait) startAttempt()
+                } else if (active && transfer?.hasRoutes == true) {
+                    // The default callback describes WGNI's VPN. A transient
+                    // loss says nothing about Termux's independent sockets.
+                    if (lastRoute != current.route) record(LogEvent.ROUTE_CHANGED, snapshot = snapshot())
                 } else {
                     if (waitingFor == R.string.mobile_wait && lastRoute != current.route) {
                         record(LogEvent.ROUTE_CHANGED, snapshot = snapshot())
@@ -296,6 +311,43 @@ class LinkService : VpnService() {
         }
     }
 
+    private fun prepareAppRoutes(intent: Intent?): Boolean {
+        val store = AppRouteStore(this)
+        try {
+            if (host) {
+                if (transport == Transport.AWARE && store.providerAllowed() &&
+                    intent?.hasExtra("appRouteVpnHandle") == true) {
+                    val platform = checkNotNull(application as? AppRoutePlatform)
+                    providerRoutes = platform.registry(intent.getLongExtra("appRouteVpnHandle", 0L))
+                }
+                return true
+            }
+            val selection = store.read()
+            if (!selection.enabled) return true
+            if (transport != Transport.AWARE) {
+                finish(Fault.ROUTE_TRANSPORT.message, Fault.ROUTE_TRANSPORT)
+                return false
+            }
+            // Subscribe before resolving the snapshot so no package change
+            // between UID resolution and the first attempt is missed.
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(packagesChanged, filter, RECEIVER_NOT_EXPORTED)
+            else registerReceiver(packagesChanged, filter)
+            watchingPackages = true
+            receiverPolicy = checkNotNull(AppRouteResolver(this).resolve(selection))
+            return true
+        } catch (e: Exception) {
+            finish(Fault.ROUTE_POLICY.message, Fault.ROUTE_POLICY, e)
+            return false
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP || intent?.action == ShareTimer.EXPIRE) {
             if (!running) stopSelf()
@@ -331,6 +383,7 @@ class LinkService : VpnService() {
                 return START_NOT_STICKY
             }
             radioError()?.let { finish(it); return START_NOT_STICKY }
+            if (BuildConfig.APP_ROUTES && !prepareAppRoutes(intent)) return START_NOT_STICKY
             if (host) {
                 if (!providerRoute().usable) {
                     finish(R.string.mobile)
@@ -1468,6 +1521,13 @@ class LinkService : VpnService() {
             establish = { vpnBuilder(network, servers).establish() },
             tunnel = tunnel,
             receiverGate = if (host) null else (application as? BuildVariant)?.receiverGate(),
+            providerRoutes = providerRoutes,
+            receiverRoutes = receiverPolicy?.let { policy ->
+                val owner = checkNotNull(application as? AppRoutePlatform).ownerLookup()
+                ReceiverRoutes(policy, owner) { ready ->
+                    main.post { if (current(attempt)) Link.updateAppVpn(ready) }
+                }
+            },
             enhanced = enhanced,
             window = window,
             accepted = { acceptedWindow = it },
@@ -1675,6 +1735,11 @@ class LinkService : VpnService() {
     }
 
     private fun disconnected(fault: Fault, error: Exception? = null) {
+        if (!host && fault in setOf(Fault.ROUTE_DENIED, Fault.ROUTE_HANDSHAKE,
+                Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT)) {
+            finish(fault.message, fault, error)
+            return
+        }
         if (direct != null && active && fault != Fault.REMOTE_STOP &&
             fault !in setOf(Fault.VPN_READ, Fault.VPN_WRITE, Fault.VPN_START, Fault.VPN_PROTECT,
                 Fault.DNS_CONFIG, Fault.WINDOW_CHANGED)) {
@@ -1806,6 +1871,7 @@ class LinkService : VpnService() {
 
     private fun closeAttempt(keepDirect: Boolean = false, keepRoute: Boolean = false) {
         generation++
+        if (receiverPolicy != null) Link.updateAppVpn(null)
         earlyCoded = false
         earlyCodedFailed = false
         // A handover may already have applied the next VPN route.
@@ -1870,6 +1936,11 @@ class LinkService : VpnService() {
         timer?.close()
         timer = null
         closeAttempt()
+        if (watchingPackages) unregisterReceiver(packagesChanged)
+        watchingPackages = false
+        receiverPolicy = null
+        providerRoutes?.close()
+        providerRoutes = null
         clearSwitch()
         tunnel?.close()
         tunnel = null

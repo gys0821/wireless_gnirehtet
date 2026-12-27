@@ -1,0 +1,31 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
+        android:paddingHorizontal="16dp" android:paddingTop="10dp"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <ImageButton android:id="@+id/back" android:src="@drawable/ic_back"
+            android:background="@drawable/choice" android:contentDescription="@string/back"
+            android:layout_width="48dp" android:layout_height="48dp"/>
+        <TextView style="@style/Heading" android:text="@string/app_routes_edit" android:layout_marginStart="14dp"/>
+    </LinearLayout>
+    <EditText android:id="@+id/app_route_search" style="@style/Input"
+        android:hint="@string/app_route_search" android:inputType="textFilter"
+        android:layout_marginHorizontal="16dp" android:imeOptions="actionDone"
+        android:importantForAutofill="no" android:saveEnabled="false"/>
+    <TextView android:id="@+id/app_route_message" style="@style/Body"
+        android:layout_marginHorizontal="16dp" android:layout_marginVertical="8dp"
+        android:accessibilityLiveRegion="polite" android:text="@string/app_route_loading"/>
+    <ListView android:id="@+id/app_route_list" android:saveEnabled="false"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:paddingHorizontal="16dp" android:divider="@android:color/transparent" android:dividerHeight="6dp"/>
+    <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
+        android:layout_marginHorizontal="16dp" android:layout_marginVertical="12dp"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <Button android:id="@+id/app_route_cancel" style="@style/Control"
+            android:layout_width="wrap_content" android:text="@android:string/cancel"/>
+        <Button android:id="@+id/app_route_save" style="@style/Primary" android:enabled="false"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp"
+            android:text="@string/app_route_save"/>
+    </LinearLayout>
+</LinearLayout>
