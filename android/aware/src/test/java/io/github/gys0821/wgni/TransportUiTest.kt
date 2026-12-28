@@ -670,7 +670,7 @@ class TransportUiTest {
         shadowOf(app).grantPermissions(BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE, BLUETOOTH_SCAN)
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         select(Transport.CLASSIC)
-        activity.findViewById<Button>(R.id.timer_managed).performClick()
+        activity.findViewById<Button>(R.id.timer_enabled).performClick()
         activity.findViewById<EditText>(R.id.timer_minutes).setText("30")
         activity.findViewById<EditText>(R.id.timer_pin).setText("00123456")
         toggle.performClick()

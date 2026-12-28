@@ -752,6 +752,7 @@ class LinkService : VpnService() {
     }
 
     private fun recordTimer(session: ShareTimer) {
+        RelaySettings(this).confirmed(session.durationMinutes)
         val deadline = session.deadlineMs
         if (deadline == null) record(LogEvent.TIMER_OFF)
         else record(LogEvent.TIMER_SET, value = System.currentTimeMillis() + deadline - SystemClock.elapsedRealtime())

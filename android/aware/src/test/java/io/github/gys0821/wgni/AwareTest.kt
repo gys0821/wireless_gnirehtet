@@ -54,6 +54,25 @@ import org.robolectric.shadows.ShadowWifiAwareManager
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
+internal fun Socket.confirmManagedRelay() {
+    val input = DataInputStream(getInputStream())
+    val hello = ByteArray(36).also(input::readFully)
+    assertEquals("WGT2", hello.decodeToString(0, 4))
+    val challenge = ByteArray(48) { it.toByte() }
+    // Python hashlib.pbkdf2_hmac for PIN 00123456 and salt bytes 0..15.
+    val key = "a8b1ea7adc54efec27e46b8b430662f61827307cdc3a10883ad465d72cd8e3da"
+        .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(key, "HmacSHA256"))
+    val transcript = hello + challenge
+    getOutputStream().write(challenge + mac.doFinal("S".toByteArray() + transcript))
+    val value = ByteArray(8).also(input::readFully)
+    assertEquals(Link.deadlineMs ?: 0L, ByteBuffer.wrap(value).long)
+    val proof = ByteArray(32).also(input::readFully)
+    assertArrayEquals(mac.doFinal("C".toByteArray() + transcript + value), proof)
+    getOutputStream().write(value)
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], shadows = [AwareTest.Routes::class, AwareTest.Messages::class])
 class AwareTest {
@@ -376,22 +395,7 @@ class AwareTest {
     }
 
     private fun Socket.confirmRelay() {
-        val input = DataInputStream(getInputStream())
-        val hello = ByteArray(36).also(input::readFully)
-        assertEquals("WGT2", hello.decodeToString(0, 4))
-        val challenge = ByteArray(48) { it.toByte() }
-        // Python hashlib.pbkdf2_hmac for PIN 00123456 and salt bytes 0..15.
-        val key = "a8b1ea7adc54efec27e46b8b430662f61827307cdc3a10883ad465d72cd8e3da"
-            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key, "HmacSHA256"))
-        val transcript = hello + challenge
-        getOutputStream().write(challenge + mac.doFinal("S".toByteArray() + transcript))
-        val value = ByteArray(8).also(input::readFully)
-        assertEquals(Link.deadlineMs ?: 0L, ByteBuffer.wrap(value).long)
-        val proof = ByteArray(32).also(input::readFully)
-        assertArrayEquals(mac.doFinal("C".toByteArray() + transcript + value), proof)
-        getOutputStream().write(value)
+        confirmManagedRelay()
         awaitState(R.string.fixed_waiting)
         assertNotNull(Link.changeTimer)
     }
@@ -416,12 +420,17 @@ class AwareTest {
     }
 
     @Test fun unlimitedRelayCanStartTimerWithoutReconnecting() = withTimedProvider(0) { service, control ->
+        val settings = RelaySettings(service)
+        assertFalse(settings.verified)
         control.confirmRelay()
+        assertTrue(settings.verified)
+        assertEquals(0, settings.minutes)
         val original = service.path()
         assertTrue(alarms.scheduledAlarms.isEmpty())
         main.idleFor(Duration.ofMinutes(2))
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         control.change(1)
+        assertEquals(1, settings.minutes)
         assertSame(original, service.path())
         main.idleFor(Duration.ofMinutes(1))
         assertEquals(R.string.timer_expired, Link.message)
@@ -442,6 +451,8 @@ class AwareTest {
         service.onStartCommand(first, 0, 2)
         assertEquals(R.string.fixed_waiting, Link.message)
         control.change(0)
+        assertTrue(RelaySettings(service).verified)
+        assertEquals(0, RelaySettings(service).minutes)
         assertFalse(notificationCountsDown())
         assertTrue(alarms.scheduledAlarms.isEmpty())
         main.idleFor(Duration.ofMinutes(5))
@@ -500,11 +511,12 @@ class AwareTest {
         assertEquals(-1, control.getInputStream().read())
     }
 
-    @Test fun unconfirmedChangesFailClosed() = withTimedProvider { _, control ->
+    @Test fun unconfirmedChangesFailClosed() = withTimedProvider { service, control ->
         control.confirmRelay()
         requireNotNull(Link.changeTimer)(0)
         assertEquals(0L, DataInputStream(control.getInputStream()).readLong())
         main.idleFor(Duration.ofSeconds(5))
+        assertEquals(1, RelaySettings(service).minutes)
         assertEquals(R.string.timer_relay_lost, Link.message)
         assertNull(Link.provider)
         assertFalse(Link.timerPending)
@@ -619,6 +631,18 @@ class AwareTest {
         service.onStartCommand(old, 0, 4)
         assertEquals(R.string.fixed_waiting, Link.message)
         assertNull(Link.deadlineMs)
+    }
+
+    @Test fun stalledPairingStopsEvenWithoutAnInitialDeadline() = withTimedProvider(0) { service, control ->
+        DataInputStream(control.getInputStream()).readFully(ByteArray(36))
+        control.getOutputStream().write(1)
+        main.idleFor(Duration.ofSeconds(15))
+        assertEquals(-1, control.getInputStream().read())
+        assertEquals(R.string.timer_relay_error, Link.message)
+        assertFalse(RelaySettings(service).verified)
+        assertNull(Link.provider)
+        assertNull(Link.changeTimer)
+        assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
     }
 
     @Test fun failedRelayHandshakeNeverAdvertises() = withTimedProvider { service, control ->

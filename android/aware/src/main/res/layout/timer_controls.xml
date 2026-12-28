@@ -1,8 +1,10 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/timer_controls" android:orientation="vertical" android:visibility="gone"
     android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp">
-    <CheckBox android:id="@+id/timer_managed" style="@style/Option" android:text="@string/timer_managed"
+    <CheckBox android:id="@+id/timer_enabled" style="@style/Option" android:text="@string/timer_label"
         android:drawableStart="@drawable/ic_timer"/>
+    <Button android:id="@+id/timer_setup_toggle" style="@style/Control"
+        android:layout_marginTop="6dp" android:text="@string/timer_regular_status"/>
     <LinearLayout android:id="@+id/timer_fields" style="@style/Panel" android:visibility="gone"
         android:layout_marginTop="8dp" android:importantForAutofill="noExcludeDescendants">
         <LinearLayout android:id="@+id/timer_setup_fields" android:orientation="vertical"
@@ -18,10 +20,12 @@
                 android:hint="@string/timer_pin_hint"/>
             <Button android:id="@+id/timer_forget" style="@style/Control" android:layout_marginTop="8dp"
                 android:text="@string/timer_forget" android:textColor="@color/danger" android:visibility="gone"/>
-            <CheckBox android:id="@+id/timer_enabled" style="@style/Option" android:text="@string/timer_label"
-                android:drawableStart="@drawable/ic_clock" android:checked="true" android:layout_marginTop="12dp"/>
+            <TextView style="@style/Body" android:layout_marginTop="8dp" android:text="@string/timer_modes"/>
+            <Button android:id="@+id/timer_mode" style="@style/Control" android:layout_marginTop="8dp"
+                android:text="@string/timer_regular" android:visibility="gone"/>
         </LinearLayout>
         <TextView android:id="@+id/timer_status" style="@style/Body" android:visibility="gone"
+            android:drawableStart="@drawable/ic_clock" android:drawablePadding="8dp"
             android:accessibilityLiveRegion="polite"/>
         <LinearLayout android:id="@+id/timer_duration_fields" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content">

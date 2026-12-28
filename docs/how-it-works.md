@@ -35,7 +35,7 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.7.0 APK** (version code 30). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes both devices run the **0.7.0 APK** (version code 31). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
@@ -306,7 +306,7 @@ A accepts one receiver at a time. The table below assumes both devices run 0.7.0
 | Move out of range or temporarily lose Wi-Fi Aware after connecting | A returns to standby. B shows **Reconnecting** and tries to resume the same session once the link is available again. |
 | A loses its supported default network during ordinary sharing | A displays **Waiting for mobile data or VPN** and pauses forwarding until validated cellular data or an internet-capable VPN becomes the default again. |
 | A loses the external VPN during active per-app sharing | A blocks the VPN route. A working Direct route and wireless link can stay open. [Reapproval](#per-app-vpn-across-wireless-methods) restores the VPN route independently. |
-| The Termux relay stops on A | For a regular relay, A keeps access enabled while you restart the relay. Losing the `--timer` relay ends sharing even with the countdown off. |
+| The Termux relay stops on A | For a regular relay, A keeps access enabled while you restart the relay. Losing the app-controlled relay ends sharing even with the countdown off. |
 | Tap **Stop allowing** on A | A stops listening, cancels retries and sends a stop signal to the connected B. B disconnects if it receives the signal. The code stays saved. |
 
 **Setup timeouts.** B has two minutes for the initial connection. On Wi-Fi Aware, if B receives no reply within five seconds of sending its discovery request, it restarts discovery within the original deadline. A has up to two minutes to complete setup after selecting a peer. The Wi-Fi Aware data path request itself has a 30-second timeout. The two-minute limit ends once connected.
@@ -321,17 +321,21 @@ Long Range retries wait 1, 2, 4, 8 and then 10 seconds between attempts. Further
 
 **To rotate the code**, tap **Stop allowing** on A, then **Change**. Set a new code, tap **Save** and update only trusted receivers. **Delete** affects only the selected role on that device. Deleting B’s copy leaves A’s code unchanged.
 
-If something goes wrong, check **Log** on both devices. For example, if B’s VPN stops, A may report `DATA_LOST` or return to standby. If you launched the regular relay without `--timer`, press **Ctrl+C** in Termux on A to stop the relay when you finish sharing.
+If something goes wrong, check **Log** on both devices. For example, if B’s VPN stops, A may report `DATA_LOST` or return to standby. If you launched the regular relay, press **Ctrl+C** in Termux on A to stop the relay when you finish sharing.
 
 ## Sharing timer
 
-On A, run the installed relay script with `--timer` and select **Use --timer relay**. The [app-controlled relay](../README.md#sharing-timer) listens on `127.0.0.1:31418` for up to five minutes or five attempts. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in a private file under `~/.config/wgni/`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux file as secrets.
+On A, the build 31 launcher asks whether to use the [app-controlled relay](../README.md#sharing-timer) on its first interactive run. It saves the choice in `~/.config/wgni/relay.mode` independently of the PIN. A noninteractive launch with no saved choice uses the regular relay. `--managed` and `--regular` save and start the requested mode. The older `--timer` and `--set-pin` commands leave that setting unchanged. An invalid mode file or missing Python in app-controlled mode stops startup.
+
+The app remembers successful setup on A and the last confirmed duration, including zero for no countdown. A PIN saved before upgrading does not enable app control by itself. Run the launcher in Termux for each new app-controlled sharing session. With the countdown off, the control connection stays open so you can start a timer later or shut down the relay from the app. The regular relay runs independently and requires manual shutdown.
+
+The app-controlled launcher checks that the data port is available and listens on `127.0.0.1:31418` for up to five minutes or five attempts. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in `~/.config/wgni/relay.pin`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux credentials file as secrets.
 
 The app and script exchange fresh random values and check each other’s HMAC proofs. The first deadline is part of the app’s proof. Neither the PIN nor the fixed code crosses this socket. The script closes its listener after authentication, starts its own relay and verifies the 4-byte client ID on port `31416`. A waits for confirmation before allowing B to connect.
 
 Each countdown uses Android’s `SystemClock.elapsedRealtime()` and an exact wakeup alarm. It starts when A allows connections or applies a new duration. Sleep, standby and retries count. Changing the wall clock leaves the deadline unchanged.
 
-**Apply new time** starts a new countdown from now. **Turn off timer** cancels the deadline while keeping the control connection open. Tap **Start timer** to set a deadline again. A sends an updated deadline in milliseconds as an 8-byte big-endian integer. Zero disables the timer. Termux updates its Linux timer and confirms the value before Android replaces or cancels its alarm. The previous deadline remains in effect until confirmation. If confirmation fails or takes longer than five seconds, A ends sharing. A confirmed change keeps the same relay process, Wi-Fi Aware link and VPN.
+**Apply new time** starts a new countdown from now. **Turn off timer** cancels the deadline while keeping the control connection open. Tap **Start timer** to set a deadline again. A sends an updated deadline in milliseconds as an 8-byte big-endian integer. Zero disables the timer. Termux updates its Linux timer and confirms the value before Android replaces or cancels its alarm. The previous deadline remains in effect until confirmation. If confirmation fails or takes longer than five seconds, A ends sharing. A confirmed change keeps the same relay process, wireless link and VPN.
 
 At expiry or on **Stop allowing**, A cancels retries, sends a stop signal to a connected peer that supports it and closes the control connection. The script then stops its relay and exits. If the app process dies, the closed connection also triggers cleanup. As a backup, the script uses Linux `CLOCK_BOOTTIME` with one second of grace for the stop signal. Neither side needs to keep the CPU awake throughout the session.
 

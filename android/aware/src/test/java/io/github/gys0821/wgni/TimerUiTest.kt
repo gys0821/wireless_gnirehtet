@@ -40,7 +40,6 @@ class TimerUiTest {
     private val activity = controller.get()
     private lateinit var codes: FixedCodes
     private val controls = activity.findViewById<View>(R.id.timer_controls)
-    private val managed = activity.findViewById<CheckBox>(R.id.timer_managed)
     private val enabled = activity.findViewById<CheckBox>(R.id.timer_enabled)
     private val minutes = activity.findViewById<EditText>(R.id.timer_minutes)
     private val pin = activity.findViewById<EditText>(R.id.timer_pin)
@@ -72,7 +71,7 @@ class TimerUiTest {
 
     @Test fun onlyProviderOffersTimerAndDefaultsToUnlimited() {
         assertEquals(View.VISIBLE, controls.visibility)
-        assertFalse(managed.isChecked)
+        assertFalse(enabled.isChecked)
         assertEquals(View.GONE, activity.findViewById<View>(R.id.timer_fields).visibility)
         tap(R.id.receiver)
         assertEquals(View.GONE, controls.visibility)
@@ -83,10 +82,91 @@ class TimerUiTest {
         assertFalse(intent.hasExtra("relayPin"))
     }
 
+    @Test fun firstUnlimitedPairingAndRetryNeverDowngradeToRegularSharing() {
+        tap(R.id.timer_setup_toggle)
+        assertTrue(pin.isShown)
+        pin.setText("00345678")
+        tap(R.id.toggle)
+        val intent = requireNotNull(shadowOf(app).nextStartedService)
+        assertEquals(0, intent.getIntExtra(ShareTimer.MINUTES, -1))
+        assertFalse(intent.hasExtra("relayPin"))
+        val settings = RelaySettings(app)
+        assertTrue(settings.requested)
+        assertFalse(settings.verified)
+        assertEquals("00345678", codes.readPin())
+        assertTrue(pin.text.isEmpty())
+        Link.show(R.string.timer_starting, true)
+        Link.show(R.string.timer_relay_error)
+        assertTrue(pin.isShown)
+        tap(R.id.toggle)
+        val retry = requireNotNull(shadowOf(app).nextStartedService)
+        assertEquals(0, retry.getIntExtra(ShareTimer.MINUTES, -1))
+        assertFalse(settings.verified)
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    @Test fun confirmedDurationAndModeAreIndependentAcrossLaunchesAndStops() {
+        val settings = RelaySettings(app)
+        codes.savePin("00123456")
+        settings.confirmed(30)
+        val next = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val ui = next.get()
+            ReflectionHelpers.setField(ui, "codes", codes)
+            Link.show(R.string.idle)
+            val timer = ui.findViewById<CheckBox>(R.id.timer_enabled)
+            assertTrue(timer.isChecked)
+            assertEquals("30", ui.findViewById<EditText>(R.id.timer_minutes).text.toString())
+            assertFalse(ui.findViewById<View>(R.id.timer_pin).isShown)
+            timer.performClick()
+            ui.findViewById<View>(R.id.toggle).performClick()
+            val intent = requireNotNull(shadowOf(app).nextStartedService)
+            assertEquals(0, intent.getIntExtra(ShareTimer.MINUTES, -1))
+            assertEquals(30, settings.minutes)
+            settings.confirmed(0)
+            Link.changeTimer = {}
+            Link.show(R.string.fixed_waiting, true)
+            settings.confirmed(15)
+            Link.changeTimer = null
+            Link.listener?.invoke()
+            Link.show(R.string.idle)
+            assertTrue(timer.isChecked)
+            assertEquals("15", ui.findViewById<EditText>(R.id.timer_minutes).text.toString())
+            ui.findViewById<View>(R.id.timer_setup_toggle).performClick()
+            ui.findViewById<View>(R.id.timer_mode).performClick()
+            assertFalse(timer.isChecked)
+            assertFalse(settings.requested)
+            assertTrue(codes.hasPin())
+            ui.findViewById<View>(R.id.toggle).performClick()
+            assertFalse(requireNotNull(shadowOf(app).nextStartedService).hasExtra(ShareTimer.MINUTES))
+        } finally {
+            next.pause().stop().destroy()
+        }
+    }
+
+    @Test fun legacyPinNeedsOptInAndMissingManagedPinBlocksUntilExplicitOptOut() {
+        codes.savePin("00456789")
+        Link.show(R.string.idle)
+        tap(R.id.toggle)
+        assertFalse(requireNotNull(shadowOf(app).nextStartedService).hasExtra(ShareTimer.MINUTES))
+        Link.show(R.string.idle)
+        tap(R.id.timer_setup_toggle)
+        tap(R.id.timer_mode)
+        assertTrue(RelaySettings(app).requested)
+        codes.forgetPin()
+        Link.show(R.string.idle)
+        tap(R.id.toggle)
+        assertNotNull(pin.error)
+        assertNull(shadowOf(app).nextStartedService)
+        tap(R.id.timer_mode)
+        tap(R.id.toggle)
+        assertFalse(requireNotNull(shadowOf(app).nextStartedService).hasExtra(ShareTimer.MINUTES))
+    }
+
     @Test fun switchingToReceiverClearsPinAndIgnoresTimer() {
         ShadowVpnService.setPrepareResult(null)
         codes.save(false, PairCode.generate())
-        managed.performClick()
+        enabled.performClick()
         minutes.setText("30")
         pin.setText("12345678")
         tap(R.id.receiver)
@@ -101,7 +181,7 @@ class TimerUiTest {
     }
 
     @Test fun invalidDurationOrPinNeverStartsSharing() {
-        managed.performClick()
+        enabled.performClick()
         assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.timer_fields).visibility)
         for (duration in listOf("", "0", "1441", "99999999999")) {
             minutes.setText(duration)
@@ -121,7 +201,7 @@ class TimerUiTest {
 
     @Test @Config(sdk = [30, 35])
     fun timerRequiresExactAlarmAccessOnNewerAndroidAndPreservesLeadingZeros() {
-        managed.performClick()
+        enabled.performClick()
         minutes.setText("1440")
         pin.setText("00123456")
         tap(R.id.toggle)
@@ -152,8 +232,9 @@ class TimerUiTest {
         codes.savePin("00900001")
         val stored = app.noBackupFilesDir.resolve("relay.pin").readBytes()
         assertFalse(stored.decodeToString().contains("00900001"))
-        managed.performClick()
-        enabled.performClick()
+        tap(R.id.timer_setup_toggle)
+        tap(R.id.timer_mode)
+        tap(R.id.timer_setup_toggle)
         assertEquals(View.GONE, activity.findViewById<View>(R.id.timer_duration_fields).visibility)
         assertEquals(app.getString(R.string.timer_pin_saved), pin.hint)
         assertTrue(pin.text.isEmpty())

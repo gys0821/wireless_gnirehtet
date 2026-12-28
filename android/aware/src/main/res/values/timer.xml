@@ -1,11 +1,16 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="timer_managed" tools:ignore="TypographyDashes">Use --timer relay</string>
+    <string name="timer_regular_status">Relay settings · Manual stop</string>
+    <string name="timer_setup_status">Relay settings · Check PIN and launcher</string>
+    <string name="timer_controlled_status">Relay settings · Stops with sharing</string>
+    <string name="timer_regular">Use regular relay</string>
+    <string name="timer_use_saved">Use saved PIN</string>
+    <string name="timer_modes" tools:ignore="TypographyDashes">To switch modes, stop the relay and add --managed for app control or --regular for manual stop. Match the mode here.</string>
     <string name="timer_label">Sharing timer</string>
     <string name="timer_help">Count from now, including standby. Change or turn off the timer while sharing.</string>
     <string name="timer_duration">Duration (minutes)</string>
     <string name="timer_range">1–1440 minutes</string>
-    <string name="timer_setup">Stop any previous relay. Install Python once with <tt>pkg install python</tt>. Run this command before each session. On first use, choose a PIN in Termux and enter it below to save it on A.</string>
-    <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh --timer</string>
+    <string name="timer_setup">Install Python once with <tt>pkg install python</tt> in Termux on A. Run the command below before each session. The first time, press Enter to allow app control, set a PIN, then enter it here and tap Allow connections. The relay stops when sharing ends, even without a timer.</string>
+    <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh</string>
     <string name="timer_pin_label">Relay PIN</string>
     <string name="timer_pin_hint">8 digits set in Termux</string>
     <string name="timer_pin_saved">Leave blank to use saved PIN</string>
@@ -23,11 +28,11 @@
     <string name="timer_start">Start timer</string>
     <string name="timer_apply">Apply new time</string>
     <string name="timer_disable">Turn off timer</string>
-    <string name="timer_starting">Starting the relay in Termux…</string>
+    <string name="timer_starting">Connecting to the relay in Termux…</string>
     <string name="timer_notification">Timed sharing · The relay will stop when sharing ends.</string>
     <string name="timer_invalid">Check the relay PIN and timer settings.</string>
     <string name="timer_alarm_error">Could not schedule the timer. Allow alarms and reminders for WGNI Aware and try again.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the relay PIN. Run the matching relay.sh --timer on A and stop any other relay first.</string>
-    <string name="timer_relay_lost" tools:ignore="TypographyDashes">Lost contact with the relay. Run relay.sh --timer again in Termux.</string>
+    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the PIN and whether the relay is running. To restart, stop other relays on A and run relay.sh --managed in Termux.</string>
+    <string name="timer_relay_lost">Lost contact with the relay. Run relay.sh again in Termux on A.</string>
     <string name="timer_expired">Time is up. Sharing has ended.</string>
 </resources>

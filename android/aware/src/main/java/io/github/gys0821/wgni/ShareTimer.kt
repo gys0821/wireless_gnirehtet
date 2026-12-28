@@ -33,16 +33,26 @@ internal class ShareTimer(
     private fun deadline(duration: Int) =
         if (duration == 0) null else SystemClock.elapsedRealtime() + duration * 60_000L
 
+    var durationMinutes = minutes
+        private set
     var deadlineMs = deadline(minutes)
         private set
     val expired get() = deadlineMs?.let { SystemClock.elapsedRealtime() >= it } == true
     private var pending: Long? = null
+    private var pendingMinutes = 0
     val updating get() = pending != null
     private val alarms = requireNotNull(context.getSystemService(AlarmManager::class.java))
     private var alarm: PendingIntent? = null
     private val expire = Runnable { if (!closed && expired) onStop(R.string.timer_expired) }
     var failureInfo: ErrorInfo? = null
         private set
+    // A per-read timeout alone can be extended indefinitely by partial replies.
+    private val pairingTimeout = Runnable {
+        if (!closed) {
+            failureInfo = ErrorInfo(ErrorInfo.Type.TIMEOUT, null)
+            onStop(R.string.timer_relay_error)
+        }
+    }
     private val timeout = Runnable {
         if (!closed && updating) {
             failureInfo = ErrorInfo(ErrorInfo.Type.TIMEOUT, null)
@@ -101,6 +111,7 @@ internal class ShareTimer(
 
     fun connect(pin: String, onReady: () -> Unit) {
         val initial = deadlineMs ?: 0L
+        main.postDelayed(pairingTimeout, 15_000)
         thread(name = "WGNI timer", isDaemon = true) {
             var ready = false
             var failure: ErrorInfo? = null
@@ -110,6 +121,7 @@ internal class ShareTimer(
                 val input = DataInputStream(control.getInputStream())
                 authenticate(input, pin, initial)
                 ready = true
+                main.removeCallbacks(pairingTimeout)
                 main.post {
                     if (!closed) {
                         if (expired) onStop(R.string.timer_expired) else onReady()
@@ -143,6 +155,7 @@ internal class ShareTimer(
         if (closed || updating || minutes !in 0..MAX_MINUTES) return
         if (expired) return onStop(R.string.timer_expired)
         val requested = deadline(minutes) ?: 0L
+        pendingMinutes = minutes
         pending = requested
         onChanged()
         main.postDelayed(timeout, 5000)
@@ -162,6 +175,7 @@ internal class ShareTimer(
         if (confirmed != pending) return onStop(R.string.timer_relay_lost)
         main.removeCallbacks(timeout)
         pending = null
+        durationMinutes = pendingMinutes
         deadlineMs = confirmed.takeIf { it != 0L }
         if (expired) return onStop(R.string.timer_expired)
         if (!schedule()) return onStop(R.string.timer_alarm_error)
@@ -170,6 +184,7 @@ internal class ShareTimer(
 
     override fun close() {
         closed = true
+        main.removeCallbacks(pairingTimeout)
         main.removeCallbacks(timeout)
         cancelAlarm()
         runCatching { control.close() }

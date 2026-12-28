@@ -1,10 +1,15 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="timer_managed" tools:ignore="TypographyDashes">--timer 릴레이 사용</string>
+    <string name="timer_regular_status">릴레이 설정 · 직접 종료</string>
+    <string name="timer_setup_status">릴레이 설정 · PIN 및 실행 확인</string>
+    <string name="timer_controlled_status">릴레이 설정 · 공유와 함께 종료</string>
+    <string name="timer_regular">일반 릴레이 사용</string>
+    <string name="timer_use_saved">저장된 PIN 사용</string>
+    <string name="timer_modes" tools:ignore="TypographyDashes">방식을 바꾸려면 릴레이를 종료한 뒤 명령 끝에 --managed(앱에서 종료) 또는 --regular(직접 종료)를 붙여 실행하고 앱 설정도 맞춰 주세요.</string>
     <string name="timer_label">공유 타이머</string>
     <string name="timer_help">대기 시간도 포함됩니다. 공유 중 시간을 바꾸거나 타이머를 끌 수 있습니다.</string>
     <string name="timer_duration">공유 시간(분)</string>
     <string name="timer_range">1~1440분</string>
-    <string name="timer_setup">기존 릴레이를 종료한 뒤 아래 명령을 실행하세요. 처음 사용하는 경우 먼저 <tt>pkg install python</tt>으로 Python을 설치하세요. Termux에서 설정한 PIN을 아래에 입력하면 A에 저장됩니다.</string>
+    <string name="timer_setup">A의 Termux에서 처음 한 번 <tt>pkg install python</tt>으로 Python을 설치하세요. 공유를 시작할 때마다 아래 명령을 실행하세요. 처음에는 Enter로 앱 제어를 선택하고 PIN을 정한 뒤 여기에 입력하고 ‘연결 허용’을 누르세요. 타이머가 꺼져 있어도 공유를 끝내면 릴레이가 종료됩니다.</string>
     <string name="timer_pin_label">릴레이 PIN</string>
     <string name="timer_pin_hint">Termux에서 설정한 숫자 8자리</string>
     <string name="timer_pin_saved">비워 두면 저장된 PIN 사용</string>
@@ -22,11 +27,11 @@
     <string name="timer_start">타이머 시작</string>
     <string name="timer_apply">새 시간 적용</string>
     <string name="timer_disable">타이머 끄기</string>
-    <string name="timer_starting">Termux에서 릴레이를 시작하는 중…</string>
+    <string name="timer_starting">Termux 릴레이에 연결하는 중…</string>
     <string name="timer_notification">타이머 사용 중 · 공유가 끝나면 릴레이도 종료됩니다.</string>
     <string name="timer_invalid">릴레이 PIN과 타이머 설정을 확인하세요.</string>
     <string name="timer_alarm_error">타이머를 설정할 수 없습니다. WGNI Aware의 ‘알람 및 리마인더’ 권한을 허용하고 다시 시도하세요.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">릴레이 PIN을 확인하세요. A에서 다른 릴레이를 종료하고 앱과 같은 버전의 relay.sh --timer를 실행하세요.</string>
-    <string name="timer_relay_lost" tools:ignore="TypographyDashes">릴레이와 연결이 끊겼습니다. Termux에서 relay.sh --timer를 다시 실행하세요.</string>
+    <string name="timer_relay_error" tools:ignore="TypographyDashes">PIN과 릴레이 실행 상태를 확인하세요. 다시 시작하려면 A에서 다른 릴레이를 종료한 뒤 Termux에서 relay.sh --managed를 실행하세요.</string>
+    <string name="timer_relay_lost">릴레이와 연결이 끊겼습니다. A의 Termux에서 relay.sh를 다시 실행하세요.</string>
     <string name="timer_expired">설정한 시간이 지나 공유가 종료되었습니다.</string>
 </resources>

@@ -1,10 +1,10 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 30) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 31) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 
-Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, leave **Use --timer relay** off and run the regular relay. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
+Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, run the regular relay on A. Answer **n** at the build 31 launcher’s first prompt or start it with `--regular`. If switching back from app control, choose **Relay settings → Use regular relay** on A. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
 
 ## 1. Check the Wi-Fi network list
 
@@ -102,18 +102,23 @@ Install 0.7.0 on both devices and connect with a fixed code. Open a fresh HTTPS 
 
 ## 7. Test timed sharing
 
-On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Keep both the PIN and the fixed code out of test notes.
+On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Use the build 31 launcher with `--managed` once if you previously chose regular sharing. Launch `bash "$HOME/wgni-0.7.0/relay.sh"` before each new session. Keep both the PIN and the fixed code out of test notes.
 
-- [ ] Verify that only **A · Provider** offers the timer. With the timer enabled, a blank or invalid duration, a wrong PIN or a missing relay must prevent sharing.
+- [ ] On a fresh setup, press Enter at `Use app-controlled relay? [Y/n]`. Check that only **A · Provider** offers **Sharing timer** and **Relay settings**. The timer should start off. With the timer enabled, a blank or invalid duration, a wrong PIN or a missing relay must prevent sharing.
 - [ ] Choose an 8-digit PIN starting with zero. Reopen the app and restart the script. Check that the saved PIN works with the input blank. Use `--set-pin` to change it. Verify that the previous PIN fails and the new one works. Forget the PIN in the app and confirm that the fixed code remains.
-- [ ] In Termux run `bash "$HOME/wgni-0.7.0/relay.sh" --timer` or substitute your installed relay folder. In WGNI enable **Use --timer relay** and turn off **Sharing timer**. Connect B, enter one minute on A and tap **Start timer**. Enter three minutes and tap **Apply new time**. Verify that B can still open a new page after the first deadline. Shorten it to one minute and check the new countdown.
+- [ ] On upgrade with an existing PIN, verify that regular sharing remains available without app control. Start the app-controlled launcher and choose **Relay settings → Use saved PIN** once. Leave the countdown off and allow connections. Repeat from a regular setup by enabling **Sharing timer** with a duration and leaving the PIN field blank.
+- [ ] After successful setup, reopen WGNI and run the launcher without flags. Verify that it remembers app control. With **Sharing timer** off, tap **Allow connections** and connect B. **Stop allowing** should return Termux to the prompt. Restart the launcher and repeat with the timer off.
+- [ ] While B is connected, enter one minute on A and tap **Start timer**. Enter three minutes and tap **Apply new time**. Verify that B can still open a new page after the first deadline. Shorten it to one minute and check the new countdown.
 - [ ] Before expiry, tap **Turn off timer**. Check that the countdown disappears from the app and notification. Wait past the last deadline. Verify that B is still connected and the same relay is running. Restart the timer and verify automatic shutdown.
+- [ ] Reopen WGNI and check that the last confirmed duration is selected. Start a new session and verify that it gets the full duration. Turn off the timer, wait for confirmation, stop sharing and reopen WGNI. Verify that the timer stays off.
 - [ ] On Android 12 or later, deny **Alarms & reminders** access and verify that timed sharing stays off. Grant access, return and tap **Allow connections** again.
 - [ ] Set one minute, lock A and leave B disconnected. After expiry, verify that A has stopped waiting, the notification is gone, Termux shows the prompt and B cannot connect.
 - [ ] Set three minutes. Connect B, disconnect it, then reconnect it. Check that A’s countdown keeps running. Lock A and confirm that sharing still ends at the original deadline. Check that B receives the stop signal and closes its VPN.
 - [ ] Repeat with mobile data off on A during expiry. Restore data and check that A stays idle. If B missed the stop signal, tap **Disconnect** on B.
 - [ ] Tap **Stop allowing** in A’s notification before expiry. Verify that the timed relay exits and an unrelated Termux session stays open. Start a new timed session and check that the previous deadline cannot stop it.
 - [ ] Press **Ctrl+C** in the timed Termux session. Verify that A stops allowing connections. Start another timed session, force-stop WGNI on A and verify that the relay exits.
+- [ ] With app control still configured, start only a regular relay using `--regular`. Try to share with a timer. WGNI should refuse to start. In **Relay settings**, choose **Use regular relay**, leave the timer off and start sharing. Check that **Stop allowing** leaves the relay running. Stop it with **Ctrl+C**.
+- [ ] Try `--timer` for one app-controlled session with the same PIN and verify automatic shutdown. Run the script without flags again. It should still start the regular relay. Restore **Use regular relay** on A for the following regular sharing tests.
 
 ## 8. Check buttons, settings and language
 
@@ -220,6 +225,8 @@ Use two trusted phones and non-sensitive requests. Keep B’s Wi-Fi radio on, di
 | Start another session with permission for per-app requests disabled on A and B’s selection still enabled. Also test Auto on A. | B cannot establish the requested routes. No automatic downgrade to ordinary forwarding occurs. |
 
 Repeat with [fixed Bluetooth and Auto](bluetooth-test.md#long-range-and-auto-per-app-vpn). Include a switch during VPN loss and a loss during refresh. If a routed Auto attempt times out, keep the TUN, explicitly retry in the same sharing window and check that a different window is rejected.
+
+Repeat the split test with [app control](#7-test-timed-sharing) on A. Start a timer, disconnect only A’s external VPN, then change and cancel the countdown. Check that X stays blocked, Y can still reach D and B keeps its WGNI VPN. Restore A’s VPN and verify X reaches V again. Start a new countdown and switch wireless methods in Auto. Confirm the deadline stays in effect and the relay exits at expiry. Stop making test requests when B’s WGNI VPN closes.
 
 Record request start and finish times and compare the logs on both devices. A selected app reporting D during a confirmed block is a failure. If both apps stall, check for relay, mobile data or wireless loss before judging isolation. A cached page, an in-flight reply, a peer heartbeat or **Check internet** alone cannot prove the exit. Use new sockets after recovery, especially for UDP.
 

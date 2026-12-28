@@ -4,7 +4,7 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 [Install or update](#install-or-update) · [Per-app VPN](#per-app-vpn) · [앱별 VPN 설정](docs/per-app-vpn.ko.md) · [Bluetooth test guide · 블루투스 실기기 테스트](docs/bluetooth-test.md)
 
-**New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default**. To use it, install build 30 on both devices and choose Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. To switch methods from B, set A to **Auto · B chooses**. The existing [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) Termux relay still works.
+**New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default**. To use it, install build 31 on both devices and choose Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. To switch methods from B, set A to **Auto · B chooses**. The existing [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) Termux relay still works.
 
 **Upgrading from 0.6.1?** WGNI now uses [fixed codes](#fixed-code) only. Save the same code on both devices if you previously used one-time codes. The experimental Shizuku test network has been removed. You can keep the existing Termux relay.
 
@@ -27,7 +27,7 @@ Both devices need **Android 11 or later** and support for the selected [connecti
 
 | Device | What to install | What it does |
 | --- | --- | --- |
-| **A · Provider** | WGNI Aware 0.7.0 APK, [Termux](https://f-droid.org/packages/com.termux/) and the relay in `wgni-aware-0.7.0.zip` or an existing compatible relay | Runs the regular relay and optionally shares an external VPN. Requires 64-bit ARM. Check that `uname -m` in Termux prints `aarch64`. |
+| **A · Provider** | WGNI Aware 0.7.0 APK, [Termux](https://f-droid.org/packages/com.termux/) and the relay in `wgni-aware-0.7.0.zip` or an existing compatible relay | Runs the Termux relay and optionally shares an external VPN. Requires 64-bit ARM. Check that `uname -m` in Termux prints `aarch64`. |
 | **B · Receiver** | The same APK as A | Sends IPv4 TCP and UDP traffic to A through a local Android VPN. |
 
 **Share codes only with trusted devices.** B can reach private and carrier-grade NAT (CGNAT) destinations on any TCP or UDP port accessible to A’s relay, including internal services exposed through A’s VPN.
@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **30**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **31**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -50,14 +50,14 @@ This guide describes the **0.7.0** build (Android version code **30**, package `
 
 **Coming from WGNI Routes?** The earlier `io.github.gys0821.wgni.preview.approutes` preview is a separate app. Stop it on both devices. In WGNI Aware, grant permissions, check the saved codes and set up the app list again. Update A’s external VPN rules to use **WGNI Aware**. Only one copy should share or connect at a time.
 
-1. Install the same 0.7.0 APK on **both devices**. If A already has a relay from 0.5.0, 0.6.0, 0.6.1 or 0.6.2, skip to step 4. Use the existing folder name in all relay commands, for example `bash "$HOME/wgni-0.6.2/relay.sh"`. Run only one relay.
+1. Install the same 0.7.0 APK on **both devices**. For the new [sharing timer setup](#sharing-timer), use the launcher bundled with build 31. If you want to keep a relay from 0.5.0, 0.6.0, 0.6.1 or 0.6.2, skip to step 4 and substitute the existing folder name. Run only one relay.
 2. On A, install Termux, save `wgni-aware-0.7.0.zip` in Downloads and run this command in Termux. Grant file access when prompted.
 
    ```sh
    test -d "$HOME/storage/downloads" || termux-setup-storage
    ```
 
-3. Extract the ZIP into the Termux home directory on A. Running it from shared storage can cause permission errors. If a `wgni-0.7.0` folder already exists, check its contents before extracting. The `-n` option skips existing files.
+3. Extract the ZIP into the Termux home directory on A. Running it from shared storage can cause permission errors. If a `wgni-0.7.0` folder already exists, stop the previous relay and rename the old folder first. The `-n` option skips existing files, including older launchers.
 
    ```sh
    pkg install unzip
@@ -65,11 +65,13 @@ This guide describes the **0.7.0** build (Android version code **30**, package `
    unzip -n "$HOME/storage/downloads/wgni-aware-0.7.0.zip"
    ```
 
-4. For the regular relay, run this command and leave Termux open after `gnirehtet: OK` and **Starting relay** appear. For [timer controls](#sharing-timer), skip this command and set a [fixed code](#fixed-code) on both devices first.
+4. For [timer controls and automatic relay shutdown](#sharing-timer), save the [fixed code](#fixed-code) on both devices and follow the timer setup below. For a **regular relay** with manual shutdown, run this command in Termux on A.
 
    ```sh
    bash "$HOME/wgni-0.7.0/relay.sh"
    ```
+
+   At `Use app-controlled relay? [Y/n]`, enter **n** for regular sharing. Older launchers start the regular relay immediately. Leave Termux open after `gnirehtet: OK` and **Starting relay** appear. If switching back from app control, use `--regular` with the new launcher and tap **Relay settings → Use regular relay** in WGNI on A.
 
 ## Connect the devices
 
@@ -129,7 +131,7 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. A full queue and an early admission limit have separate counters. B reports the peak per flow and breaks owner lookups down by TCP and UDP. The p95 and p99 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-**Change routing from B.** With build 30 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+**Change routing from B.** With build 31 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
 
 While per-app VPN is on, use **Save changes** to edit the list. B keeps the existing stream and TCP bindings for apps that stay on the same route. Open fresh connections for apps that change routes. Turning the feature on or off briefly pauses both routes. WGNI keeps B’s Android VPN. On fixed Wi-Fi Aware it reopens the transfer on the same data path. On Bluetooth and in Auto it authenticates a new stream within the same sharing session. A handover negotiates fresh routes. Selected apps stay blocked until the VPN route is ready. Reopen existing connections after a switch. Long Range works best with small transfers. See the [Classic checks](docs/bluetooth-test.md#classic-per-app-vpn).
 
@@ -162,7 +164,7 @@ WGNI 0.7.0 accepts fixed codes only. If an older build offers a choice, select *
 
 1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter 16 letters or digits from A–Z and 0–9. The app ignores spaces and letter case.
 2. On B, tap **Set code**. Enter the same code and tap **Save**. Android Keystore protects the key used to encrypt each role’s code with AES-GCM.
-3. To control the timer, follow [Sharing timer](#sharing-timer). For the regular relay, leave **Use --timer relay** off and tap **Allow connections** on A. By default A waits indefinitely and accepts one receiver at a time.
+3. To control the relay from A, follow [Sharing timer](#sharing-timer). For a regular relay, leave **Sharing timer** off and tap **Allow connections** on A. By default A waits indefinitely and accepts one receiver at a time.
 4. Tap **Connect** on B, approve the VPN if prompted and open a new HTTPS page. The first connection attempt has a two-minute timeout. WGNI filters ICMP, loopback traffic and fragmented IPv4 packets, so `ping` cannot verify the connection.
 
 To revoke a shared code, tap **Stop allowing → Change** on A and save a new code. Update only trusted receivers. **Delete** clears the code for the selected role on the current device.
@@ -173,21 +175,23 @@ B encrypts up to 32 addresses and aliases and excludes them from backups. Each e
 
 ### Sharing timer
 
-Use the [installed relay](#install-or-update) on **A**. Use the actual Termux folder name in the timer command, such as `wgni-0.6.2` if you kept the earlier relay. Save the same [fixed code](#fixed-code) on A and B. Launching the relay with `--timer` lets you start, change or cancel a countdown during sharing. You can also start with no time limit.
+On **A**, use the app-controlled relay to start, change or cancel a countdown during sharing. **Sharing timer** starts off. Even with no time limit, **Stop allowing** closes the app-controlled relay. The timer applies to the whole sharing session across all connection methods.
 
-1. Stop any previous relay in Termux on A with **Ctrl+C**. Install Python once with `pkg install python`.
-2. Run this command before each session and leave Termux open.
+**First setup on A**
+
+1. [Install the build 31 launcher](#install-or-update) and save the same [fixed code](#fixed-code) on both devices. Stop any previous relay in Termux with **Ctrl+C**. Install Python once with `pkg install python`.
+2. Run the launcher in Termux and leave the session open.
 
    ```sh
-   bash "$HOME/wgni-0.7.0/relay.sh" --timer
+   bash "$HOME/wgni-0.7.0/relay.sh"
    ```
 
-3. The first time, choose an **8-digit Relay PIN** and enter it twice in Termux. The digits stay hidden as you type. Keep this PIN on A. B uses only the 16-character fixed code.
-4. On A, select **A · Provider → Use --timer relay**. Enter the PIN in **Relay PIN** once. The app saves it encrypted. Next time, leave the field blank to reuse it.
-5. For timed sharing, enable **Sharing timer** and select **15 min**, **30 min** or **60 min**, or enter 1–1440 whole minutes. Leave the timer off for unlimited sharing.
+3. Press **Enter** at `Use app-controlled relay? [Y/n]`. If you previously chose regular sharing, stop that relay and run `bash "$HOME/wgni-0.7.0/relay.sh" --managed` once. Termux remembers the choice. It reuses any existing **8-digit Relay PIN** or asks you to enter a new one twice. Keep the PIN on A. B uses only the fixed code.
+4. In WGNI, select **A · Provider → Relay settings**. Enter the same PIN in **Relay PIN**. WGNI stores the PIN encrypted. An upgrade keeps existing PINs without enabling app control automatically. To reuse one, tap **Use saved PIN** once or enable **Sharing timer** and leave the PIN blank.
+5. On A’s main screen, enable **Sharing timer** and choose **15 min**, **30 min** or **60 min**, or enter 1–1440 whole minutes. Leave the timer off for unlimited sharing.
 6. Tap **Allow connections**. On Android 12 or later, grant **Alarms & reminders** access if prompted, return and retry. Check the countdown or **Timer off** on A, then tap **Connect** on B.
 
-If pairing times out after five minutes or fails five times, rerun the command with the same PIN.
+**Each new sharing session.** Run `bash "$HOME/wgni-0.7.0/relay.sh"` in Termux, check the timer setting on A and tap **Allow connections**. WGNI remembers a successful setup and the last confirmed duration, including **Timer off**. Each timed session starts a fresh countdown. WGNI cannot launch Termux itself. If pairing times out after five minutes or fails five times, rerun the command with the same PIN. Reconnecting B to the same session needs no new command.
 
 | While A is allowing connections | Result |
 | --- | --- |
@@ -196,9 +200,13 @@ If pairing times out after five minutes or fails five times, rerun the command w
 | Enter minutes and tap **Start timer** | Begin a countdown without reconnecting B. |
 | Tap **Stop allowing** or let the timer expire | End sharing and exit the relay script, leaving other Termux sessions open. |
 
-Make changes before expiry and wait for the updated status on A. Standby, screen-off time and reconnection attempts all count. If notifications are enabled, the countdown also appears in the notification. If B missed the stop signal while out of range, tap **Disconnect** on B.
+Make changes before expiry and wait for the updated status on A. Standby, screen-off time and reconnection attempts all count. If notifications are enabled, the countdown also appears in the notification. If B missed the stop signal while out of range, tap **Disconnect** on B. When B’s WGNI VPN closes, [per-app VPN protection](#per-app-vpn) ends and Android can use B’s other networks.
 
-**Change or reset the PIN.** Stop sharing. In Termux run `bash "$HOME/wgni-0.7.0/relay.sh" --set-pin` and enter the new PIN twice. Run `--timer` again and type the new PIN in the app to replace the saved one. **Forget PIN in app** clears only the app’s copy. It leaves the Termux PIN and the fixed code intact.
+**Change or reset the PIN.** Stop sharing. In Termux run `bash "$HOME/wgni-0.7.0/relay.sh" --set-pin` and enter the new PIN twice. Start the app-controlled relay again and enter the new PIN in **Relay settings**. **Forget PIN in app** clears only the app’s copy. It leaves the Termux PIN and the fixed code intact.
+
+**Switch relay modes.** Stop sharing and close any running relay. On build 31, `--managed` and `--regular` each save the selected mode and start it. For manual shutdown, run `bash "$HOME/wgni-0.7.0/relay.sh" --regular` and choose **Relay settings → Use regular relay** on A. A regular relay needs no Python. To use a timer again, start an app-controlled session as above.
+
+**Older launchers.** The 0.6.2 launcher still supports `bash "$HOME/wgni-0.6.2/relay.sh" --timer` for each app-controlled session. Without that flag it starts the regular relay. On build 31, `--timer` runs one app-controlled session and `--set-pin` resets the PIN. Neither changes the saved launch mode.
 
 ### DNS settings
 
@@ -210,10 +218,10 @@ If B shows **DNS response delayed**, a tracked UDP DNS query has waited at least
 
 ## Stop and reconnect
 
-- **End sharing.** Tap **Stop allowing** on A. If you started the regular relay without `--timer`, also press **Ctrl+C** in Termux on A to stop the relay.
+- **End sharing.** Tap **Stop allowing** on A. The app-controlled relay exits automatically. For a regular relay, also press **Ctrl+C** in Termux on A.
 - **Pause only B.** Tap **Disconnect** on B. A returns to standby. Tap **Connect** on B when you want to resume.
 - **Recover a dropped connection.** With 0.4.2 or later on both devices, WGNI checks idle links using `PING` and `PONG`. After an unexpected interruption, B keeps its VPN and DNS settings and retries while the same session is available. Tap **Disconnect** to use B’s own network.
-- **Restart the regular relay.** Run `bash "$HOME/wgni-0.7.0/relay.sh"` on A.
+- **Restart the relay.** Run `bash "$HOME/wgni-0.7.0/relay.sh"` on A. The build 31 launcher reuses the saved mode.
 
 ## Connection log
 
@@ -233,7 +241,7 @@ Each device keeps its last 100 events in private app storage. Diagnostic snapsho
 
 ## Troubleshooting
 
-Open **Log** on **both devices** before retrying. Keep the pairing code and relay PIN private. If the app loses contact with the `--timer` relay, sharing ends. Run the [timer command](#sharing-timer) again and reuse your PIN. See the [device test checklist](docs/aware-test.md) for diagnostics and the [protocol guide](docs/how-it-works.md#connection-log) for help interpreting the readings.
+Open **Log** on **both devices** before retrying. Keep the pairing code and relay PIN private. If the app loses contact with the app-controlled relay, sharing ends. [Restart the launcher](#sharing-timer) in the same mode and reuse your PIN. See the [device test checklist](docs/aware-test.md) for diagnostics and the [protocol guide](docs/how-it-works.md#connection-log) for help interpreting the readings.
 
 | Diagnostic | What to check |
 | --- | --- |

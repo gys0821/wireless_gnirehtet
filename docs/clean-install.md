@@ -1,15 +1,15 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 30). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 31). For a [local build](../README.md#build), install the same debug APK on both devices.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
 **Used the WGNI Routes preview?** Stop the preview on both devices. WGNI Aware uses `io.github.gys0821.wgni` and has separate settings from `io.github.gys0821.wgni.preview.approutes`. Check or set the fixed code on each device, grant permissions and recreate any app selections. Update A’s external VPN app list to point to WGNI Aware.
 
-Keep the 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay if already installed. Replace `wgni-0.7.0` in the commands with your existing folder, for example `wgni-0.6.2`. Otherwise, stop any older relay on A with **Ctrl+C** and [extract the 0.7.0 ZIP](#3-extract-the-new-files-on-a).
+To save your preferred relay mode in Termux, stop any older relay on A with **Ctrl+C** and [extract the build 31 ZIP](#3-extract-the-new-files-on-a). You can also keep a 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay for regular sharing. Substitute your existing folder name in the commands.
 
-- For regular sharing, run `bash ~/wgni-0.7.0/relay.sh`.
-- For **Use --timer relay**, follow the [sharing timer instructions](../README.md#sharing-timer).
+- For regular sharing, run `bash ~/wgni-0.7.0/relay.sh` and answer **n** if asked about app control. Stop this relay manually.
+- For automatic relay shutdown with or without a countdown, follow the [sharing timer instructions](../README.md#sharing-timer). The older 0.6.2 launcher still accepts `--timer` for each session.
 - On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
 - Adjust [DNS settings](../README.md#dns-settings) on B if needed, then connect with a [fixed code](../README.md#fixed-code). After a successful connection, B [tries to reconnect automatically](../README.md#stop-and-reconnect) if the link drops while A still allows connections.
 - [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose the same wireless method on both phones or use **Auto · B chooses** on A and select a starting method on B. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Tap **Per-app VPN** on the main screen to pick the apps on B before connecting. A must confirm the active VPN when starting each session. Automatic reapproval is preselected in this dialog. Clear it for one session or turn off **Automatic reapproval by default** in A’s per-app VPN settings. The external VPN client handles reconnection.
@@ -59,7 +59,7 @@ Check for `gnirehtet: OK` before continuing.
 
 ## 4. Clean up the old Termux files on A
 
-The 0.1.0 installer included Python. Run `pkg install python` only if you see `python: command not found`. The regular relay runs without Python. The optional sharing timer uses Python to manage the relay.
+The 0.1.0 installer included Python. Run `pkg install python` if you see `python: command not found`. The regular relay runs without Python. The app-controlled relay requires Python even with the timer off.
 
 **Preview the cleanup first.** This command leaves all files in place.
 
@@ -96,7 +96,7 @@ python "$HOME/wgni-0.7.0/clean-0.1.0.py"
 
 Before connecting, open **Settings → DNS settings** on B, or tap the **DNS settings** shortcut under **B · Receiver**. Choose a server and tap **Save**. If you [enter a custom DNS server](../README.md#dns-settings) on a private network or in the CGNAT range, make sure A can reach it.
 
-Run the relay **once** in Termux on A and leave that session open.
+For this regular sharing test, run the launcher **once** in Termux on A. Enter **n** at `Use app-controlled relay? [Y/n]` and leave that session open. If you previously chose app control, [switch back to the regular relay](../README.md#sharing-timer) first.
 
 ```bash
 bash "$HOME/wgni-0.7.0/relay.sh"

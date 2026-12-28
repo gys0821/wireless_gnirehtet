@@ -160,10 +160,15 @@ def ready(child):
     return False
 
 
-def supervise(conn, wake, deadline):
+def check_relay_port():
     with socket.socket() as check:
         check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         check.bind(RELAY)
+
+
+def supervise(conn, wake, deadline):
+    # Another launcher may have started during the five-minute pairing window.
+    check_relay_port()
 
     # Give the app one second to send STOP to B before the independent cutoff.
     with alarm(deadline + 1000 if deadline else 0) as cutoff:
@@ -199,6 +204,7 @@ def supervise(conn, wake, deadline):
 
 
 def pair(wake, credentials):
+    check_relay_port()
     expires = now_ms() + 300_000
     with socket.create_server(CONTROL, backlog=1) as server, alarm(expires) as timeout:
         print("Waiting for WGNI Aware (5 min).", flush=True)
@@ -244,7 +250,7 @@ def main():
                 signal.signal(sig, lambda *_: None)
             pair(wake, saved)
         except OSError as exc:
-            sys.exit(f"Timed relay failed. Check ports 31416 and 31418. ({exc.errno})")
+            sys.exit(f"App-controlled relay failed. Check ports 31416 and 31418. ({exc.errno})")
         finally:
             signal.set_wakeup_fd(-1)
 

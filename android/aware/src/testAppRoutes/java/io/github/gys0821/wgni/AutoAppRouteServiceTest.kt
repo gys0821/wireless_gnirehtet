@@ -1,6 +1,7 @@
 package io.github.gys0821.wgni
 
 import android.Manifest.permission.*
+import android.app.AlarmManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
@@ -13,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.net.wifi.aware.WifiAwareManager
 import android.os.Binder
 import android.os.Looper
+import android.os.SystemClock
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -37,8 +39,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowVpnService
 import org.robolectric.shadows.ShadowWifiAwareManager
 import org.robolectric.util.ReflectionHelpers.getField
@@ -118,7 +122,7 @@ class AutoAppRouteServiceTest {
         if (::tunnel.isInitialized) assertTrue(tun.closed)
     }
 
-    private fun await(condition: () -> Boolean) {
+    private fun await(oneTaskAtATime: Boolean = false, condition: () -> Boolean) {
         repeat(300) {
             // Robolectric connects Bluetooth with JDK pipes. Wake a blocked
             // reader after each write instead of waiting for its one-second poll.
@@ -126,7 +130,9 @@ class AutoAppRouteServiceTest {
                 radio.outputStream.flush()
                 shadowOf(radio).inputStreamFeeder.flush()
             }
-            main.idleFor(Duration.ofMillis(10))
+            if (oneTaskAtATime) {
+                if (!main.isIdle) main.runOneTask()
+            } else main.idleFor(Duration.ofMillis(10))
             if (condition()) return
             Thread.sleep(10)
         }
@@ -505,7 +511,13 @@ class AutoAppRouteServiceTest {
 
     // Reverse roles. Use the actual AUTO service with a real session-scoped
     // registry, no approved external VPN and a synthetic authenticated B.
-    @Test fun autoProviderRetiresCodedAtClassicReadyAndKeepsVpnBlockedWithoutConsentToANetwork() {
+    @Test fun autoProviderRetiresCodedAtClassicReadyAndKeepsVpnBlockedWithoutConsentToANetwork() =
+        autoProviderHandover(managed = false)
+
+    @Test fun autoProviderTimerSetOnCodedExpiresOnClassicWithVpnStillBlocked() =
+        autoProviderHandover(managed = true)
+
+    private fun autoProviderHandover(managed: Boolean) {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
         shadowOf(app).grantPermissions(BLUETOOTH_ADVERTISE)
         val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
@@ -517,12 +529,28 @@ class AutoAppRouteServiceTest {
         store.setProviderAllowed(true)
         codes.save(true, code)
         intent.putExtra("host", true).putExtra("transport", "AUTO").putExtra("appRouteVpnHandle", 0L)
-        val server = ServerSocket().also {
+        fun listener(port: Int) = ServerSocket().also {
             resources.add(it)
             it.reuseAddress = true
-            it.bind(InetSocketAddress("127.0.0.1", 31416))
+            it.bind(InetSocketAddress("127.0.0.1", port))
         }
+        val server = listener(31416)
+        val timerServer = if (managed) {
+            codes.savePin("00123456")
+            intent.putExtra(ShareTimer.MINUTES, 0)
+            listener(ShareTimer.PORT)
+        } else null
         service.onStartCommand(intent, 0, 1)
+        val control = timerServer?.connectedSocket()?.apply {
+            assertEquals(R.string.timer_starting, Link.message)
+            assertNull(getField<AutoProvider?>(service, "link"))
+            confirmManagedRelay()
+            // Stop exactly after the relay's onReady callback. Robolectric's
+            // L2CAP listener has no valid PSM. Draining the whole queue can
+            // retire Coded before peer() substitutes the test channel below.
+            await(oneTaskAtATime = true) { Link.changeTimer != null }
+            assertNull(Link.deadlineMs)
+        }
         val consent = checkNotNull(Link.vpnReapproval)
         val window = getField<Long>(service, "window")
         fun peer(method: Transport, session: StandbySession? = null): PeerStream {
@@ -582,19 +610,38 @@ class AutoAppRouteServiceTest {
         val (session, oldRelay) = original.prepare(41)
         original.commit(Transport.CODED)
         val old = current
+        val change = Link.changeTimer
+        val deadline = control?.let {
+            ShadowAlarmManager.setCanScheduleExactAlarms(true)
+            val expected = SystemClock.elapsedRealtime() + 60_000L
+            checkNotNull(change)(1)
+            assertTrue(Link.timerPending)
+            assertEquals(expected, DataInputStream(it.getInputStream()).readLong())
+            assertNull(Link.deadlineMs)
+            DataOutputStream(it.getOutputStream()).writeLong(expected)
+            await { !Link.timerPending }
+            assertSame(old, current)
+            assertEquals(expected, Link.deadlineMs)
+            expected
+        }
         val candidate = peer(Transport.CLASSIC, session)
         val (offered, newRelay) = candidate.prepare(42)
         assertTrue(offered.matches(session))
         assertSame(old, current)
         assertEquals(Transport.CODED, Link.transport)
-        val packet = packet(10171)
+        val directPacket = packet(10171)
+        val blockedPacket = packet(10170, marker = 2)
         fun PeerStream.exchange(relay: Socket) {
-            output.writeByte(RouteFrameCodec.DATA)
-            output.writeShort(0)
-            output.writeInt(1)
-            output.write(packet)
+            // A stale blocked VPN upload must not be rerouted to Direct.
+            // The following Direct marker also proves the reader made progress.
+            for ((id, data) in listOf(1 to blockedPacket, 0 to directPacket)) {
+                output.writeByte(RouteFrameCodec.DATA)
+                output.writeShort(id)
+                output.writeInt(1)
+                output.write(data)
+            }
             output.flush()
-            assertArrayEquals(packet, ByteArray(packet.size).also(DataInputStream(relay.getInputStream())::readFully))
+            assertArrayEquals(directPacket, ByteArray(directPacket.size).also(DataInputStream(relay.getInputStream())::readFully))
         }
         original.exchange(oldRelay)
         candidate.commit(Transport.CLASSIC)
@@ -602,5 +649,25 @@ class AutoAppRouteServiceTest {
         assertEquals(-1, oldRelay.getInputStream().read())
         candidate.exchange(newRelay)
         assertEquals(window, getField<Long>(service, "window"))
+        assertEquals(deadline, Link.deadlineMs)
+        if (control != null) {
+            val alarms = shadowOf(checkNotNull(app.getSystemService(AlarmManager::class.java)))
+            @Suppress("DEPRECATION")
+            val expiry = shadowOf(alarms.scheduledAlarms.single().operation).savedIntent
+            ShadowSystemClock.simulateDeepSleep(Duration.ofMinutes(1))
+            service.onStartCommand(expiry, 0, 2)
+            assertNull(Link.vpnReapproval)
+            assertNull(Link.changeTimer)
+            main.idleFor(Duration.ofMillis(300))
+            assertEquals(-1, control.getInputStream().read())
+            assertEquals(-1, newRelay.getInputStream().read())
+            checkNotNull(change)(1)
+            main.idleFor(Duration.ofMinutes(1))
+            assertEquals(R.string.timer_expired, Link.message)
+            assertNull(Link.deadlineMs)
+            assertNull(current)
+            assertNull(getField<AutoProvider?>(service, "standbyProvider"))
+            assertTrue(alarms.scheduledAlarms.isEmpty())
+        }
     }
 }
