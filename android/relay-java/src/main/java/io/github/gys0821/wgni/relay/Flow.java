@@ -19,6 +19,7 @@ abstract class Flow {
 
     abstract void input(Ipv4 packet) throws IOException;
     abstract void ready(int operations, ByteBuffer scratch) throws IOException;
+    abstract long deadline();
     abstract void maintain(long now);
 
     void aborted() {

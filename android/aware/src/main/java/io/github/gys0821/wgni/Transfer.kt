@@ -40,9 +40,25 @@ internal object Frames {
         return readPayload(input, buf)
     }
 
-    private fun readPayload(input: DataInputStream, buf: ByteArray): Int {
+    private fun checkedLength(buf: ByteArray, limit: Int): Int {
         val size = length(buf)
-        if (byte(buf[0]) shr 4 != 4 || size !in 20..buf.size) throw IOException("IPv4 length")
+        if (byte(buf[0]) shr 4 != 4 || size !in 20..limit) throw IOException("IPv4 length")
+        return size
+    }
+
+    // Routed Rust replies can be 16 KiB. Read the payload directly into
+    // the unique buffer handed to the mux, copying just the fixed header.
+    fun readOwned(input: DataInputStream, header: ByteArray): ByteArray {
+        require(header.size == 20)
+        input.readFully(header)
+        val size = checkedLength(header, 65535)
+        val packet = header.copyOf(size)
+        input.readFully(packet, 20, size - 20)
+        return packet
+    }
+
+    private fun readPayload(input: DataInputStream, buf: ByteArray): Int {
+        val size = checkedLength(buf, buf.size)
         input.readFully(buf, 20, size - 20)
         return size
     }
@@ -96,7 +112,9 @@ internal data class TrafficSample(
     val ackSavedBytes: Long? = null,
     val ackDelay: AckDelay? = null,
     val routes: Map<String, RouteSample> = emptyMap(),
-    val unknownOwners: Long = 0
+    val unknownOwners: Long = 0,
+    // Only for the live diagnostics panel. Never serialized to history.
+    val performance: PerformanceSample? = null
 )
 
 // An asynchronous gate owns a copy of any packet it retains beyond submit().
@@ -205,7 +223,8 @@ internal class Transfer(
             dropped, peer?.lastResponseMs(), age(lastData),
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
             ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay(),
-            routeTable?.sample().orEmpty(), classifier?.unresolved ?: 0L
+            routeTable?.sample().orEmpty(), classifier?.unresolved ?: 0L,
+            routeTable?.metrics?.sample(mux?.relayStats())
         )
     }
 
@@ -382,12 +401,16 @@ internal class Transfer(
 
     private fun writeRouted(data: ByteArray, ref: RouteRef, current: () -> Boolean): Boolean {
         if (ended) return false
-        writingSince = nowMs()
+        val start = System.nanoTime()
+        writingSince = start / 1_000_000L
         try {
             val count = checkNotNull(wire).writeRouted(data, data.size, ref) { !ended && current() }
             if (count <= 0) return false
             sent += count
-            routeTable?.count(ref, sent = count)
+            routeTable?.let {
+                it.metrics.toPeer(ref).wrote(System.nanoTime() - start)
+                it.count(ref, sent = count)
+            }
             return true
         } finally {
             writingSince = Long.MIN_VALUE
@@ -609,11 +632,8 @@ internal class Transfer(
         router.start(direct)
         activate()
         runIo(Fault.RELAY_READ) {
-            val packet = ByteArray(65535)
-            while (!ended) {
-                val size = Frames.read(direct.input, packet)
-                router.receive(direct.ref, packet.copyOf(size))
-            }
+            val header = ByteArray(20)
+            while (!ended) router.receive(direct.ref, Frames.readOwned(direct.input, header))
         }
         step = Fault.PEER_READ
         val packet = ByteArray(65535)
@@ -707,6 +727,8 @@ internal class Transfer(
             packet: ByteArray, size: Int, synthetic: Boolean = false, binding: RouteFlows.Binding? = null
         ) {
             if (!attempt.write(packet, size)) {
+                val meter = routeTable?.metrics?.fromPeer(binding?.ref)
+                meter?.tunBusy()
                 val dns = dnsCache?.isReply(packet, size) == true
                 // Rust advances TCP on handoff. Keep Direct responses ordered
                 // across short TUN stalls. The Java VPN relay handles its own retries.
@@ -717,6 +739,7 @@ internal class Transfer(
                 if (!recovered) {
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)
+                        meter?.tunLost()
                         recordDrop(packet)
                     }
                     return

@@ -2,6 +2,7 @@ package io.github.gys0821.wgni
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -309,6 +310,146 @@ class FlowClassifierTest {
         }
     }
 
+    private fun datagram(at: Int, port: Int = 1111) = packet(port).apply { this[28] = at.toByte() }
+
+    // Stall a different flow so all nine datagrams hit the limit before
+    // the first can be written. The blocked write itself always fails.
+    private fun udpBurst(
+        ref: RouteRef = vpn,
+        established: Boolean = true,
+        beforeRelease: (FlowClassifier) -> Unit = {},
+        checkResult: (FlowClassifier) -> Unit
+    ) {
+        owner.set(if (ref == vpn) 10001 else 10003)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val writes = AtomicInteger()
+        router(accept = {
+            if (writes.incrementAndGet() == (if (established) 2 else 1)) {
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+                false
+            } else true
+        }) { _, local, _ ->
+            if (local.port == 3333) (if (ref == vpn) 10003 else 10001) else owner.get()
+        }.use { r ->
+            if (established) {
+                r.send(packet())
+                got(ref, packet())
+            }
+            r.send(packet(3333))
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                repeat(9) { r.send(datagram(it)) }
+                time.set(2_000_000L)
+                beforeRelease(r)
+            } finally {
+                resume.countDown()
+            }
+            checkResult(r)
+        }
+    }
+
+    private fun checkUdpOverflow(ref: RouteRef) {
+        udpBurst(ref) { r ->
+            repeat(8) { got(ref, datagram(it)) }
+            r.dropped(2)
+            val stats = table.metrics.toPeer(ref).sample()
+            assertEquals(8, stats.peak)
+            assertEquals(1L, stats.overflow)
+            assertEquals(0L, stats.expired)
+            assertTrue(r.accepts(packet(reply = true), 29, ref))
+        }
+    }
+
+    @Test fun ninthUdpOnlyDropsTheExcessOnVpn() = checkUdpOverflow(vpn)
+    @Test fun ninthUdpOnlyDropsTheExcessOnDirect() = checkUdpOverflow(direct)
+
+    @Test fun unregisteredUdpBurstCannotInheritCongestionException() {
+        udpBurst(established = false) {
+            it.dropped(10)
+            assertEquals(8, table.metrics.toPeer(vpn).sample().peak)
+        }
+    }
+
+    @Test fun udpBurstCannotSurvivePortReassignment() {
+        udpBurst(beforeRelease = {
+            owner.set(10003)
+            it.send(packet())
+        }) { it.dropped(11) }
+    }
+
+    @Test fun udpBurstCannotSurviveRevocationAndReapproval() {
+        udpBurst(beforeRelease = {
+            table.update(RouteRef(1, 3), false)
+            table.update(RouteRef(1, 4), true)
+        }) { it.dropped(10) }
+    }
+
+    @Test fun udpBurstCannotSurvivePolicyInvalidation() {
+        udpBurst(beforeRelease = { policy.invalidate() }) { it.dropped(10) }
+    }
+
+    @Test fun udpBurstCannotSurviveItsOriginalDeadline() {
+        udpBurst(beforeRelease = { time.set(100_000_000L) }) { r ->
+            r.dropped(10)
+            val stats = table.metrics.toPeer(vpn).sample()
+            assertEquals(1L, stats.overflow)
+            assertEquals(8L, stats.expired)
+        }
+    }
+
+    @Test fun readerReusesAddressesButAlwaysRequestsAFreshUdpOwner() {
+        val calls = mutableListOf<Pair<InetSocketAddress, InetSocketAddress>>()
+        router { _, local, remote ->
+            calls.add(local to remote)
+            owner.get()
+        }.use { r ->
+            repeat(2) {
+                r.send(packet())
+                got(vpn, packet())
+                assertTrue(r.accepts(packet(reply = true), 29, vpn))
+            }
+            assertSame(calls[0].first, calls[2].first)
+            assertSame(calls[0].second, calls[2].second)
+            assertSame(calls[1].first, calls[3].first)
+            assertSame(calls[1].second, calls[3].second)
+            r.send(packet(2222))
+            got(vpn, packet(2222))
+            assertEquals(2222, calls[4].first.port)
+            owner.set(10003)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            assertEquals(6, calls.size)
+            val metrics = table.metrics.sample().vpn
+            assertEquals(3L, metrics.toPeer.owner.count)
+            assertEquals(3L, metrics.fromPeer.owner.count)
+            assertEquals(1L, metrics.fromPeer.rejected)
+        }
+    }
+
+    @Test fun busyWriterKeepsOnePacketPerFlowTurnAndOriginalPacketOrder() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val blocker = packet(3333)
+        router(accept = {
+            entered.countDown()
+            resume.await(3, SECONDS)
+        }).use { r ->
+            r.send(blocker)
+            assertTrue(entered.await(2, SECONDS))
+            try {
+                for (port in 4000..4005) repeat(8) { r.send(datagram(it, port)) }
+            } finally {
+                resume.countDown()
+            }
+            got(vpn, blocker)
+            repeat(8) { for (port in 4000..4005) got(vpn, datagram(it, port)) }
+            r.send(packet())
+            got(vpn, packet())
+            assertEquals(0L, r.discarded)
+        }
+    }
+
     @Test fun establishedTcpSurvivesNinthQueuedAck() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
@@ -420,11 +561,15 @@ class FlowClassifierTest {
 
     @Test fun udpHistoryDoesNotConsumeActiveTcpOrUdpCapacity() {
         var clock = 0L
-        val flows = RouteFlows { clock }
+        val metrics = RouteMetrics()
+        val flows = RouteFlows(metrics = metrics) { clock }
         for (port in 10000 until 18192) {
             val p = packet(port)
             assertNotNull(flows.admit(FlowKey.parse(p, p.size)!!, p, vpn, 10001))
         }
+        val extra = packet(20000)
+        assertNull(flows.admit(FlowKey.parse(extra, extra.size)!!, extra, direct, 10003))
+        assertEquals(1L, metrics.sample().sweeps.count)
         clock = 180_000
         val syn = packet(flags = 2)
         assertNotNull(flows.admit(FlowKey.parse(syn, syn.size)!!, syn, direct, 10003))
@@ -435,6 +580,11 @@ class FlowClassifierTest {
         assertNull(flows.current(key))
         assertNull(flows.admit(key, reused, direct, 10003))
         assertNull(flows.admit(key, reused, vpn, 10001))
+        val sample = metrics.sample()
+        assertEquals(2L, sample.sweeps.count)
+        assertTrue(sample.sweeps.p95Us > 0L)
+        assertEquals(1L, sample.udpFull)
+        assertEquals(0L, sample.tcpFull)
     }
 
     @Test fun retiredUdpTuplesCannotBeReassignedEvenWhenHistoryOverflows() {

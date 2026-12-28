@@ -443,7 +443,7 @@ private class AndroidVpnConnector(
     private val bindFailed: (VpnBlockReason) -> Unit,
     reply: (ByteArray) -> Unit,
     private val retired: (AndroidVpnConnector, Boolean) -> Unit
-) : RouteConnector {
+) : RouteConnector, FlowControlledRoute {
     private val stopped = AtomicBoolean()
     val closed get() = stopped.get()
 
@@ -483,6 +483,15 @@ private class AndroidVpnConnector(
         if (stopped.compareAndSet(false, true)) retired(this, true)
     }
     val capacityDrops get() = relay.capacityDrops()
+
+    override fun setReadPaused(paused: Boolean) {
+        if (!closed) relay.setReadPaused(paused)
+    }
+
+    override fun relayStats() = if (!closed && permitted()) RelayStats(
+        relay.tcpCount(), relay.udpCount(), relay.peakInbox(), relay.retransmissions(),
+        relay.inboxDrops(), relay.udpDrops(), capacityDrops
+    ) else null
 
     override fun trySend(packet: OwnedPacket): Boolean {
         if (!binder.valid()) return false

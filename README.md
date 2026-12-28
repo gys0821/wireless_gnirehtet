@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **23**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **24**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -126,6 +126,8 @@ Use this option only with a trusted receiver. A can see the requested route but 
 The external VPN client on A must reconnect first. WGNI compares the covered IPv4 addresses and the VPN owner information Android supplies. Android can hide the owner, in which case another VPN covering the same addresses may qualify. Even a matching owner does not identify the server or account. Use manual approval when the choice matters. [Recovery checks and limits](docs/how-it-works.md#per-app-vpn-on-wi-fi-aware)
 
 **Protection ends when B’s WGNI VPN stops**, including after a manual disconnect, permission revocation or process termination. Android can then use B’s other networks. WGNI classifies IPv4 TCP and UDP by the socket owner. Apps sharing a UID take the same route. System DNS and requests made by a different app can travel through Termux. Verify the actual exit and behavior during loss with non-sensitive traffic.
+
+During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. The p95 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
 Disconnect B before editing the selection. **Per-app VPN → B · Receiver → Turn off per-app VPN** restores ordinary sharing at the next connection. Turn off A’s permission separately after stopping sharing.
 

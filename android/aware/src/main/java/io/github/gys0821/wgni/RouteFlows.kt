@@ -27,9 +27,15 @@ internal data class FlowKey(val protocol: Int, val localPort: Int, val remoteIp:
         }
     }
 
-    fun owner(lookup: SocketOwner): Int {
-        val remote = InetAddress.getByAddress(ByteArray(4) { (remoteIp ushr (24 - 8 * it)).toByte() })
-        return lookup(protocol, InetSocketAddress(local, localPort), InetSocketAddress(remote, remotePort))
+    // Reuse only immutable addresses. Every lookup still asks Android for the
+    // current owner, including the first packet after a port is reassigned.
+    class Endpoints(val key: FlowKey) {
+        private val src = InetSocketAddress(local, key.localPort)
+        private val dst = InetSocketAddress(InetAddress.getByAddress(
+            ByteArray(4) { (key.remoteIp ushr (24 - 8 * it)).toByte() }
+        ), key.remotePort)
+
+        fun owner(lookup: SocketOwner) = lookup(key.protocol, src, dst)
     }
 
     fun opens(data: ByteArray) = protocol == 17 || data[33].toInt() and 0x17 == 2
@@ -41,6 +47,7 @@ internal data class FlowKey(val protocol: Int, val localPort: Int, val remoteIp:
 // Binding also protects queued work from a later use of the same tuple.
 internal class RouteFlows(
     grants: List<RouteGrant> = emptyList(),
+    private val metrics: RouteMetrics? = null,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     internal class Binding(val ref: RouteRef, val uid: Int, val initialSeq: Int, var seen: Long) {
@@ -136,6 +143,7 @@ internal class RouteFlows(
         if (managed && active[ref.id] != ref) return null
         val time = now()
         if (time >= nextSweep) {
+            val started = System.nanoTime()
             tcp.entries.removeIf { (flow, value) ->
                 val idle = expired(flow, value, time)
                 if (idle) releaseTcp(value.ref)
@@ -148,6 +156,7 @@ internal class RouteFlows(
                 idle
             }
             nextSweep = time + 10_000
+            metrics?.swept(System.nanoTime() - started)
         }
         val entries = entries(key)
         val previous = entries[key]
@@ -171,14 +180,20 @@ internal class RouteFlows(
         }
         if (!open) return null
         if (key.protocol == 17) {
-            if (previous == null && udp.size >= LIMIT) return null
+            if (previous == null && udp.size >= LIMIT) {
+                metrics?.udpFull()
+                return null
+            }
             history.remove(key)
         } else {
             val retired = retiredTcp[key]
             if (retired != null && retired.initialSeq == seq && !expired(key, retired, time)) return null
             if (previous?.ref?.id != ref.id) {
                 val count = tcpCounts[ref.id] ?: 0
-                if (count >= tcpLimit || (previous == null && tcp.size >= LIMIT)) return null
+                if (count >= tcpLimit || (previous == null && tcp.size >= LIMIT)) {
+                    metrics?.tcpFull()
+                    return null
+                }
                 if (previous != null) releaseTcp(previous.ref)
                 tcpCounts[ref.id] = count + 1
             }

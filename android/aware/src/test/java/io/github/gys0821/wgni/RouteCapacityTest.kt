@@ -27,6 +27,8 @@ class RouteCapacityTest {
         // Same 8,192 attempts as the original failure. The second half
         // must no longer be able to exhaust the other route's reservation.
         repeat(8192) { assertEquals(it < 4096, admit(10000 + it, vpn) != null) }
+        assertEquals(4096L, table.metrics.sample().tcpFull)
+        assertEquals(0L, table.metrics.sample().udpFull)
         val live = checkNotNull(admit(20001, direct))
         table.update(RouteRef(1, 3), false)
         assertNull(flows.current(key(10000)))

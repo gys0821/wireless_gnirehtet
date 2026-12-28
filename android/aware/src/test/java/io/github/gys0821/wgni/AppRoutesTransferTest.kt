@@ -440,7 +440,16 @@ class AppRoutesTransferTest {
             if (routed) {
                 assertEquals(122L, sample.routes.getValue(APP_DIRECT_KEY).received)
                 assertEquals(0L, sample.routes.getValue(APP_VPN_KEY).received)
-            } else assertTrue(sample.routes.isEmpty())
+                val stats = checkNotNull(sample.performance)
+                assertEquals(3L, stats.direct.fromPeer.packets)
+                assertEquals(1L, stats.direct.fromPeer.tunBusy)
+                assertEquals(0L, stats.direct.fromPeer.tunLost)
+                assertEquals(1L, stats.direct.toPeer.owner.count)
+                assertEquals(0L, stats.vpn.fromPeer.packets)
+            } else {
+                assertTrue(sample.routes.isEmpty())
+                assertNull(sample.performance)
+            }
         }
     }
 

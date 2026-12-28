@@ -17,7 +17,10 @@ class RelayMuxTest {
         override val ref: RouteRef,
         val reply: (ByteArray) -> Unit,
         val failed: () -> Unit
-    ) : RouteConnector {
+    ) : RouteConnector, FlowControlledRoute {
+        val pressure = LinkedBlockingQueue<Boolean>()
+        override fun setReadPaused(paused: Boolean) { pressure.add(paused) }
+
         val accepted = LinkedBlockingQueue<ByteArray>()
         val closes = AtomicInteger()
         @Volatile var send: (ByteArray) -> Boolean = { true }
@@ -165,6 +168,193 @@ class RelayMuxTest {
 
     private fun data(port: Int, index: Int) = packet(port, reply = true).copyOf(41).also {
         ByteBuffer.wrap(it).putShort(2, 41).putInt(24, 322 + index).put(33, 0x18).put(40, index.toByte())
+    }
+
+    private fun segment(port: Int, index: Int, size: Int) = data(port, index).copyOf(size).also {
+        ByteBuffer.wrap(it).putShort(2, size.toShort()).putInt(24, 322 + (size - 40) * index)
+    }
+
+    // Hold one Direct reply at the wire while the producers fill both queues.
+    private fun Fixture.holdWire(fill: () -> Unit) {
+        establish(direct, 31500)
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        beforeWrite = {
+            entered.countDown()
+            check(resume.await(5, SECONDS))
+        }
+        try {
+            direct.reply(data(31500, 0))
+            assertTrue(entered.await(3, SECONDS))
+            beforeWrite = {}
+            fill()
+        } finally {
+            resume.countDown()
+        }
+        assertEquals(direct.ref, writes.next().first)
+    }
+
+    @Test fun replyPressurePausesOnceAndResumesOnlyAtLowWater() = runMux {
+        establish(vpn, 31501)
+        val onWire = AtomicInteger()
+        val beforeLow = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        try {
+            holdWire {
+                repeat(47) { vpn.reply(data(31501, it)) }
+                assertTrue(vpn.pressure.isEmpty())
+                vpn.reply(data(31501, 47))
+                assertEquals(true, vpn.pressure.next())
+                // Remaining room is available for e.g. ACKs while paused.
+                for (index in 48..64) vpn.reply(data(31501, index))
+                assertTrue(vpn.pressure.isEmpty())
+                assertEquals(1L, mux.discarded)
+                beforeWrite = {
+                    if (onWire.incrementAndGet() == 47) {
+                        beforeLow.countDown()
+                        check(resume.await(5, SECONDS))
+                    }
+                }
+            }
+            assertTrue(beforeLow.await(3, SECONDS))
+            assertTrue(vpn.pressure.isEmpty()) // 17 still queued
+        } finally {
+            resume.countDown()
+        }
+        assertEquals(false, vpn.pressure.next())
+        repeat(64) { assertArrayEquals(data(31501, it), writes.next().second) }
+        assertTrue(vpn.pressure.isEmpty())
+        assertTrue(direct.pressure.isEmpty())
+        val stats = table.metrics.sample().vpn
+        assertEquals(64, stats.toPeer.peak)
+        assertEquals(1L, stats.toPeer.pauses)
+        assertEquals(1L, stats.toPeer.overflow)
+        assertEquals(65L, stats.toPeer.wait.count) // SYN-ACK and 64 replies
+        assertEquals(2L, stats.fromPeer.wait.count)
+    }
+
+    @Test fun continuousUdpCannotKeepTcpPausedAfterTheTcpBacklogDrains() = runMux {
+        establish(vpn, 31501)
+        exchange(vpn, 31502, tcp = false)
+        fun datagram() = packet(31502, tcp = false, reply = true)
+        val served = AtomicInteger()
+        val resumed = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            holdWire {
+                repeat(48) { vpn.reply(data(31501, it)) }
+                assertEquals(true, vpn.pressure.next())
+                beforeWrite = {
+                    // Keep 48 replies pending by replacing every dequeued TCP
+                    // segment with a UDP reply. The queue never shrinks to 16.
+                    val n = served.incrementAndGet()
+                    if (n <= 48) vpn.reply(datagram())
+                    if (n == 48) {
+                        resumed.countDown()
+                        check(release.await(5, SECONDS))
+                    }
+                }
+            }
+            assertTrue(resumed.await(3, SECONDS))
+            assertEquals(false, vpn.pressure.next())
+            vpn.reply(data(31501, 48))
+        } finally {
+            release.countDown()
+        }
+        repeat(48) { assertArrayEquals(data(31501, it), writes.next().second) }
+        repeat(48) { assertArrayEquals(datagram(), writes.next().second) }
+        assertArrayEquals(data(31501, 48), writes.next().second)
+        assertTrue(vpn.pressure.isEmpty())
+        assertEquals(0L, mux.discarded)
+    }
+
+    @Test fun udpSaturationBoundsRefillAndReservesSpaceForTcpWhilePaused() = runMux {
+        establish(vpn, 31501)
+        exchange(vpn, 31502, tcp = false)
+        val udp = packet(31502, tcp = false, reply = true)
+        holdWire {
+            repeat(55) { vpn.reply(udp.clone()) }
+            assertTrue(vpn.pressure.isEmpty())
+            vpn.reply(udp.clone())
+            assertEquals(true, vpn.pressure.next())
+            vpn.reply(udp.clone())
+            assertEquals(1L, mux.discarded)
+            vpn.reply(data(31501, 0))
+        }
+        assertEquals(false, vpn.pressure.next())
+        repeat(56) { assertArrayEquals(udp, writes.next().second) }
+        assertArrayEquals(data(31501, 0), writes.next().second)
+        assertEquals(1L, table.metrics.sample().vpn.toPeer.overflow)
+    }
+
+    @Test fun fullSizeVpnPacketsPauseByBytesAndGetFairServiceBehindLargeDirectFrames() = runMux {
+        establish(vpn, 31501)
+        establish(direct, 31502)
+        holdWire {
+            repeat(16) { direct.reply(segment(31502, it, 16384)) }
+            repeat(40) { vpn.reply(segment(31501, it, 1500)) }
+            assertTrue(vpn.pressure.isEmpty())
+            vpn.reply(segment(31501, 40, 1500))
+            assertEquals(true, vpn.pressure.next()) // 61500 B; below the packet threshold
+            for (index in 41 until 64) vpn.reply(segment(31501, index, 1500))
+        }
+
+        var normal = 0
+        var routed = 0
+        repeat(80) {
+            val (ref, bytes) = writes.next()
+            when (ref) {
+                direct.ref -> assertArrayEquals(segment(31502, normal++, 16384), bytes)
+                vpn.ref -> assertArrayEquals(segment(31501, routed++, 1500), bytes)
+                else -> fail("Unexpected route")
+            }
+            // While both are busy, cumulative service differs by at most
+            // one large frame. Equal packet counts fail this check.
+            if (routed < 64) assertTrue(kotlin.math.abs(normal * 16384 - routed * 1500) <= 16384)
+        }
+        assertEquals(64, routed)
+        assertEquals(16, normal)
+        assertEquals(false, vpn.pressure.next())
+        assertEquals(0L, mux.discarded)
+    }
+
+    @Test fun tinyPacketsCannotStarveLargeFrames() = runMux {
+        establish(vpn, 31501)
+        establish(direct, 31502)
+        holdWire {
+            repeat(4) { direct.reply(segment(31502, it, 16384)) }
+            repeat(64) { vpn.reply(data(31501, it)) }
+        }
+        var small = 0
+        repeat(68) {
+            if (writes.next().first == vpn.ref) {
+                assertTrue(++small <= 16)
+            } else small = 0
+        }
+    }
+
+    @Test fun revokeTakesPriorityAndCannotResumeOrDeliverOldBacklog() = runMux {
+        establish(vpn, 31501)
+        val seenAtWrite = LinkedBlockingQueue<Boolean>()
+        holdWire {
+            repeat(48) { vpn.reply(data(31501, it)) }
+            assertEquals(true, vpn.pressure.next())
+            direct.reply(data(31500, 1))
+            vpnSource.change(false)
+            assertEquals(1, vpn.closes.get())
+            beforeWrite = { seenAtWrite.add(table.resolve(APP_VPN_KEY, 6) == null) }
+        }
+        assertEquals(true, seenAtWrite.next())
+        assertFalse(states.next().second)
+        assertArrayEquals(data(31500, 1), writes.next().second)
+        assertTrue(vpn.pressure.isEmpty())
+        vpnSource.change(true)
+        val next = vpnSource.opened.next()
+        assertEquals(next.ref to true, states.next())
+        assertTrue(next.pressure.isEmpty())
+        vpn.reply(data(31501, 48))
+        exchange(next, 31503)
+        assertTrue(writes.isEmpty())
     }
 
     @Test fun refusedEstablishedTcpAckPreservesRepliesAndRetryOnSameRoute() = runMux {

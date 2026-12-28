@@ -38,6 +38,11 @@
                     android:accessibilityLiveRegion="polite" android:saveEnabled="false" android:visibility="gone"/>
                 <Button android:id="@+id/vpn_reapprove" style="@style/Primary" android:layout_marginTop="12dp"
                     android:text="@string/app_routes_reapprove" android:saveEnabled="false" android:visibility="gone"/>
+                <Button android:id="@+id/route_performance" style="@style/Control" android:layout_marginTop="12dp"
+                    android:text="@string/perf_show" android:saveEnabled="false" android:visibility="gone"/>
+                <TextView android:id="@+id/route_performance_details" style="@style/Body"
+                    android:layout_marginTop="12dp" android:lineSpacingExtra="4dp" android:fontFeatureSettings="tnum"
+                    android:saveEnabled="false" android:visibility="gone"/>
             </LinearLayout>
             <LinearLayout style="@style/Panel" android:layout_marginTop="0dp">
                 <TextView style="@style/Section" android:text="@string/log_now"

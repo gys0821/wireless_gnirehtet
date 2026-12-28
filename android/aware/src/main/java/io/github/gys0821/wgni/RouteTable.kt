@@ -15,7 +15,8 @@ internal fun RouteGrant.supports(protocol: Int) = when (protocol) {
 internal class RouteTable(grants: List<RouteGrant>) {
     val grants: List<RouteGrant> = Collections.unmodifiableList(ArrayList(grants))
     init { RouteHandshake.checkGrants(this.grants) }
-    val flows = RouteFlows(this.grants)
+    val metrics = RouteMetrics()
+    val flows = RouteFlows(this.grants, metrics)
 
     private class Entry(val grant: RouteGrant) {
         var current: RouteRef? = null
@@ -34,6 +35,8 @@ internal class RouteTable(grants: List<RouteGrant>) {
 
     @Synchronized fun count(ref: RouteRef, sent: Int = 0, received: Int = 0) {
         val entry = byId.getValue(ref.id)
+        if (sent > 0) metrics.toPeer(ref).packet()
+        if (received > 0) metrics.fromPeer(ref).packet()
         entry.sent += sent
         entry.received += received
     }

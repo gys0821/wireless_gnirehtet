@@ -3,12 +3,14 @@ package io.github.gys0821.wgni
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 // A's per-attempt router. Neither a blocking Rust socket nor a full VPN
 // selector queue can occupy the peer reader or the other route's writer.
@@ -19,25 +21,79 @@ internal class RelayMux(
     private val write: (ByteArray, RouteRef, () -> Boolean) -> Boolean,
     private val failure: (Fault, Exception) -> Unit
 ) : Closeable {
-    private class Reply(val key: FlowKey, val binding: RouteFlows.Binding, val bytes: ByteArray)
+    private companion object {
+        const val LIMIT = 64
+        const val MIXED_HIGH = 56
+        const val MIXED_LOW = 48
+        const val HIGH_PACKETS = 48
+        const val LOW_PACKETS = 16
+        const val HIGH_BYTES = 60 * 1024
+        const val LOW_BYTES = 24 * 1024
+        const val DRAIN_BATCH = 16
+    }
+
+    private class Reply(val key: FlowKey, val binding: RouteFlows.Binding, val bytes: ByteArray) {
+        val started = System.nanoTime()
+    }
+
     private class Slot(val grant: RouteGrant) {
         @Volatile var active: RouteConnector? = null
         var watch: Closeable? = null
         @Volatile var revision = 0L
         var epoch = 1L
-        val replies = ArrayBlockingQueue<Reply>(64)
-        val output = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(64),
+        val output = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, ArrayBlockingQueue(LIMIT),
             { task -> Thread(task, "WGNI route ${grant.id}") })
+
+        // The queue and both pressure transitions share a lock. Never perform
+        // wire I/O here. setReadPaused only sets a flag and wakes the selector.
+        val lock = ReentrantLock()
+        val space = lock.newCondition()
+        val replies = ArrayDeque<Reply>(LIMIT)
+        @Volatile var bytes = 0
+        var tcpPackets = 0
+        var tcpBytes = 0
+        var paused = false
+        var finish = 0L // Only used by the shared writer.
+
+        fun detach() = lock.withLock {
+            val old = active
+            active = null
+            replies.clear()
+            bytes = 0
+            tcpPackets = 0
+            tcpBytes = 0
+            paused = false // Never resume a revoked connector.
+            space.signalAll()
+            old
+        }
+
+        fun take(): Reply? = lock.withLock {
+            val item = replies.removeFirstOrNull() ?: return null
+            bytes -= item.bytes.size
+            if (item.key.protocol == 6) {
+                tcpPackets--
+                tcpBytes -= item.bytes.size
+            }
+            if (paused && replies.size <= MIXED_LOW && tcpPackets <= LOW_PACKETS && tcpBytes <= LOW_BYTES) {
+                paused = false
+                (active as? FlowControlledRoute)?.setReadPaused(false)
+            }
+            if (grant.id == 0) space.signal()
+            item
+        }
     }
 
     private val slots = routes.grants.associate { it.id to Slot(it) }
     private val order = slots.values.toList()
     private val flows = routes.flows
     private val drops = AtomicLong()
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "WGNI route responses") }
+    private val writer = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+        { task -> Thread(task, "WGNI route responses") })
+    private var virtualTime = 0L
     private val draining = AtomicBoolean()
     @Volatile private var closed = false
     val discarded get() = drops.get()
+    fun relayStats(): RelayStats? = (slots[1]?.active as? FlowControlledRoute)?.relayStats()
 
     fun start(direct: RouteConnector) {
         val directSlot = slots.getValue(0)
@@ -123,65 +179,77 @@ internal class RelayMux(
             if (expected != null && slot.active?.ref != expected) return
             slot.revision++
             slot.output.queue.clear()
-            slot.replies.clear()
-            val connector = slot.active ?: return
-            slot.active = null
+            val connector = slot.detach() ?: return
             schedule { state(advance(slot), false) }
             connector
         }
         runCatching { old.close() }
     }
 
+    private fun reject(meter: PacketMetrics) {
+        meter.rejected()
+        drops.incrementAndGet()
+    }
+
+    private fun overflow(meter: PacketMetrics) {
+        meter.queued(LIMIT)
+        meter.overflow()
+        drops.incrementAndGet()
+    }
+
     fun submit(ref: RouteRef, packet: ByteArray, size: Int) {
         val slot = slots[ref.id]
         val connector = slot?.active
+        val meter = routes.metrics.fromPeer(ref)
         val key = FlowKey.parse(packet, size)
         if (closed || connector == null || connector.ref != ref || key == null ||
             size > 1500 || !routes.permits(ref, key.protocol)) {
-            drops.incrementAndGet()
+            reject(meter)
             return
         }
         val data = packet.copyOf(size)
+        val started = System.nanoTime()
         try {
             slot.output.execute {
+                meter.waited(System.nanoTime() - started)
                 if (closed || slot.active !== connector || !routes.permits(ref, key.protocol)) {
-                    drops.incrementAndGet()
+                    reject(meter)
                     return@execute
                 }
                 val binding = flows.admit(key, data, ref, -1)
                 if (binding == null) {
-                    drops.incrementAndGet()
+                    reject(meter)
                     return@execute
                 }
                 try {
                     // Register before handoff, including for synchronous replies.
                     if (closed || slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
                         flows.rejected(key, binding, data)
-                        drops.incrementAndGet()
+                        reject(meter)
                     } else flows.observe(key, binding, data, reply = false)
                 } catch (e: Exception) {
                     if (closed || slot.active !== connector) return@execute
                     if (ref.id == 0) failure(Fault.RELAY_WRITE, e) else disable(slot, ref)
                 }
             }
+            meter.queued(slot.output.queue.size)
         } catch (_: RejectedExecutionException) {
-            drops.incrementAndGet()
+            if (closed) reject(meter) else overflow(meter)
         }
     }
 
-    // Input arrays are owned by this attempt. The Rust reader must copy
-    // its reusable buffer before calling here, like the VPN relay does.
+    // Both relays transfer ownership of the exact-length array to the mux.
     fun receive(ref: RouteRef, packet: ByteArray) {
         val slot = slots[ref.id]
         val key = FlowKey.parse(packet, packet.size, reply = true)
         val binding = key?.let(flows::current)
+        val meter = routes.metrics.toPeer(ref)
         if (closed || slot?.active?.ref != ref || key == null || binding == null ||
-            binding.ref != ref || !routes.permits(ref, key.protocol) ||
-            !enqueue(slot, Reply(key, binding, packet))) {
-            drops.incrementAndGet()
+            binding.ref != ref || !routes.permits(ref, key.protocol)) {
+            reject(meter)
             return
         }
-        drain()
+        if (enqueue(slot, Reply(key, binding, packet), meter)) drain()
     }
 
     private fun current(slot: Slot, item: Reply): Boolean {
@@ -190,42 +258,83 @@ internal class RelayMux(
             routes.permits(ref, item.key.protocol)
     }
 
-    private fun enqueue(slot: Slot, item: Reply): Boolean {
-        val queue = slot.replies
-        if (!queue.offer(item)) {
-            // Rust advances TCP sequence numbers on loopback delivery. Only
-            // its dedicated reader can wait here without blocking a selector.
-            if (slot.grant.id != 0 || item.key.protocol != 6) return false
-            try {
-                while (!queue.offer(item, 100, TimeUnit.MILLISECONDS)) {
-                    if (!current(slot, item)) return false
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                if (!closed) throw e // End this attempt instead of skipping TCP bytes.
+    private fun enqueue(slot: Slot, item: Reply, meter: PacketMetrics): Boolean = slot.lock.withLock {
+        // Only the dedicated Rust reader may wait. Rust has already advanced
+        // its TCP sequence, so it must not skip a byte on a transient stall.
+        while (slot.replies.size == LIMIT && current(slot, item)) {
+            if (slot.grant.id != 0 || item.key.protocol != 6) {
+                overflow(meter)
                 return false
             }
+            try {
+                slot.space.await(100, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (!closed) throw e
+                break
+            }
         }
-        // close() can clear the queue while offer() is waiting. If already
-        // dequeued, the writer owns the final check and discard accounting.
-        return current(slot, item) || !queue.remove(item)
+        if (!current(slot, item)) {
+            reject(meter)
+            return false
+        }
+        // UDP sockets remain readable while TCP is paused. Leave room for
+        // recovery instead of letting datagrams refill every drained slot.
+        if (slot.paused && item.key.protocol == 17 && slot.replies.size >= MIXED_LOW) {
+            overflow(meter)
+            return false
+        }
+        if (item.key.protocol == 6) {
+            slot.tcpPackets++
+            slot.tcpBytes += item.bytes.size
+        }
+        slot.replies.addLast(item)
+        slot.bytes += item.bytes.size
+        meter.queued(slot.replies.size)
+        if (slot.grant.id != 0 && !slot.paused &&
+            (slot.tcpPackets >= HIGH_PACKETS || slot.tcpBytes >= HIGH_BYTES || slot.replies.size >= MIXED_HIGH)) {
+            (slot.active as? FlowControlledRoute)?.let {
+                slot.paused = true
+                meter.paused()
+                it.setReadPaused(true)
+            }
+        }
+        true
     }
 
-    // One response per ID per pass. Rescheduling leaves room for STATE
-    // changes and avoids monopolizing the worker during a continuous stream.
+    // Compete by bytes already served, without banking credit on an idle
+    // route. A minimum packet charge bounds a run of tiny ACKs to 16 turns
+    // against a 16 KiB Rust packet. Queued IP packets remain whole and FIFO.
+    private fun nextSlot(): Slot? {
+        var best: Slot? = null
+        for (slot in order) {
+            if (slot.bytes == 0) slot.finish = 0L
+            else if (best == null || slot.finish < best.finish) best = slot
+        }
+        return best
+    }
+
     private fun drain() {
         if (!draining.compareAndSet(false, true)) return
         schedule {
             try {
-                for (slot in order) {
-                    val item = slot.replies.poll() ?: continue
-                    val sent = write(item.bytes, item.binding.ref) { current(slot, item) }
-                    if (sent) flows.observe(item.key, item.binding, item.bytes, reply = true)
-                    else drops.incrementAndGet()
+                // At most one drain is submitted. Any work queued behind us
+                // is a route transition, so let it run after the current frame.
+                repeat(DRAIN_BATCH) {
+                    if (closed || writer.queue.isNotEmpty()) return@schedule
+                    val slot = nextSlot() ?: return@schedule
+                    val item = slot.take() ?: return@repeat
+                    val meter = routes.metrics.toPeer(item.binding.ref)
+                    meter.waited(System.nanoTime() - item.started)
+                    if (write(item.bytes, item.binding.ref) { current(slot, item) }) {
+                        virtualTime = maxOf(virtualTime, slot.finish)
+                        slot.finish = virtualTime + maxOf(1024, item.bytes.size)
+                        flows.observe(item.key, item.binding, item.bytes, reply = true)
+                    } else reject(meter)
                 }
             } finally {
                 draining.set(false)
-                if (order.any { it.replies.isNotEmpty() }) drain()
+                if (order.any { it.bytes != 0 }) drain()
             }
         }
     }
@@ -239,8 +348,7 @@ internal class RelayMux(
         for (slot in order) {
             slot.watch?.close()
             slot.output.shutdownNow()
-            slot.replies.clear()
-            runCatching { slot.active?.close() }
+            runCatching { slot.detach()?.close() }
         }
     }
 }

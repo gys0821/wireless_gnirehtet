@@ -19,6 +19,7 @@ class DiagnosticsActivity : WgniActivity() {
     private var report: ((ProbeResult, Long) -> Unit)? = null
     private val internet by lazy { InternetCheck(this, check) { result, ms -> report?.invoke(result, ms) } }
     private val live = Runnable { renderLive() }
+    private val performance by lazy { RoutePerformancePanel(this) }
     private fun text(id: Int) = findViewById<TextView>(id)
 
     override fun onCreate(state: Bundle?) {
@@ -40,6 +41,7 @@ class DiagnosticsActivity : WgniActivity() {
         subscription?.close()
         subscription = null
         root.removeCallbacks(live)
+        performance.render(null)
         internet.cancel()
         report = null
         dialog?.dismiss()
@@ -194,6 +196,7 @@ class DiagnosticsActivity : WgniActivity() {
         val overview = snapshot?.let(format::overview)?.ifEmpty { null }
         text(R.id.live_summary).showText(listOfNotNull(routes, overview).joinToString("\n").ifEmpty { null })
         renderVpn(snapshot?.traffic)
+        performance.render(snapshot?.traffic?.performance)
         val info = buildList {
             if (host != null) {
                 snapshot?.let { add(format.readings(it, host, live = true)) }

@@ -78,6 +78,57 @@ class VpnReapprovalUiTest {
             APP_VPN_KEY to RouteSample(vpnReady, 100, 200)
         )))
 
+    @Test @Config(qualifiers = "ko-rKR-w320dp-h640dp-night")
+    fun performanceIsLiveOnlyAndNeverInheritsRatesFromThePreviousAttempt() {
+        val button = screen.findViewById<Button>(R.id.route_performance)
+        val details = screen.findViewById<TextView>(R.id.route_performance_details)
+        val stats = RouteMetrics()
+        val live = routedSnapshot(true)
+        val traffic = checkNotNull(live.traffic)
+        fun reading(now: Long): Snapshot {
+            val relay = RelayStats(2, 3, 14, 5, 6, 7, 8)
+            return live.copy(traffic = traffic.copy(performance = stats.sample(relay).copy(time = now)))
+        }
+        var state = reading(0)
+        Link.inspect = { state }
+        refresh()
+        assertTrue(button.isShown)
+        assertFalse(details.isShown)
+        val out = stats.toPeer(RouteRef(1, 2))
+        repeat(12) { out.packet() }
+        out.paused()
+        out.waited(124_000)
+        out.queued(48)
+        out.wrote(900)
+        out.lookup(31_000)
+        stats.swept(80_000)
+        stats.udpFull()
+        stats.fromPeer(null).rejected()
+        state = reading(1_000_000_000)
+        refresh()
+        button.performClick()
+        assertTrue(details.isShown)
+        val total = screen.getString(R.string.perf_packets, screen.getString(R.string.perf_tx), 12)
+        val rate = screen.getString(R.string.perf_rate, total, 12)
+        for (value in listOf(rate, screen.getString(R.string.perf_queue, 48, 128),
+            screen.getString(R.string.perf_lookup_rate, screen.getString(R.string.perf_lookup, 1, 32), 1),
+            screen.getString(R.string.perf_sweeps, 1, 128), screen.getString(R.string.perf_limits, 0, 1),
+            screen.getString(R.string.perf_pauses, 1), screen.getString(R.string.perf_other),
+            screen.getString(R.string.perf_relay_loss, 8, 6, 7))) {
+            assertTrue(value, details.text.contains(value))
+        }
+        assertEquals(live.json().toString(), state.json().toString())
+        state = live.copy(traffic = traffic.copy(performance = RouteMetrics().sample()))
+        refresh()
+        assertFalse(details.isShown)
+        button.performClick()
+        assertFalse(details.text.contains(rate))
+        state = live
+        refresh()
+        assertFalse(button.isShown)
+        assertTrue(details.text.isEmpty())
+    }
+
     @Test fun providerPanelSeparatesTheLiveGrantFromTheTransferSample() {
         val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
         val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)

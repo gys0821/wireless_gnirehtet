@@ -1,0 +1,22 @@
+<resources>
+    <string name="perf_show">경로별 성능 보기</string>
+    <string name="perf_hide">경로별 성능 접기</string>
+    <string name="perf_packets">%1$s · %2$d개</string>
+    <string name="perf_rate">%1$s · 초당 %2$d개</string>
+    <string name="perf_queue">최대 대기 %1$d개 · p95 ≤ %2$d µs</string>
+    <string name="perf_lookup">소유자 조회 %1$d회 · p95 ≤ %2$d µs</string>
+    <string name="perf_lookup_rate">%1$s · 초당 %2$d회</string>
+    <string name="perf_sweeps">연결 목록 정리 %1$d회 · p95 ≤ %2$d µs</string>
+    <string name="perf_limits">등록 한도 초과 · TCP %1$d · UDP %2$d</string>
+    <string name="perf_write">기기 간 쓰기 p95 ≤ %1$d µs</string>
+    <string name="perf_loss">초과 %1$d · 만료 %2$d · 거부 %3$d</string>
+    <string name="perf_pauses">TCP 읽기 일시 정지 %1$d회</string>
+    <string name="perf_tun">TUN 쓰기 지연 %1$d · 폐기 %2$d</string>
+    <string name="perf_tx">상대 기기로 송신</string>
+    <string name="perf_rx">상대 기기에서 수신</string>
+    <string name="perf_other">경로 미확정 및 기타</string>
+    <string name="perf_relay">현재 VPN 릴레이 · TCP %1$d · UDP %2$d</string>
+    <string name="perf_retry">최대 입력 대기 %1$d개 · 재전송 %2$d회</string>
+    <string name="perf_relay_loss">폐기 · 연결 한도 %1$d · 입력 초과 %2$d · UDP %3$d</string>
+    <string name="perf_note">현재 연결 기준입니다. p95는 전체 처리 중 95퍼센트가 끝난 시간의 추정 상한입니다. 릴레이 수치는 VPN 복구 시 초기화됩니다.</string>
+</resources>

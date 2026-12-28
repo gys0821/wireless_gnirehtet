@@ -18,7 +18,7 @@ import static io.github.gys0821.wgni.relay.Ipv4.*;
 final class TcpFlow extends Flow {
     static final long CONNECT_MS = 15_000;
     static final long IDLE_MS = 300_000;
-    private static final int WINDOW = 32_768;
+    private static final int UPLOAD_WINDOW = 32_768;
     private static final int MAX_SEGMENTS = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -33,7 +33,8 @@ final class TcpFlow extends Flow {
     }
 
     private final SocketChannel channel;
-    private final StreamBuffer upload = new StreamBuffer(WINDOW);
+    // Connecting, download-only and half-closed sockets need no upload buffer.
+    private StreamBuffer upload;
     private final ArrayDeque<Sent> unacked = new ArrayDeque<>();
     private final int syn;
     private final int mss;
@@ -75,11 +76,11 @@ final class TcpFlow extends Flow {
         if ((packet.flags & SYN) != 0) {
             // A different ISN cannot inherit an old destination socket.
             if (packet.seq != syn) aborted();
-            else if (!established && !unacked.isEmpty()) relay.emit(unacked.getFirst().packet.clone());
+            else if (!established && !unacked.isEmpty()) relay.retransmit(unacked.getFirst().packet);
             return;
         }
         if (!channel.isConnected() || (packet.flags & ACK) == 0) return;
-        if (packet.seq != receiveNext + upload.size()) {
+        if (packet.seq != receiveNext + queuedUpload()) {
             if (established) ack();
             return;
         }
@@ -99,12 +100,15 @@ final class TcpFlow extends Flow {
         // The final handshake ACK can carry data. Never ACK queued bytes
         // before the destination socket has accepted them.
         if (packet.payload.hasRemaining() || (packet.flags & FIN) != 0) {
-            if (uploadEnded || pendingFin || packet.payload.remaining() > upload.remaining()) {
+            if (uploadEnded || pendingFin || packet.payload.remaining() > uploadWindow()) {
                 ack();
             } else {
-                upload.readFrom(packet.payload);
+                if (packet.payload.hasRemaining()) {
+                    if (upload == null) upload = new StreamBuffer(UPLOAD_WINDOW);
+                    upload.readFrom(packet.payload);
+                }
                 pendingFin = (packet.flags & FIN) != 0;
-                if (pendingFin && upload.isEmpty()) finishUpload();
+                if (pendingFin && queuedUpload() == 0) finishUpload();
             }
         }
         interests();
@@ -127,7 +131,10 @@ final class TcpFlow extends Flow {
                 else ack();
             }
         }
-        if ((operations & SelectionKey.OP_READ) != 0) {
+        // A reply earlier in this selected set (even the ACK above) can
+        // trigger backpressure before the next interest-set refresh.
+        if ((operations & SelectionKey.OP_READ) != 0 && !relay.readPaused() && remainingWindow() > 0) {
+            relay.checkValid();
             data.clear().limit(Math.min(remainingWindow(), mss));
             int count = channel.read(data);
             if (count < 0) {
@@ -147,16 +154,25 @@ final class TcpFlow extends Flow {
         receiveNext++;
         pendingFin = false;
         uploadEnded = true;
+        upload = null;
         ack();
     }
 
+    private int queuedUpload() {
+        return upload == null ? 0 : upload.size();
+    }
+
+    private int uploadWindow() {
+        return UPLOAD_WINDOW - queuedUpload();
+    }
+
     private void ack() {
-        relay.emit(key.tcp(sendNext, receiveNext, ACK, upload.remaining(), null));
+        relay.emit(key.tcp(sendNext, receiveNext, ACK, uploadWindow(), null));
     }
 
     private void send(int flags, ByteBuffer payload) {
         int size = payload != null ? payload.remaining() : 1; // SYN and FIN each consume one
-        byte[] packet = key.tcp(sendNext, receiveNext, flags, upload.remaining(), payload);
+        byte[] packet = key.tcp(sendNext, receiveNext, flags, uploadWindow(), payload);
         sendNext += size;
         if (unacked.isEmpty()) retryAt = relay.now() + 1_000;
         unacked.addLast(new Sent(sendNext, packet));
@@ -164,10 +180,10 @@ final class TcpFlow extends Flow {
     }
 
     private int remainingWindow() {
-        return Math.min(WINDOW, peerWindow) - (sendNext - acknowledged);
+        return Math.min(relay.downloadWindow(), peerWindow) - (sendNext - acknowledged);
     }
 
-    private void interests() {
+    void interests() {
         if (uploadEnded && downloadEnded && unacked.isEmpty()) {
             close();
             return;
@@ -175,13 +191,18 @@ final class TcpFlow extends Flow {
         int ops = channel.isConnectionPending() ? SelectionKey.OP_CONNECT : 0;
         if (established && !downloadEnded && remainingWindow() > 0 && unacked.size() < MAX_SEGMENTS)
             ops |= SelectionKey.OP_READ;
-        if (!upload.isEmpty()) ops |= SelectionKey.OP_WRITE;
+        if (queuedUpload() != 0) ops |= SelectionKey.OP_WRITE;
         selection.interestOps(ops);
     }
 
     @Override void aborted() {
         close();
         relay.emit(key.tcp(sendNext, receiveNext, RST | ACK, 0, null));
+    }
+
+    @Override long deadline() {
+        long expiry = activeAt + (established ? IDLE_MS : CONNECT_MS);
+        return unacked.isEmpty() ? expiry : Math.min(expiry, retryAt);
     }
 
     @Override void maintain(long now) {
@@ -193,7 +214,7 @@ final class TcpFlow extends Flow {
                 return;
             }
             retryAt = now + (1_000L << Math.min(3, ++retries));
-            relay.emit(unacked.getFirst().packet.clone());
+            relay.retransmit(unacked.getFirst().packet);
         }
     }
 }

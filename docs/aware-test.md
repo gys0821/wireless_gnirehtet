@@ -1,6 +1,6 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 23) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 24) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 

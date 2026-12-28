@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -21,6 +22,7 @@ import org.junit.After;
 import org.junit.Test;
 
 import static io.github.gys0821.wgni.relay.Ipv4.*;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.*;
 
@@ -47,10 +49,12 @@ public class VpnRelayTest {
         volatile boolean valid = true;
         volatile boolean reject;
         Runnable duringBind = () -> {};
+        final AtomicInteger checks = new AtomicInteger();
         final List<Socket> tcp = new CopyOnWriteArrayList<>();
         final List<DatagramSocket> udp = new CopyOnWriteArrayList<>();
 
         @Override public boolean valid() {
+            checks.incrementAndGet();
             return valid;
         }
 
@@ -160,6 +164,129 @@ public class VpnRelayTest {
         return b;
     }
 
+    @Test public void noFlowsSleepUntilTheNextInputAndCloseWakesAnIdleSelector() throws Exception {
+        start();
+        await(() -> binder.checks.get() > 0);
+        int idle = binder.checks.get();
+        for (int i = 0; i < 3; i++) {
+            relay.setReadPaused(false); // Identical notifications should not wake the worker.
+            Thread.sleep(260);
+        }
+        assertTrue(binder.checks.get() - idle <= 1);
+        try (DatagramSocket server = datagrams()) {
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT, new byte[] {9})));
+            assertEquals(9, receive(server).getData()[0]);
+            assertEquals(1, relay.udpCount());
+            assertEquals(0, relay.tcpCount());
+            assertEquals(1, relay.peakInbox());
+            relay.close();
+            assertTrue(relay.awaitStop(3000));
+            assertEquals(0, relay.udpCount());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void pauseFromReplyKeepsUploadAndUdpLiveThenResumesWithoutNewInput() throws Exception {
+        AtomicBoolean pause = new AtomicBoolean(true);
+        relay = new VpnRelay(binder, packet -> {
+            if (packet.length > 44 && pause.getAndSet(false)) relay.setReadPaused(true);
+            replies.add(packet);
+        }, failures::incrementAndGet, clock::get);
+        try (ServerSocket server = listener(); DatagramSocket datagrams = datagrams()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 65535)));
+            try (Socket remote = server.accept()) {
+                remote.setSoTimeout(3000);
+                int next = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next, ACK, 65535)));
+                byte[] body = new byte[8192];
+                for (int i = 0; i < body.length; i++) body[i] = (byte) i;
+                remote.getOutputStream().write(body);
+                int size = downloadSegment(port, next, body, 0);
+                assertTrue(size < body.length);
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next + size, ACK, 65535, (byte) 42)));
+                assertEquals(42, remote.getInputStream().read());
+                ByteBuffer ack = reply(TCP, port);
+                assertEquals(ACK, ack.get(33));
+                assertEquals(ISN + 2, ack.getInt(28));
+                int target = datagrams.getLocalPort();
+                assertTrue(relay.trySend(udp(target, PORT, new byte[] {7})));
+                datagrams.send(receive(datagrams));
+                assertEquals(7, reply(UDP, target).get(28));
+                assertNull(replies.poll(100, MILLISECONDS));
+                for (int i = 0; i < 25; i++) {
+                    relay.setReadPaused(false);
+                    relay.setReadPaused(true);
+                }
+                relay.setReadPaused(false);
+                while (size < body.length) size += downloadSegment(port, next, body, size);
+                assertEquals(body.length, size);
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    private int downloadSegment(int port, int initial, byte[] expected, int offset) throws Exception {
+        ByteBuffer b = reply(TCP, port);
+        assertEquals(initial + offset, b.getInt(24));
+        assertEquals(ACK | PSH, b.get(33));
+        int bytes = b.capacity() - 40;
+        assertTrue(bytes > 0 && offset + bytes <= expected.length);
+        assertArrayEquals(Arrays.copyOfRange(expected, offset, offset + bytes),
+                Arrays.copyOfRange(b.array(), 40, b.capacity()));
+        return bytes;
+    }
+
+    @Test public void downloadWindowFollowsLiveTcpCountWithoutExpandingUploadOrLosingInflightBytes()
+            throws Exception {
+        start();
+        try (ServerSocket server = listener(); ServerSocket other = listener()) {
+            int port = server.getLocalPort();
+            int second = other.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 65535)));
+            try (Socket remote = server.accept()) {
+                ByteBuffer syn = reply(TCP, port);
+                assertEquals(32768, syn.getShort(34) & 0xffff);
+                int next = syn.getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next, ACK, 65535)));
+                byte[] body = new byte[65535];
+                for (int i = 0; i < body.length; i++) body[i] = (byte) i;
+                int size = 0;
+                assertTrue(relay.trySend(tcp(second, ISN, 0, SYN, 65535)));
+                try (Socket concurrent = other.accept()) {
+                    int otherNext = reply(TCP, second).getInt(24) + 1;
+                    assertTrue(concurrent.isConnected());
+                    assertTrue(relay.trySend(tcp(second, ISN + 1, otherNext, ACK, 65535)));
+                    assertEquals(2, relay.tcpCount());
+                    remote.getOutputStream().write(body);
+                    while (size < 32768) size += downloadSegment(port, next, body, size);
+                    assertEquals(32768, size);
+                    assertNull(replies.poll(100, MILLISECONDS));
+                    assertTrue(relay.trySend(tcp(second, ISN + 1, otherNext, RST, 65535)));
+                    await(() -> relay.tcpCount() == 1); // Avoid racing the reset with a remote FIN.
+                }
+                // Shrinking the table should re-arm reads without an extra ACK.
+                while (size < 61440) size += downloadSegment(port, next, body, size);
+                assertEquals(1, relay.tcpCount());
+                assertEquals(61440, size);
+                assertNull(replies.poll(100, MILLISECONDS));
+
+                // The smaller window may now be less than outstanding data.
+                assertTrue(relay.trySend(tcp(second, ISN, 0, SYN, 65535)));
+                try (Socket concurrent = other.accept()) {
+                    assertTrue(concurrent.isConnected());
+                    reply(TCP, second);
+                    assertTrue(relay.trySend(tcp(port, ISN + 1, next + 1460, ACK, 65535)));
+                    assertNull(replies.poll(100, MILLISECONDS));
+                    assertTrue(relay.trySend(tcp(port, ISN + 1, next + size, ACK, 65535)));
+                    while (size < body.length) size += downloadSegment(port, next, body, size);
+                    assertEquals(body.length, size);
+                }
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
     @Test public void udpReusesBoundChannelAndRejectsTruncatedDatagrams() throws Exception {
         start();
         try (DatagramSocket server = datagrams()) {
@@ -173,6 +300,7 @@ public class VpnRelayTest {
             maximum[1471] = 42;
             server.send(new DatagramPacket(maximum, maximum.length, input.getSocketAddress()));
             ByteBuffer first = reply(UDP, port);
+            assertEquals(1, relay.udpDrops());
             assertArrayEquals(maximum, Arrays.copyOfRange(first.array(), 28, first.capacity()));
             assertTrue(relay.trySend(udp(port, PORT, data)));
             DatagramPacket second = receive(server);
@@ -241,9 +369,12 @@ public class VpnRelayTest {
                 assertEquals(1, first.get(40));
                 first.put(40, (byte) 9);
                 clock.set(1_100);
+                relay.setReadPaused(true); // Wake the selector after the clock jump.
                 ByteBuffer retry = reply(TCP, port);
+                assertEquals(1, relay.retransmissions());
                 assertEquals(next, retry.getInt(24));
                 assertEquals(1, retry.get(40));
+                relay.setReadPaused(false);
                 assertTrue(relay.trySend(tcp(port, ISN + 1, next + 3, ACK, 3)));
                 assertEquals(4, reply(TCP, port).get(40));
                 assertTrue(relay.trySend(tcp(port, ISN + 1, next + 6, RST, 3)));
@@ -345,6 +476,8 @@ public class VpnRelayTest {
             for (int i = 0; i < VpnRelay.MAX_PACKETS; i++)
                 assertTrue(relay.trySend(udp(port, PORT, new byte[1472])));
             assertFalse(relay.trySend(udp(port, PORT, new byte[] {5})));
+            assertEquals(VpnRelay.MAX_PACKETS, relay.peakInbox());
+            assertEquals(1, relay.inboxDrops());
             relay.close();
             relay.close();
             resume.countDown();
@@ -372,7 +505,9 @@ public class VpnRelayTest {
             assertThrows(SocketTimeoutException.class, () -> receive(server));
             assertEquals(VpnRelay.MAX_FLOWS, binder.udp.size());
             clock.set(UdpFlow.TIMEOUT_MS + 1_000);
+            relay.setReadPaused(true); // Real select() cannot observe a fake clock jump.
             await(binder::closed);
+            await(() -> relay.udpCount() == 0);
             server.setSoTimeout(3000);
             assertTrue(relay.trySend(udp(port, PORT + 100, new byte[] {3})));
             assertEquals(3, receive(server).getData()[0]);

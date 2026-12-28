@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -43,22 +44,31 @@ public final class VpnRelay implements Closeable {
     // Separate TCP and UDP budgets keep one protocol from starving the other.
     static final int MAX_FLOWS = 64;
     private static final int BATCH = 32;
-    private static final long TICK_MS = 250;
 
     private final Binder binder;
     private final Consumer<byte[]> reply;
     private final Runnable failure;
     private final LongSupplier clock;
     private final ArrayDeque<Ipv4> inbox = new ArrayDeque<>();
+    private final AtomicBoolean readPaused = new AtomicBoolean();
     private final Thread worker;
     private volatile boolean stopped;
     private volatile boolean failed;
     private volatile Selector selector;
 
-    // Only the selector thread mutates the maps and increments the counter.
+    // Only the selector thread owns the maps, the window and the deadline.
     private final Map<Ipv4.Key, Flow> tcpFlows = new HashMap<>();
     private final Map<Ipv4.Key, Flow> udpFlows = new HashMap<>();
+    private int downloadWindow;
+    private long nextMaintenance = Long.MAX_VALUE;
+    private volatile int tcpCount;
+    private volatile int udpCount;
     private volatile long capacityDrops;
+    private volatile long retransmissions;
+    private volatile long udpDrops;
+    // Producers update these two counters under the inbox lock.
+    private volatile int peakInbox;
+    private volatile long inboxDrops;
     private final ByteBuffer scratch = ByteBuffer.allocate(Ipv4.MTU);
 
     public VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure) {
@@ -80,6 +90,31 @@ public final class VpnRelay implements Closeable {
         return capacityDrops;
     }
 
+    public int tcpCount() { return tcpCount; }
+    public int udpCount() { return udpCount; }
+    public int peakInbox() { return peakInbox; }
+    public long inboxDrops() { return inboxDrops; }
+    public long retransmissions() { return retransmissions; }
+
+    /** Full per-socket UDP send queue or oversized incoming datagram. */
+    public long udpDrops() { return udpDrops; }
+
+    void droppedDatagram() { udpDrops++; }
+
+    void retransmit(byte[] packet) {
+        retransmissions++;
+        emit(packet.clone());
+    }
+
+    // The mux may call this on the selector itself, or on the response writer.
+    // Only the selector changes interest sets. Do not block it on the mux.
+    public void setReadPaused(boolean paused) {
+        if (readPaused.getAndSet(paused) != paused && Thread.currentThread() != worker) wake();
+    }
+
+    boolean readPaused() { return readPaused.get(); }
+    int downloadWindow() { return downloadWindow; }
+
     /** Ownership of the exact, unprefixed TUN packet transfers on success only. */
     public boolean trySend(byte[] packet) {
         if (stopped) return false;
@@ -94,11 +129,19 @@ public final class VpnRelay implements Closeable {
             stop(true);
             return false;
         }
+        boolean first;
         synchronized (inbox) {
-            if (stopped || inbox.size() == MAX_PACKETS) return false;
+            if (stopped) return false;
+            if (inbox.size() == MAX_PACKETS) {
+                inboxDrops++;
+                return false;
+            }
+            first = inbox.isEmpty();
             inbox.addLast(input);
+            if (inbox.size() > peakInbox) peakInbox = inbox.size();
         }
-        wake();
+        // A non-empty inbox is drained to empty or followed by selectNow().
+        if (first) wake();
         return true;
     }
 
@@ -144,14 +187,14 @@ public final class VpnRelay implements Closeable {
         try (Selector opened = Selector.open()) {
             selector = opened;
             try {
-                long sweep = now();
                 while (!stopped) {
                     checkValid();
                     long time = now();
-                    if (time >= sweep) {
+                    if (time >= nextMaintenance) {
+                        nextMaintenance = Long.MAX_VALUE;
                         maintain(tcpFlows, time);
                         maintain(udpFlows, time);
-                        sweep = time + TICK_MS;
+                        publishCounts();
                     }
                     // A busy peer cannot starve readable sockets or vice versa.
                     int handled = 0;
@@ -165,8 +208,10 @@ public final class VpnRelay implements Closeable {
                         handled++;
                     }
                     if (stopped) break;
+                    updateTcpReads();
                     if (handled == BATCH) opened.selectNow();
-                    else opened.select(TICK_MS);
+                    else if (nextMaintenance == Long.MAX_VALUE) opened.select();
+                    else opened.select(Math.max(1L, nextMaintenance - now()));
                     for (Iterator<SelectionKey> it = opened.selectedKeys().iterator(); it.hasNext();) {
                         SelectionKey key = it.next();
                         it.remove();
@@ -178,13 +223,14 @@ public final class VpnRelay implements Closeable {
                         } catch (IOException e) {
                             flow.aborted();
                         }
-                        if (!key.isValid()) table(flow.key).remove(flow.key);
+                        updated(flow);
                     }
                 }
             } finally {
                 selector = null;
                 closeFlows(tcpFlows);
                 closeFlows(udpFlows);
+                publishCounts();
             }
         } catch (IOException | RuntimeException e) {
             // The first stop wins. An intentional close never signals failure.
@@ -203,11 +249,38 @@ public final class VpnRelay implements Closeable {
         flows.clear();
     }
 
-    private static void maintain(Map<Ipv4.Key, Flow> flows, long time) throws IOException {
+    private void publishCounts() {
+        tcpCount = tcpFlows.size();
+        udpCount = udpFlows.size();
+        if (tcpCount == 0 && udpCount == 0) nextMaintenance = Long.MAX_VALUE;
+    }
+
+    // One full 60 KiB window fits in the downstream queue. Two such bursts
+    // do not. Never retract data in flight when a second TCP socket arrives.
+    private void updateTcpReads() {
+        int window = readPaused() ? 0 : (tcpFlows.size() == 1 ? 60 : 32) * 1024;
+        if (window == downloadWindow) return;
+        downloadWindow = window;
+        for (Flow flow : tcpFlows.values()) ((TcpFlow) flow).interests();
+    }
+
+    // Keep an early bound on the next timer. Extending a flow deadline may
+    // cause one early sweep, but never a full scan for each packet.
+    private void updated(Flow flow) {
+        if (flow.selection.isValid()) {
+            nextMaintenance = Math.min(nextMaintenance, flow.deadline());
+        } else {
+            table(flow.key).remove(flow.key);
+            publishCounts();
+        }
+    }
+
+    private void maintain(Map<Ipv4.Key, Flow> flows, long time) {
         for (Iterator<Flow> it = flows.values().iterator(); it.hasNext();) {
             Flow flow = it.next();
-            flow.maintain(time);
+            if (flow.deadline() <= time) flow.maintain(time);
             if (!flow.selection.isValid()) it.remove();
+            else nextMaintenance = Math.min(nextMaintenance, flow.deadline());
         }
     }
 
@@ -224,6 +297,7 @@ public final class VpnRelay implements Closeable {
                 }
                 flow = create(packet);
                 flows.put(packet.key, flow);
+                publishCounts();
             }
             flow.input(packet);
         } catch (IOException e) {
@@ -231,7 +305,7 @@ public final class VpnRelay implements Closeable {
             if (flow != null) flow.aborted();
             else if (packet.openingSyn()) emit(packet.key.tcp(0, packet.seq + 1, Ipv4.RST | Ipv4.ACK, 0, null));
         }
-        if (flow != null && !flow.selection.isValid()) flows.remove(packet.key);
+        if (flow != null) updated(flow);
     }
 
     private Flow create(Ipv4 packet) throws IOException {

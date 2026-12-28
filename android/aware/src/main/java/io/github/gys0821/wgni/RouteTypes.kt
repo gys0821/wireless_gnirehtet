@@ -17,6 +17,12 @@ internal interface RouteConnector : Closeable {
     fun trySend(packet: OwnedPacket): Boolean
 }
 
+// Applies only to TCP data reads. Closing a route must always bypass flow control.
+internal interface FlowControlledRoute {
+    fun setReadPaused(paused: Boolean)
+    fun relayStats(): RelayStats? = null
+}
+
 // Never put a network handle, authorization or app identity in an intent,
 // saved view state or history for reapproval. Tokens are compared by identity.
 internal class VpnCandidate

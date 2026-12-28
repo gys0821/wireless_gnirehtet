@@ -1,0 +1,22 @@
+<resources>
+    <string name="perf_show">Show route performance</string>
+    <string name="perf_hide">Hide route performance</string>
+    <string name="perf_packets">%1$s · Packets %2$d</string>
+    <string name="perf_rate">%1$s · %2$d/s</string>
+    <string name="perf_queue">Peak queue %1$d · p95 ≤ %2$d µs</string>
+    <string name="perf_lookup">Owner checks %1$d · p95 ≤ %2$d µs</string>
+    <string name="perf_lookup_rate">%1$s · %2$d/s</string>
+    <string name="perf_sweeps">Flow table cleanups %1$d · p95 ≤ %2$d µs</string>
+    <string name="perf_limits">Flow table full · TCP %1$d · UDP %2$d</string>
+    <string name="perf_write">Peer write p95 ≤ %1$d µs</string>
+    <string name="perf_loss">Full %1$d · Expired %2$d · Rejected %3$d</string>
+    <string name="perf_pauses">TCP read pauses %1$d</string>
+    <string name="perf_tun">TUN busy %1$d · Dropped %2$d</string>
+    <string name="perf_tx">To peer</string>
+    <string name="perf_rx">From peer</string>
+    <string name="perf_other">Unassigned or other</string>
+    <string name="perf_relay">Current VPN relay · TCP %1$d · UDP %2$d</string>
+    <string name="perf_retry">Peak inbox %1$d · Retransmissions %2$d</string>
+    <string name="perf_relay_loss">Drops · Flow limit %1$d · Inbox %2$d · UDP %3$d</string>
+    <string name="perf_note">Since connection. p95 estimates the time within which 95 percent of operations finished. Relay counters reset on VPN recovery.</string>
+</resources>
