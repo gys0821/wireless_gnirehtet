@@ -10,8 +10,7 @@
             android:layout_marginBottom="12dp" android:accessibilityLiveRegion="polite"/>
         <LinearLayout android:id="@+id/timer_duration_fields" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView style="@style/Label" android:text="@string/timer_duration"
-                android:labelFor="@id/timer_minutes"/>
+            <TextView style="@style/Label" android:text="@string/timer_duration"/>
             <LinearLayout android:orientation="horizontal" android:layout_marginTop="8dp"
                 android:layout_width="match_parent" android:layout_height="wrap_content">
                 <Button android:id="@+id/quick_15" style="@style/CodeButton"/>
@@ -46,7 +45,7 @@
             android:fontFamily="monospace" android:textIsSelectable="true"/>
         <TextView android:id="@+id/timer_auto_warning" style="@style/Body" android:layout_marginTop="8dp"
             android:text="@string/timer_auto_warning" android:visibility="gone"/>
-        <TextView style="@style/Label" android:text="@string/timer_pin_label" android:labelFor="@id/timer_pin"
+        <TextView style="@style/Label" android:text="@string/timer_pin_label"
             android:layout_marginTop="14dp"/>
         <EditText android:id="@+id/timer_pin" style="@style/Input"
             android:inputType="numberPassword" android:saveEnabled="false" android:importantForAutofill="no"
