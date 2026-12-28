@@ -22,5 +22,5 @@
     <string name="perf_relay">当前 VPN 中继 · TCP %1$d · UDP %2$d</string>
     <string name="perf_retry">输入峰值 %1$d · 重传 %2$d</string>
     <string name="perf_relay_loss">丢弃 · 连接上限 %1$d · 输入已满 %2$d · 提前限制 %3$d · UDP %4$d</string>
-    <string name="perf_note">统计当前连接。p95 和 p99 分别估算完成 95% 和 99% 操作所需的时间上限。VPN 恢复后中继计数会重置。</string>
+    <string name="perf_note" formatted="false">统计当前连接。p95 和 p99 分别估算完成 95% 和 99% 操作所需的时间上限。VPN 恢复后中继计数会重置。</string>
 </resources>
