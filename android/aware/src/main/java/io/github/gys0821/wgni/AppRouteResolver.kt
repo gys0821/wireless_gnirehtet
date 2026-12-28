@@ -19,22 +19,26 @@ internal class RoutePolicy(
 
     // Only the service main thread changes this gate. A failed check never
     // installs a new UID snapshot into an existing transfer.
-    @Volatile var usable = true
+    // A package check may suspend and then resume this very same policy.
+    // Responses already waiting for a UID must not span that interval.
+    @Volatile var approval: Any? = Any()
         private set
+    val usable get() = approval != null
 
-    fun invalidate() { usable = false }
+    @Synchronized fun invalidate() { approval = null }
 
     fun sameIdentity(fresh: RoutePolicy?) = fresh != null &&
         fresh.identities == identities && fresh.rules == rules
 
     fun resumeVerified(fresh: RoutePolicy?): Boolean {
-        usable = sameIdentity(fresh)
-        return usable
+        val verified = sameIdentity(fresh)
+        synchronized(this) { approval = if (verified) Any() else null }
+        return verified
     }
 
     fun revalidate(resolve: () -> RoutePolicy?): Boolean {
         if (!usable) return false
-        usable = false
+        invalidate()
         val fresh = try { resolve() } catch (_: Exception) { null }
         return resumeVerified(fresh)
     }

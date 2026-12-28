@@ -128,6 +128,13 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
             checkNotNull(tun).write(packet, size)
         }
 
+        // A late UID lookup may finish during a handover. Null denotes a
+        // retired attempt, distinct from EAGAIN on the current descriptor.
+        fun writeReply(packet: ByteArray): Boolean? = synchronized(state) {
+            if (current !== this || output == null || flush != null) return null
+            checkNotNull(tun).write(packet, packet.size)
+        }
+
         override fun close() {
             synchronized(state) {
                 if (current === this) disconnect()

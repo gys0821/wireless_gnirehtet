@@ -1257,4 +1257,155 @@ class FlowClassifierTest {
             r.dropped(5)
         }
     }
+
+    private class Sink : UdpReplySink {
+        val delivered = LinkedBlockingQueue<ByteArray>()
+        override fun write(packet: ByteArray) = delivered.add(packet)
+        override fun completed(packet: ByteArray, written: Boolean) = Unit
+    }
+
+    private fun heldReply(
+        lookupResult: () -> Int = { 10001 },
+        test: (FlowClassifier, CountDownLatch, Sink) -> Unit
+    ) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sink = Sink()
+        router { _, _, _ ->
+            if (calls.incrementAndGet() == 2) {
+                entered.countDown()
+                check(release.await(5, SECONDS))
+                lookupResult()
+            } else 10001
+        }.use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            try {
+                assertTrue(r.accepts(packet(reply = true), 29, vpn, sink))
+                assertTrue(entered.await(2, SECONDS))
+                test(r, release, sink)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun delayedRepliesUseExactFifoCopiesAndCountTheBusySlot() {
+        heldReply { r, release, sink ->
+            val reused = packet(reply = true).copyOf(1500)
+            for (i in 1..256) {
+                reused[28] = i.toByte()
+                assertEquals(i < 256, r.accepts(reused, 29, vpn, sink))
+            }
+            reused.fill(0)
+            release.countDown()
+            repeat(256) { i ->
+                val expected = packet(reply = true).also { it[28] = i.toByte() }
+                assertArrayEquals(expected, sink.delivered.poll(2, SECONDS))
+            }
+            val stats = table.metrics.fromPeer(vpn).sample()
+            assertEquals(256, stats.peak)
+            assertEquals(1L, stats.full)
+            assertEquals(256L, stats.udpOwner.time.count)
+            assertEquals(256L, stats.wait.count)
+            assertEquals(257, calls.get())
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun largeRepliesHitTheByteCapAndExpireWithoutFurtherLookups() {
+        heldReply { r, release, sink ->
+            val large = packet(reply = true).copyOf(65535)
+            ByteBuffer.wrap(large).putShort(2, (-1).toShort()).putShort(24, (large.size - 20).toShort())
+            repeat(5) { assertTrue(r.accepts(large, large.size, vpn, sink)) }
+            assertFalse(r.accepts(large, large.size, vpn, sink))
+            time.set(100_000_000L)
+            release.countDown()
+            r.dropped(6)
+            val stats = table.metrics.fromPeer(vpn).sample()
+            assertEquals(6, stats.peak)
+            assertEquals(1L, stats.full)
+            assertEquals(6L, stats.expired)
+            assertEquals(2, calls.get())
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun resumingTheSamePolicyCannotRevivePendingReplies() {
+        heldReply { r, release, sink ->
+            assertTrue(r.accepts(packet(reply = true), 29, vpn, sink))
+            policy.invalidate()
+            assertTrue(policy.resumeVerified(policy))
+            release.countDown()
+            r.dropped(2)
+            assertEquals(2, calls.get())
+            assertTrue(sink.delivered.isEmpty())
+            assertTrue(r.accepts(packet(reply = true), 29, vpn, sink))
+            assertArrayEquals(packet(reply = true), sink.delivered.poll(2, SECONDS))
+        }
+    }
+
+    @Test fun sameRouteAndUidCannotReviveAReplacedBinding() {
+        heldReply { r, release, sink ->
+            val key = checkNotNull(FlowKey.parse(packet(), 29))
+            val old = checkNotNull(table.flows.current(key))
+            table.flows.remove(key, old)
+            r.send(packet())
+            got(vpn, packet())
+            assertNotSame(old, table.flows.current(key))
+            release.countDown()
+            r.dropped()
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun lateReplyLookupQuarantinesObservedPortReassignment() {
+        heldReply({ 10003 }) { r, release, sink ->
+            time.set(100_000_000L)
+            release.countDown()
+            r.dropped()
+            assertTrue(sink.delivered.isEmpty())
+            r.send(packet())
+            r.dropped(2)
+        }
+    }
+
+    @Test fun closeRetiresQueuedAndInFlightRepliesExactlyOnce() {
+        heldReply { r, release, sink ->
+            repeat(3) { assertTrue(r.accepts(packet(reply = true), 29, vpn, sink)) }
+            r.close()
+            assertEquals(3L, r.discarded)
+            release.countDown()
+            r.dropped(4)
+            assertEquals(2, calls.get())
+            assertTrue(sink.delivered.isEmpty())
+            assertEquals(4L, table.metrics.fromPeer(vpn).sample().rejected)
+        }
+    }
+
+    @Test fun replyWorkerPermissionLossStopsTheTransferOnce() {
+        heldReply({ throw SecurityException() }) { r, release, sink ->
+            assertTrue(r.accepts(packet(reply = true), 29, vpn, sink))
+            release.countDown()
+            assertEquals(Fault.VPN_READ, errors.poll(2, SECONDS))
+            r.dropped(2)
+            assertFalse(r.updatePolicy(replacement()))
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun replyWorkerReportsTunFailureAndStopsTheTransfer() {
+        val failure = object : UdpReplySink {
+            override fun write(packet: ByteArray): Boolean = throw java.io.IOException("write failed")
+            override fun completed(packet: ByteArray, written: Boolean) = error("Unexpected completion")
+        }
+        router().use { r ->
+            r.send(packet())
+            got(vpn, packet())
+            assertTrue(r.accepts(packet(reply = true), 29, vpn, failure))
+            assertEquals(Fault.VPN_WRITE, errors.poll(2, SECONDS))
+            assertFalse(r.updatePolicy(replacement()))
+            assertTrue(errors.isEmpty())
+        }
+    }
 }

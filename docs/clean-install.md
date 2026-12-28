@@ -1,6 +1,6 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 27). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 28). For a [local build](../README.md#build), install the same debug APK on both devices.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 

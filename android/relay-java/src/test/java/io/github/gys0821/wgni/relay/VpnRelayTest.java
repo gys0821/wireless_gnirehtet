@@ -48,13 +48,15 @@ public class VpnRelayTest {
     private static final class FakeBinder implements VpnRelay.Binder {
         volatile boolean valid = true;
         volatile boolean reject;
-        Runnable duringBind = () -> {};
+        volatile Runnable duringBind = () -> {};
+        volatile Runnable duringCheck = () -> {};
         final AtomicInteger checks = new AtomicInteger();
         final List<Socket> tcp = new CopyOnWriteArrayList<>();
         final List<DatagramSocket> udp = new CopyOnWriteArrayList<>();
 
         @Override public boolean valid() {
             checks.incrementAndGet();
+            duringCheck.run();
             return valid;
         }
 
@@ -74,6 +76,32 @@ public class VpnRelayTest {
 
         boolean closed() {
             return tcp.stream().allMatch(Socket::isClosed) && udp.stream().allMatch(DatagramSocket::isClosed);
+        }
+    }
+
+    private static final class Gate implements Runnable, AutoCloseable {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        @Override public void run() {
+            entered.countDown();
+            try {
+                if (!resume.await(10, SECONDS)) throw new IllegalStateException("gate timed out");
+            } catch (InterruptedException error) {
+                throw new AssertionError(error);
+            }
+        }
+
+        void awaitEntry() throws InterruptedException {
+            assertTrue(entered.await(3, SECONDS));
+        }
+
+        void release() {
+            resume.countDown();
+        }
+
+        @Override public void close() {
+            release();
         }
     }
 
@@ -98,6 +126,7 @@ public class VpnRelayTest {
 
     private DatagramSocket datagrams() throws IOException {
         DatagramSocket server = new DatagramSocket(0, local);
+        server.setReceiveBufferSize(1024 * 1024);
         server.setSoTimeout(3000);
         return server;
     }
@@ -533,22 +562,14 @@ public class VpnRelayTest {
         }
     }
 
-    @Test public void saturatedQueueRejectsAndCloseCancelsBehindAnInProgressBind() throws Exception {
-        CountDownLatch entered = new CountDownLatch(1);
-        CountDownLatch resume = new CountDownLatch(1);
-        binder.duringBind = () -> {
-            entered.countDown();
-            try {
-                if (!resume.await(3, SECONDS)) throw new IllegalStateException();
-            } catch (InterruptedException error) {
-                throw new AssertionError(error);
-            }
-        };
-        start();
-        try (DatagramSocket server = datagrams()) {
+    @Test public void saturatedQueueReservesTcpSpaceAndCloseDiscardsAllQueuedPackets() throws Exception {
+        // Hold the selector itself. A bind no longer prevents it draining input.
+        try (DatagramSocket server = datagrams(); Gate paused = new Gate()) {
+            relay = new VpnRelay(binder, packet -> paused.run(), failures::incrementAndGet, clock::get);
             int port = server.getLocalPort();
             assertTrue(relay.trySend(udp(port, PORT, new byte[] {7})));
-            assertTrue(entered.await(3, SECONDS));
+            server.send(receive(server));
+            paused.awaitEntry();
             for (int i = 0; i < VpnRelay.MAX_PACKETS - 8; i++)
                 assertTrue(relay.trySend(udp(port, PORT, new byte[1472])));
             for (int i = 0; i < 8; i++)
@@ -566,7 +587,7 @@ public class VpnRelayTest {
             assertEquals(0, relay.capacityDrops());
             relay.close();
             relay.close();
-            resume.countDown();
+            paused.release();
             assertTrue(relay.awaitStop(3000));
             assertEquals(1, binder.udp.size());
             assertTrue(binder.tcp.isEmpty());
@@ -574,8 +595,300 @@ public class VpnRelayTest {
             assertEquals(0, failures.get());
             server.setSoTimeout(150);
             assertThrows(SocketTimeoutException.class, () -> receive(server));
-        } finally {
-            resume.countDown();
+        }
+    }
+
+    @Test public void revokeAfterRegistrationPreventsTcpConnectAndUdpSend() throws Exception {
+        binder.duringCheck = () -> {
+            if (binder.tcp.stream().anyMatch(socket -> socket.getChannel().isRegistered()) ||
+                    binder.udp.stream().anyMatch(socket -> socket.getChannel().isRegistered())) binder.valid = false;
+        };
+        try (ServerSocket tcp = listener(); DatagramSocket udp = datagrams()) {
+            start();
+            assertTrue(relay.trySend(tcp(tcp.getLocalPort(), ISN, 0, SYN, 1024)));
+            assertTrue(relay.awaitStop(3000));
+            assertFalse(binder.tcp.get(0).isConnected());
+            assertTrue(binder.closed());
+            assertEquals(1, failures.get());
+            binder.valid = true;
+            start();
+            assertTrue(relay.trySend(udp(udp.getLocalPort(), PORT, new byte[] {9})));
+            assertTrue(relay.awaitStop(3000));
+            assertFalse(binder.udp.get(0).isConnected());
+            assertTrue(binder.closed());
+            assertEquals(2, failures.get());
+            tcp.setSoTimeout(150);
+            udp.setSoTimeout(150);
+            assertThrows(SocketTimeoutException.class, tcp::accept);
+            assertThrows(SocketTimeoutException.class, () -> receive(udp));
+            assertTrue(replies.isEmpty());
+        }
+    }
+
+    @Test public void withdrawalAtFinalDeadlineReadPreventsConnect() throws Exception {
+        AtomicInteger registeredReads = new AtomicInteger();
+        // First registered-clock read initializes the flow. The next one
+        // checks the bind deadline immediately before connecting.
+        relay = new VpnRelay(binder, replies::add, failures::incrementAndGet, () -> {
+            if (!binder.tcp.isEmpty() && binder.tcp.get(0).getChannel().isRegistered() &&
+                    registeredReads.incrementAndGet() == 2) binder.valid = false;
+            return clock.get();
+        });
+        try (ServerSocket server = listener()) {
+            assertTrue(relay.trySend(tcp(server.getLocalPort(), ISN, 0, SYN, 32000)));
+            assertTrue(relay.awaitStop(3000));
+            assertEquals(1, failures.get());
+            assertFalse(binder.valid);
+            assertTrue(binder.closed());
+            assertTrue(replies.isEmpty());
+            server.setSoTimeout(150);
+            assertThrows(SocketTimeoutException.class, server::accept);
+        }
+    }
+
+    @Test public void heldBindLeavesEstablishedTcpUploadAckAndDownloadLive() throws Exception {
+        start();
+        try (ServerSocket server = listener(); ServerSocket next = listener(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket remote = server.accept()) {
+                remote.setSoTimeout(3000);
+                int ack = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, ack, ACK, 32000)));
+                binder.duringBind = gate;
+                int second = next.getLocalPort();
+                assertTrue(relay.trySend(tcp(second, ISN, 0, SYN, 32000)));
+                gate.awaitEntry();
+                assertTrue(relay.trySend(tcp(second, ISN, 0, SYN, 32000)));
+                assertTrue(relay.trySend(tcp(port, ISN + 1, ack, ACK | PSH, 32000, (byte) 41)));
+                assertEquals(41, remote.getInputStream().read());
+                assertEquals(ISN + 2, reply(TCP, port).getInt(28));
+                remote.getOutputStream().write(78);
+                assertEquals(78, reply(TCP, port).get(40));
+                assertFalse(binder.tcp.get(1).isConnected());
+                gate.release();
+                try (Socket client = next.accept()) {
+                    assertTrue(client.isConnected());
+                    assertEquals(SYN | ACK, reply(TCP, second).get(33));
+                }
+                assertEquals(2, binder.tcp.size());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void freshUdpJoinsTailWhileOlderDatagramsDrainAndEstablishedSocketProgresses() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT + 1, new byte[] {7})));
+            int livePort = receive(server).getPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {0})));
+            gate.awaitEntry();
+            int limit = VpnRelay.MAX_BIND_DATAGRAMS;
+            for (int i = 1; i <= limit; i++)
+                assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) i})));
+            await(() -> relay.udpDrops() == 1);
+            AtomicBoolean appended = new AtomicBoolean();
+            // Inject into the inbox on the selector immediately after UDP
+            // connect. All 248 old packets must precede fresh same-flow data.
+            binder.duringCheck = () -> {
+                if (binder.udp.get(1).isConnected() && appended.compareAndSet(false, true)) {
+                    assertTrue(relay.trySend(udp(port, PORT + 1, new byte[] {8})));
+                    for (int i = 0; i < 32; i++)
+                        assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) (limit + i)})));
+                }
+            };
+            gate.release();
+            int oldSocketPosition = -1;
+            int expected = 0;
+            for (int i = 0; i < limit + 33; i++) {
+                DatagramPacket packet = receive(server);
+                if (packet.getPort() == livePort) {
+                    assertEquals(8, packet.getData()[0]);
+                    oldSocketPosition = i;
+                } else {
+                    assertEquals((byte) expected++, packet.getData()[0]);
+                }
+            }
+            assertEquals(32, oldSocketPosition);
+            assertEquals(limit + 32, expected);
+            assertEquals(1, relay.udpDrops());
+            assertEquals(2, binder.udp.size());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void withdrawalWhileDrainingStopsRemainingDatagrams() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {0})));
+            gate.awaitEntry();
+            for (int i = 1; i <= VpnRelay.MAX_BIND_DATAGRAMS; i++)
+                assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) i})));
+            await(() -> relay.udpDrops() == 1);
+            AtomicInteger checks = new AtomicInteger();
+            binder.duringCheck = () -> {
+                if (binder.udp.get(0).isConnected() && checks.incrementAndGet() == 40) binder.valid = false;
+            };
+            gate.release();
+            assertTrue(relay.awaitStop(3000));
+            assertTrue(binder.closed());
+            assertEquals(1, failures.get());
+            server.setSoTimeout(150);
+            int n = 0;
+            try {
+                while (true) {
+                    DatagramPacket packet = receive(server);
+                    assertEquals((byte) n++, packet.getData()[0]);
+                }
+            } catch (SocketTimeoutException end) {
+                assertTrue(n > 32 && n <= 40);
+            }
+        }
+    }
+
+    @Test public void heldBindPreservesBoundedUdpOrderAndSeparateProtocolLimits() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); ServerSocket tcpServer = listener(); Gate gate = new Gate()) {
+            binder.duringBind = gate;
+            int port = server.getLocalPort();
+            int tcpPort = tcpServer.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {0})));
+            gate.awaitEntry();
+            for (int i = 1; i <= VpnRelay.MAX_FLOWS; i++)
+                assertTrue(relay.trySend(udp(port, PORT + i, new byte[] {(byte) (i + 64)})));
+            await(() -> relay.capacityDrops() == 1);
+            int firstCount = VpnRelay.MAX_BIND_DATAGRAMS - VpnRelay.MAX_FLOWS + 1;
+            for (int i = 1; i <= firstCount; i++)
+                assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) i})));
+            await(() -> relay.udpDrops() == 1);
+            assertFalse(binder.udp.get(0).isConnected());
+            assertTrue(relay.trySend(tcp(tcpPort, ISN, 0, SYN, 32000)));
+            gate.release();
+            for (int i = 0; i < firstCount; i++)
+                assertEquals((byte) i, receive(server).getData()[0]);
+            for (int i = 1; i < VpnRelay.MAX_FLOWS; i++)
+                assertEquals(i + 64, receive(server).getData()[0]);
+            try (Socket remote = tcpServer.accept()) {
+                assertTrue(remote.isConnected());
+                assertEquals(SYN | ACK, reply(TCP, tcpPort).get(33));
+            }
+            assertEquals(VpnRelay.MAX_FLOWS, binder.udp.size());
+            assertEquals(1, relay.udpDrops());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void closeDoesNotWaitForBindAndNoQueuedSocketOpensAfterClose() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); Gate gate = new Gate()) {
+            binder.duringBind = gate;
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {7})));
+            gate.awaitEntry();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {8})));
+            assertTrue(relay.trySend(tcp(45000, ISN, 0, SYN, 1024)));
+            relay.close();
+            assertTrue(relay.awaitStop(3000));
+            assertFalse(binder.udp.get(0).isConnected());
+            gate.release();
+            await(binder::closed);
+            assertEquals(1, binder.udp.size());
+            assertTrue(binder.tcp.isEmpty());
+            assertTrue(replies.isEmpty());
+            assertEquals(0, failures.get());
+            server.setSoTimeout(150);
+            assertThrows(SocketTimeoutException.class, () -> receive(server));
+        }
+    }
+
+    @Test public void resetCancelsHeldBindAndReplacementCannotInheritTheOldSocket() throws Exception {
+        start();
+        try (ServerSocket server = listener(); DatagramSocket datagrams = datagrams(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            int udpPort = datagrams.getLocalPort();
+            assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {1})));
+            receive(datagrams);
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            gate.awaitEntry();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, RST, 32000)));
+            assertTrue(relay.trySend(tcp(port, ISN + 100, 0, SYN, 32000)));
+            // Same inbox, established UDP as a fence for processing the reset.
+            assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {2})));
+            assertEquals(2, receive(datagrams).getData()[0]);
+            gate.release();
+            try (Socket client = server.accept()) {
+                assertTrue(client.isConnected());
+                assertEquals(ISN + 101, reply(TCP, port).getInt(28));
+            }
+            assertEquals(2, binder.tcp.size());
+            assertTrue(binder.tcp.get(0).isClosed());
+            assertFalse(binder.tcp.get(0).isConnected());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void differentIsnAbortsPendingSynAndRequiresAFreshAttempt() throws Exception {
+        start();
+        try (ServerSocket server = listener(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            gate.awaitEntry();
+            assertTrue(relay.trySend(tcp(port, ISN + 10, 0, SYN, 32000)));
+            ByteBuffer reset = reply(TCP, port);
+            assertEquals(RST | ACK, reset.get(33));
+            assertEquals(ISN + 1, reset.getInt(28));
+            gate.release();
+            await(binder::closed);
+            assertFalse(binder.tcp.get(0).isConnected());
+            assertTrue(relay.trySend(tcp(port, ISN + 10, 0, SYN, 32000)));
+            try (Socket client = server.accept()) {
+                assertTrue(client.isConnected());
+                assertEquals(ISN + 11, reply(TCP, port).getInt(28));
+            }
+            assertEquals(2, binder.tcp.size());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void expiryDiscardsPendingTcpAndAllUdpBeforeLateBindReturns() throws Exception {
+        start();
+        try (ServerSocket server = listener(); DatagramSocket datagrams = datagrams(); Gate gate = new Gate()) {
+            int port = server.getLocalPort();
+            int udpPort = datagrams.getLocalPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            gate.awaitEntry();
+            // Fill the shared pool with three tuples. An unrelated, canceled
+            // pending SYN provides a fence so the inbox has room for part two.
+            int total = VpnRelay.MAX_BIND_DATAGRAMS + 1;
+            for (int i = 0; i < total; i++) {
+                if (i == 128) {
+                    int other = port == 65535 ? port - 1 : port + 1;
+                    assertTrue(relay.trySend(tcp(other, ISN, 0, SYN, 32000)));
+                    assertTrue(relay.trySend(tcp(other, ISN + 1, 0, SYN, 32000)));
+                    assertEquals(RST | ACK, reply(TCP, other).get(33));
+                }
+                assertTrue(relay.trySend(udp(udpPort, PORT + i % 3, new byte[] {(byte) i})));
+            }
+            await(() -> relay.udpDrops() == 1);
+            clock.set(VpnRelay.BIND_MS);
+            relay.setReadPaused(true);
+            assertEquals(RST | ACK, reply(TCP, port).get(33));
+            await(() -> relay.udpDrops() == total);
+            gate.release();
+            await(binder::closed);
+            assertFalse(binder.tcp.get(0).isConnected());
+            assertTrue(binder.udp.isEmpty());
+            assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {99})));
+            assertEquals(99, receive(datagrams).getData()[0]);
+            assertEquals(0, failures.get());
         }
     }
 

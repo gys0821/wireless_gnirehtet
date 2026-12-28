@@ -42,7 +42,7 @@ internal class FlowClassifier(
     private val turns = ArrayDeque<Pending>()
     private var draining = false
     private var inFlight: Pending? = null
-    // Each direction normally has one reader. Racing readers can replace an
+    // The reply workers can race each other when replacing an
     // immutable address pair, but always use the pair for their own key.
     @Volatile private var outgoing: FlowKey.Endpoints? = null
     @Volatile private var incoming: FlowKey.Endpoints? = null
@@ -54,6 +54,7 @@ internal class FlowClassifier(
     private val drops = AtomicLong()
     private val unknown = AtomicLong()
     private val exceptions = AtomicLong()
+    private val replies = UdpReplies(::deliverUdp, { drops.incrementAndGet() }) { stop(Fault.VPN_WRITE, it) }
     val lookupErrors get() = exceptions.get()
     val discarded get() = drops.get()
     val unresolved get() = unknown.get()
@@ -80,6 +81,7 @@ internal class FlowClassifier(
         if (closed || !old.usable || !next.usable || next.requiredKeys != old.requiredKeys) return false
         if (old === next) return true
         old.invalidate()
+        replies.clear()
         flows.policyChanged(old, next)
         var rejected = 0L
         queues.forEach { (key, queue) ->
@@ -338,30 +340,80 @@ internal class FlowClassifier(
         }
     }
 
-    // Recheck the destination owner of delayed UDP responses as well. The
-    // kernel may have reassigned the port before the new app sent a packet.
+    // A STATE frame has already retired the previous epoch in RouteTable.
+    // Remove that route's backlog even if a native lookup has not returned.
+    fun routeChanged(ref: RouteRef) = replies.retire(ref.id)
+
+    private fun matchesOwner(key: FlowKey, binding: RouteFlows.Binding, metrics: PacketMetrics): Boolean {
+        val last = incoming
+        val addresses = if (last?.key == key) last else FlowKey.Endpoints(key).also { incoming = it }
+        val before = System.nanoTime()
+        val current = owner(addresses)
+        metrics.lookup(System.nanoTime() - before, key.protocol)
+        if (current == binding.uid) return true
+        // Even a late result must quarantine an observed owner change.
+        if (current >= 0) flows.checkUdpOwner(key, current)
+        return false
+    }
+
+    private fun deliverUdp(item: UdpReply, metrics: PacketMetrics): Boolean {
+        val snapshot = policy
+        val key = item.key
+        val binding = item.binding
+        fun valid() = !closed && snapshot === policy && snapshot.approval === item.approval &&
+            routes.permits(binding.ref, 17) && flows.current(key) === binding
+        val age = nanoTime() - item.start
+        metrics.waited(age)
+        if (!valid()) return reject(metrics)
+        if (age >= DEADLINE_NS) return expire(metrics)
+        // No locks held across Android IPC. A queued response can never
+        // borrow a later binding, even if its tuple and UID match.
+        if (!matchesOwner(key, binding, metrics)) return reject(metrics)
+        // Same order as updatePolicy and RouteTable.update. Only the single
+        // nonblocking write and binding observation are inside the barrier.
+        val written = synchronized(snapshot) {
+            synchronized(routes) {
+                synchronized(flows) {
+                    if (!valid()) return reject(metrics)
+                    if (nanoTime() - item.start >= DEADLINE_NS) return expire(metrics)
+                    val ok = item.sink.write(item.packet) ?: return reject(metrics)
+                    flows.observe(key, binding, item.packet, reply = true)
+                    ok
+                }
+            }
+        }
+        if (!written) {
+            metrics.tunBusy()
+            metrics.tunLost()
+        }
+        item.sink.completed(item.packet, written)
+        return true
+    }
+
+    private fun expire(metrics: PacketMetrics): Boolean {
+        metrics.expired()
+        return false
+    }
+
+    // Production supplies a TUN sink for UDP. TCP continues on the peer
+    // reader, including the existing bounded EAGAIN retry.
     inline fun accepts(
-        packet: ByteArray, size: Int, ref: RouteRef, deliver: (RouteFlows.Binding) -> Unit = {}
+        packet: ByteArray, size: Int, ref: RouteRef, udp: UdpReplySink? = null,
+        deliver: (RouteFlows.Binding) -> Unit = {}
     ): Boolean {
         val metrics = routes.metrics.fromPeer(ref)
         val snapshot = policy
-        if (closed || !snapshot.usable) return reject(metrics)
+        val approval = snapshot.approval ?: return reject(metrics)
+        if (closed) return reject(metrics)
         val key = FlowKey.parse(packet, size, reply = true) ?: return reject(metrics)
         val binding = flows.current(key) ?: return reject(metrics)
         if (binding.ref != ref || !routes.permits(ref, key.protocol)) return reject(metrics)
         if (key.protocol == 17) {
-            val last = incoming
-            val addresses = if (last?.key == key) last else FlowKey.Endpoints(key).also { incoming = it }
-            val before = System.nanoTime()
-            val current = owner(addresses)
-            metrics.lookup(System.nanoTime() - before, key.protocol)
-            if (current != binding.uid) {
-                if (current >= 0) flows.quarantine(key)
-                return reject(metrics)
-            }
+            if (udp != null) return replies.offer(key, binding, approval, packet, size, nanoTime(), udp, metrics)
+            if (!matchesOwner(key, binding, metrics)) return reject(metrics)
         }
         if (closed || flows.current(key) !== binding || !routes.permits(ref, key.protocol) ||
-            snapshot !== policy || !snapshot.usable) return reject(metrics)
+            snapshot !== policy || approval !== snapshot.approval) return reject(metrics)
         // Keep a reset eligible for the same bounded TUN retry as data.
         // observe checks identity, so an intervening SYN cannot be removed.
         try {
@@ -396,7 +448,8 @@ internal class FlowClassifier(
 
     @Synchronized override fun close() {
         if (closed) return
-        closed = true
+        synchronized(policy) { closed = true }
+        replies.close()
         inFlight = null
         queues.clear()
         turns.clear()

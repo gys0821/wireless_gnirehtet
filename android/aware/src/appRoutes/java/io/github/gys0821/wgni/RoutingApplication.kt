@@ -20,6 +20,7 @@ import java.nio.channels.DatagramChannel
 import java.nio.channels.SocketChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal class RoutingApplication : Application(), AppRoutePlatform {
     private val cm by lazy { requireNotNull(getSystemService(ConnectivityManager::class.java)) }
@@ -396,17 +397,17 @@ internal class VpnEgressMonitor(
         // mux can already be using the same lease and numeric route epoch.
         val permitted = { lease === owner && attemptActive() }
         check(permitted() && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
-        var bindError: VpnBlockReason? = null
+        val bindError = AtomicReference<VpnBlockReason?>()
         val connector = try {
             AndroidVpnConnector(ref, owner.vpn, owner.scope.routes, outside, permitted,
-                { bindError = it }, reply) { retired, broken ->
-                if (broken && fail(permitted, bindError ?: VpnBlockReason.RELAY_FAILURE)) failed()
+                bindError::set, reply) { retired, broken ->
+                if (broken && fail(permitted, bindError.get() ?: VpnBlockReason.RELAY_FAILURE)) failed()
                 synchronized(this) {
                     if (active.remove(retired)) retiredCapacityDrops += retired.capacityDrops
                 }
             }
         } catch (e: Exception) {
-            fail(permitted, bindError ?: VpnBlockReason.OPEN_CONNECTOR)
+            fail(permitted, bindError.get() ?: VpnBlockReason.OPEN_CONNECTOR)
             throw e
         }
         synchronized(this) {

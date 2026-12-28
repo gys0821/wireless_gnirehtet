@@ -12,6 +12,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 // The upstream protocol starts with a 4-byte relay ID, then bare IPv4 packets.
 // Validate lengths before forwarding a peer's stream to the local relay.
@@ -197,7 +198,7 @@ internal class Transfer(
     // packet has been blocked for several seconds.
     @Volatile private var sent = 0L
     @Volatile private var received = 0L
-    @Volatile private var filtered = 0L
+    private val filtered = AtomicLong()
     @Volatile private var dropped = 0L
     @Volatile private var tcpAttempts = 0
     @Volatile private var lastData = Long.MIN_VALUE
@@ -222,7 +223,7 @@ internal class Transfer(
         val now = nowMs()
         fun age(start: Long) = if (start == Long.MIN_VALUE) null else (now - start).coerceAtLeast(0)
         return TrafficSample(
-            sent, received, filtered + (classifier?.discarded ?: 0L) + (mux?.discarded ?: 0L),
+            sent, received, filtered.get() + (classifier?.discarded ?: 0L) + (mux?.discarded ?: 0L),
             dropped, peer?.lastResponseMs(), age(lastData),
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
             ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay(),
@@ -353,6 +354,7 @@ internal class Transfer(
                 receiverGate == null && beforeAttach == null &&
                 (if (host) onRouteRefresh != null else tunnel != null),
             onRouteState = { ref, ready ->
+                classifier?.routeChanged(ref)
                 if (!ended && ref.id == 1) receiverRoutes?.status?.invoke(ready)
             })
         codingHints = stream.codedHints
@@ -651,7 +653,7 @@ internal class Transfer(
                 // A fast loopback reply can arrive before write() returns.
                 codedSender?.observeQuery(buf, n)
                 out.write(buf, 0, n)
-            } else filtered++
+            } else filtered.incrementAndGet()
         }
     }
 
@@ -822,7 +824,7 @@ internal class Transfer(
                     if (routing != null) routing.submit(packet, size)
                     else if (gate == null) forward(packet, size)
                     else gate.submit(packet, size, send, denied)
-                } else filtered++
+                } else filtered.incrementAndGet()
             }
             if (ready != null) {
                 if (ended) return
@@ -833,6 +835,14 @@ internal class Transfer(
         } finally {
             ready?.countDown()
         }
+        val udp = if (routing == null) null else object : UdpReplySink {
+            override fun write(packet: ByteArray) = if (ended) null else attempt.writeReply(packet)
+            override fun completed(packet: ByteArray, written: Boolean) {
+                if (ended) return
+                if (written) dnsMonitor?.observe(packet, packet.size, reply = true)
+                else recordDrop(packet)
+            }
+        }
         activate(id, session)
         val buf = ByteArray(65535)
         while (!ended) {
@@ -841,13 +851,13 @@ internal class Transfer(
             if (ended) return
             if (routing != null) {
                 val ref = checkNotNull(checkNotNull(wire).readRoute)
-                val accepted = routing.accepts(buf, n, ref) { binding ->
+                val accepted = routing.accepts(buf, n, ref, udp) { binding ->
                     if (!ended) {
                         step = Fault.VPN_WRITE
                         deliver(buf, n, binding = binding)
                     }
                 }
-                if (!accepted) filtered++
+                if (!accepted) filtered.incrementAndGet()
                 continue
             }
             val extras = dnsCache?.onReply(buf, n).orEmpty()

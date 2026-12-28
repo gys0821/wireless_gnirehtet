@@ -6,6 +6,7 @@
 package io.github.gys0821.wgni.relay;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
@@ -18,11 +19,12 @@ final class UdpFlow extends Flow {
     private final DatagramChannel channel;
     private ArrayDeque<ByteBuffer> pending;
 
-    UdpFlow(VpnRelay relay, SelectionKey selection, Ipv4.Key key) throws IOException {
+    UdpFlow(VpnRelay relay, SelectionKey selection, Ipv4.Key key, long deadline) throws IOException {
         super(relay, selection, key);
         channel = (DatagramChannel) selection.channel();
-        relay.checkValid();
-        channel.connect(key.address());
+        InetSocketAddress destination = key.address();
+        relay.checkConnect(deadline);
+        channel.connect(destination);
         relay.checkValid();
         selection.interestOps(SelectionKey.OP_READ);
     }

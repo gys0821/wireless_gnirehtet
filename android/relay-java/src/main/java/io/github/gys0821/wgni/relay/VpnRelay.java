@@ -19,15 +19,22 @@ import java.nio.channels.SocketChannel;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
  * One validated VPN route for one epoch. The caller applies the peer and
- * destination policy before enqueueing. All callbacks run on the relay thread.
+ * destination policy before enqueueing. The captured policy is immutable and
+ * any change must invalidate the binder. Only binding runs off the selector.
+ * The selector owns connections, packet order and reply/failure callbacks.
  * A reply is a fresh IPv4 packet, ready to pass to a non-blocking queue.
  */
 public final class VpnRelay implements Closeable {
@@ -45,6 +52,25 @@ public final class VpnRelay implements Closeable {
     // Separate TCP and UDP budgets keep one protocol from starving the other.
     static final int MAX_FLOWS = 64;
     private static final int BATCH = 32;
+    static final long BIND_MS = 2000;
+    // One SYN per reserved TCP slot. Share one inbox-sized UDP allowance
+    // across all pending binds, including the socket being drained.
+    static final int MAX_BIND_DATAGRAMS = MAX_PACKETS - TCP_RESERVE;
+
+    // One outstanding job per relay. A replacement epoch can start while a
+    // canceled native bind unwinds, without accumulating threads on retries.
+    private static final ThreadPoolExecutor BINDERS = binders();
+
+    private static ThreadPoolExecutor binders() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(2), job -> {
+                    Thread thread = new Thread(job, "WGNI VPN bind");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     private final Binder binder;
     private final Consumer<byte[]> reply;
@@ -60,6 +86,14 @@ public final class VpnRelay implements Closeable {
     // Only the selector thread owns the maps, the window and the deadline.
     private final Map<Ipv4.Key, Flow> tcpFlows = new HashMap<>();
     private final Map<Ipv4.Key, Flow> udpFlows = new HashMap<>();
+    private final LinkedHashMap<Ipv4.Key, Binding> waiting = new LinkedHashMap<>();
+    private Binding binding;
+    private int pendingTcp;
+    private int pendingUdp;
+    private int extraPackets;
+    private Flow draining;
+    private ArrayDeque<Ipv4> datagrams = new ArrayDeque<>(0);
+    private long drainDeadline;
     private int downloadWindow;
     private long nextMaintenance = Long.MAX_VALUE;
     private volatile int tcpCount;
@@ -100,7 +134,7 @@ public final class VpnRelay implements Closeable {
     public long inboxLimited() { return inboxLimited; }
     public long retransmissions() { return retransmissions; }
 
-    /** Full per-socket UDP send queue or oversized incoming datagram. */
+    /** UDP overflow, expired preparation or oversized incoming datagram. */
     public long udpDrops() { return udpDrops; }
 
     void droppedDatagram() { udpDrops++; }
@@ -178,7 +212,7 @@ public final class VpnRelay implements Closeable {
     }
 
     void checkValid() {
-        if (stopped || !binder.valid()) throw new IllegalStateException();
+        if (!binder.valid() || stopped) throw new IllegalStateException();
     }
 
     void emit(byte[] packet) {
@@ -197,9 +231,16 @@ public final class VpnRelay implements Closeable {
                 while (!stopped) {
                     checkValid();
                     maintainIfDue();
-                    // A busy peer cannot starve readable sockets or vice versa.
+                    // Give a newly bound UDP socket at most one batch, then
+                    // service existing traffic in both directions. Even if all
+                    // new input joins the same FIFO it must shrink each turn.
+                    int budget = BATCH;
+                    if (draining != null) {
+                        drainDatagrams();
+                        budget = BATCH / 2;
+                    }
                     int handled = 0;
-                    while (handled < BATCH && !stopped) {
+                    while (handled < budget && !stopped) {
                         Ipv4 packet;
                         synchronized (inbox) {
                             packet = inbox.pollFirst();
@@ -209,8 +250,10 @@ public final class VpnRelay implements Closeable {
                         handled++;
                     }
                     if (stopped) break;
+                    serviceBindings();
+                    if (stopped) break;
                     updateTcpReads();
-                    if (handled == BATCH) opened.selectNow();
+                    if (handled == budget || draining != null) opened.selectNow();
                     else if (nextMaintenance == Long.MAX_VALUE) opened.select();
                     else opened.select(Math.max(1L, nextMaintenance - now()));
                     for (Iterator<SelectionKey> it = opened.selectedKeys().iterator(); it.hasNext();) {
@@ -229,6 +272,12 @@ public final class VpnRelay implements Closeable {
                 }
             } finally {
                 selector = null;
+                for (Binding pending : waiting.values()) pending.cancel();
+                waiting.clear();
+                draining = null;
+                datagrams.clear();
+                if (binding != null) BINDERS.remove(binding);
+                binding = null;
                 closeFlows(tcpFlows);
                 closeFlows(udpFlows);
                 publishCounts();
@@ -253,7 +302,7 @@ public final class VpnRelay implements Closeable {
     private void publishCounts() {
         tcpCount = tcpFlows.size();
         udpCount = udpFlows.size();
-        if (tcpCount == 0 && udpCount == 0) nextMaintenance = Long.MAX_VALUE;
+        if (tcpCount == 0 && udpCount == 0 && waiting.isEmpty()) nextMaintenance = Long.MAX_VALUE;
     }
 
     // One full 60 KiB window fits in the downstream queue. Two such bursts
@@ -280,6 +329,17 @@ public final class VpnRelay implements Closeable {
         long time = now();
         if (time < nextMaintenance) return;
         nextMaintenance = Long.MAX_VALUE;
+        // Identical timeouts and insertion order let us stop at the first live job.
+        for (Iterator<Binding> it = waiting.values().iterator(); it.hasNext();) {
+            Binding job = it.next();
+            if (job.deadline > time) {
+                nextMaintenance = job.deadline;
+                break;
+            }
+            it.remove();
+            release(job);
+            reject(job);
+        }
         maintain(tcpFlows, time);
         maintain(udpFlows, time);
         publishCounts();
@@ -298,57 +358,232 @@ public final class VpnRelay implements Closeable {
         checkValid();
         Map<Ipv4.Key, Flow> flows = table(packet.key);
         Flow flow = flows.get(packet.key);
-        try {
-            if (flow == null) {
-                if (packet.key.protocol == Ipv4.TCP && !packet.openingSyn()) return;
-                if (flows.size() >= MAX_FLOWS) {
-                    // A bind earlier in this batch can cross a deadline. Only
-                    // reclaim expired sockets, preserving every live endpoint.
-                    maintainIfDue();
-                    if (flows.size() >= MAX_FLOWS) {
-                        capacityDrops++;
-                        return;
-                    }
-                }
-                flow = create(packet);
-                flows.put(packet.key, flow);
-                publishCounts();
+        if (flow != null) {
+            if (flow == draining) {
+                if (datagramsFull()) droppedDatagram();
+                else datagrams.addLast(packet);
+                return;
             }
-            flow.input(packet);
+            try {
+                flow.input(packet);
+            } catch (IOException e) {
+                flow.aborted();
+            }
+            updated(flow);
+            return;
+        }
+        boolean tcp = packet.key.protocol == Ipv4.TCP;
+        Binding job = waiting.get(packet.key);
+        if (job != null) {
+            if (tcp) {
+                // There is no SYN-ACK yet. Retransmitted SYNs need no second
+                // socket. A reset or different ISN invalidates the old job.
+                if ((packet.flags & Ipv4.RST) != 0 ||
+                        ((packet.flags & Ipv4.SYN) != 0 && packet.seq != job.first.seq)) {
+                    waiting.remove(packet.key);
+                    release(job);
+                    job.cancel();
+                    if ((packet.flags & Ipv4.RST) == 0) reset(job.first);
+                }
+            } else if (datagramsFull()) {
+                droppedDatagram();
+            } else {
+                job.extra.addLast(packet);
+                extraPackets++;
+            }
+            return;
+        }
+        if (tcp && !packet.openingSyn()) return;
+        if (flows.size() + (tcp ? pendingTcp : pendingUdp) >= MAX_FLOWS) {
+            // A batch can cross a deadline. Never evict a live endpoint.
+            maintainIfDue();
+            if (flows.size() + (tcp ? pendingTcp : pendingUdp) >= MAX_FLOWS) {
+                capacityDrops++;
+                return;
+            }
+        }
+        if (!tcp && datagramsFull()) {
+            droppedDatagram();
+            return;
+        }
+        job = new Binding(packet);
+        waiting.put(packet.key, job);
+        if (tcp) pendingTcp++;
+        else pendingUdp++;
+        nextMaintenance = Math.min(nextMaintenance, job.deadline);
+    }
+
+    private boolean datagramsFull() {
+        return pendingUdp + extraPackets + datagrams.size() >= MAX_BIND_DATAGRAMS;
+    }
+
+    private void drainDatagrams() {
+        if (draining.selection.isValid() && now() < drainDeadline) {
+            try {
+                for (int i = 0; i < BATCH && !datagrams.isEmpty(); i++) {
+                    draining.input(datagrams.getFirst());
+                    datagrams.removeFirst();
+                }
+            } catch (IOException e) {
+                draining.aborted();
+            }
+            updated(draining);
+            if (draining.selection.isValid() && !datagrams.isEmpty()) return;
+        }
+        udpDrops += datagrams.size();
+        datagrams.clear();
+        draining = null;
+    }
+
+    private void release(Binding job) {
+        if (job.tcp) pendingTcp--;
+        else pendingUdp--;
+        extraPackets -= job.extra.size();
+    }
+
+    private void reset(Ipv4 packet) {
+        emit(packet.key.tcp(0, packet.seq + 1, Ipv4.RST | Ipv4.ACK, 0, null));
+    }
+
+    private void reject(Binding job) {
+        if (!job.tcp) udpDrops += 1 + job.extra.size();
+        job.cancel();
+        if (job.tcp) reset(job.first);
+    }
+
+    // Drain at most one completed job per turn, then run the normal selector
+    // cycle even if many new destinations are waiting.
+    private void serviceBindings() {
+        if (binding != null) {
+            if (!binding.done || (!binding.tcp && draining != null)) return;
+            Binding job = binding;
+            binding = null;
+            if (waiting.remove(job.first.key, job)) {
+                release(job);
+                attach(job);
+            }
+        }
+        if (stopped || waiting.isEmpty()) return;
+        binding = waiting.values().iterator().next();
+        try {
+            BINDERS.execute(binding);
+        } catch (RejectedExecutionException e) {
+            // Never run a bind on the selector and never connect unbound.
+            stop(true);
+        }
+    }
+
+    private void attach(Binding job) {
+        SelectableChannel channel = job.prepared;
+        job.prepared = null; // Ownership has transferred to the selector.
+        Flow flow = null;
+        boolean attached = false;
+        try {
+            checkValid();
+            if (channel == null || job.deadline <= now()) {
+                reject(job);
+                return;
+            }
+            SelectionKey selection = channel.register(selector, 0);
+            Ipv4 packet = job.first;
+            flow = job.tcp ? new TcpFlow(this, selection, packet)
+                    : new UdpFlow(this, selection, packet.key, job.deadline);
+            selection.attach(flow);
+            table(packet.key).put(packet.key, flow);
+            attached = true;
+            publishCounts();
+            if (job.tcp) ((TcpFlow) flow).connect(job.deadline);
+            else {
+                draining = flow;
+                drainDeadline = job.deadline;
+                datagrams = job.extra;
+                datagrams.addFirst(packet);
+            }
         } catch (IOException e) {
             // A destination failure is local to that 5-tuple.
             if (flow != null) flow.aborted();
-            else if (packet.openingSyn()) emit(packet.key.tcp(0, packet.seq + 1, Ipv4.RST | Ipv4.ACK, 0, null));
+            else reject(job);
+        } finally {
+            // A failed constructor/registration has no map owner to close it.
+            // An unchecked failure after attachment also closes the entire map.
+            if (!attached) discard(channel);
+            else updated(flow);
         }
-        if (flow != null) updated(flow);
     }
 
-    private Flow create(Ipv4 packet) throws IOException {
-        boolean tcp = packet.key.protocol == Ipv4.TCP;
-        checkValid();
-        SelectableChannel channel = tcp ? SocketChannel.open() : DatagramChannel.open();
-        boolean attached = false;
+    private static void discard(SelectableChannel channel) {
+        if (channel == null) return;
         try {
-            channel.configureBlocking(false);
+            channel.close();
+        } catch (IOException ignored) { }
+    }
+
+    void checkConnect(long deadline) throws IOException {
+        long time = now();
+        checkValid();
+        if (time >= deadline) throw new IOException("VPN socket preparation expired");
+    }
+
+    private final class Binding implements Runnable {
+        final Ipv4 first;
+        final boolean tcp;
+        final long deadline = now() + BIND_MS;
+        final ArrayDeque<Ipv4> extra = new ArrayDeque<>(0); // selector only
+        private volatile boolean canceled;
+        volatile boolean done;
+        private SelectableChannel prepared;
+
+        Binding(Ipv4 packet) {
+            first = packet;
+            tcp = first.key.protocol == Ipv4.TCP;
+        }
+
+        // Never close a descriptor under a native bind. The worker closes it
+        // on return unless ownership has already transferred to the selector.
+        synchronized void cancel() {
+            canceled = true;
+            discard(prepared);
+            prepared = null;
+            extra.clear();
+        }
+
+        private boolean live() {
+            if (canceled || stopped) return false;
             checkValid();
+            return !canceled && !stopped && now() < deadline;
+        }
+
+        @Override public void run() {
+            SelectableChannel channel = null;
             try {
-                if (tcp) binder.bind(((SocketChannel) channel).socket());
-                else binder.bind(((DatagramChannel) channel).socket());
-            } catch (IOException | RuntimeException e) {
-                // Never turn a binding error into an ordinary destination error.
-                throw new IllegalStateException();
-            }
-            checkValid();
-            SelectionKey selection = channel.register(selector, 0);
-            Flow flow = tcp ? new TcpFlow(this, selection, packet) : new UdpFlow(this, selection, packet.key);
-            selection.attach(flow);
-            attached = true;
-            return flow;
-        } finally {
-            if (!attached) {
+                if (!live()) return;
+                channel = tcp ? SocketChannel.open() : DatagramChannel.open();
+                channel.configureBlocking(false);
+                if (!live()) return;
                 try {
-                    channel.close();
-                } catch (IOException ignored) { }
+                    if (tcp) binder.bind(((SocketChannel) channel).socket());
+                    else binder.bind(((DatagramChannel) channel).socket());
+                } catch (IOException e) {
+                    // A binding failure invalidates this epoch, even for UDP.
+                    throw new IllegalStateException(e);
+                }
+                if (!live()) return;
+                synchronized (this) {
+                    if (!canceled && !stopped) {
+                        prepared = channel;
+                        channel = null;
+                    }
+                }
+            } catch (IOException ignored) {
+                // Opening failed before binding. Fail just this destination.
+            } catch (RuntimeException e) {
+                discard(channel);
+                channel = null;
+                stop(true);
+            } finally {
+                discard(channel);
+                done = true;
+                wake();
             }
         }
     }

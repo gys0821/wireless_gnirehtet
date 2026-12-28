@@ -591,4 +591,37 @@ class AppRoutesTransferTest {
             assertTrue(tun.incoming.isEmpty())
         }
     }
+
+    @Test fun heldVpnReplyDoesNotDelayBlockedDirectTrafficOrFreshApproval() {
+        connected(routed = true) { peer, relay ->
+            assertFalse(readiness.next())
+            val old = enableVpn()
+            tun.send(packet(34000))
+            assertArrayEquals(packet(34000), old.incoming.next())
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            sharedPortOwner = {
+                entered.countDown()
+                check(release.await(8, SECONDS))
+                10101
+            }
+            try {
+                old.reply(packet(34000, reply = true))
+                assertTrue(entered.await(2, SECONDS))
+                checkNotNull(vpn.change)(false)
+                assertFalse(readiness.next())
+                direct(relay, 31001, tcp = true)
+                direct(relay, 31002)
+                val fresh = enableVpn()
+                assertTrue(fresh.ref.epoch > old.ref.epoch)
+                selected(fresh, 32001)
+            } finally {
+                release.countDown()
+            }
+            val deadline = System.nanoTime() + SECONDS.toNanos(2)
+            while (peer.sample().filtered < 1L && System.nanoTime() < deadline) Thread.sleep(2)
+            assertEquals(1L, peer.sample().filtered)
+            assertTrue(tun.incoming.isEmpty())
+        }
+    }
 }

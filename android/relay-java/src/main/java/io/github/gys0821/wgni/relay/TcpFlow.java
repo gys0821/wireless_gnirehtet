@@ -7,6 +7,7 @@
 package io.github.gys0821.wgni.relay;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
@@ -43,7 +44,6 @@ final class TcpFlow extends Flow {
     private int sendNext = RANDOM.nextInt();
     private int acknowledged = sendNext;
     private int peerWindow;
-    private boolean initiated;
     private boolean established;
     private boolean pendingFin;
     private boolean uploadEnded;
@@ -60,16 +60,16 @@ final class TcpFlow extends Flow {
         mss = first.peerMss();
     }
 
+    void connect(long deadline) throws IOException {
+        InetSocketAddress destination = key.address();
+        relay.checkConnect(deadline);
+        boolean connected = channel.connect(destination);
+        relay.checkValid();
+        if (connected) send(SYN | ACK, null);
+        interests();
+    }
+
     @Override void input(Ipv4 packet) throws IOException {
-        if (!initiated) {
-            initiated = true;
-            relay.checkValid();
-            boolean connected = channel.connect(key.address());
-            relay.checkValid();
-            if (connected) send(SYN | ACK, null);
-            interests();
-            return;
-        }
         if ((packet.flags & RST) != 0) {
             close();
             return;
