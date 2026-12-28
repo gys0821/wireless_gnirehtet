@@ -4,12 +4,16 @@
     <string name="perf_packets">%1$s · %2$d 个包</string>
     <string name="perf_rate">%1$s · %2$d 个/秒</string>
     <string name="perf_queue">队列峰值 %1$d · p95 ≤ %2$d µs</string>
+    <string name="perf_flow_queue">单个连接的队列峰值 %1$d · p95 ≤ %2$d µs</string>
     <string name="perf_lookup">所有者查询 %1$d 次 · p95 ≤ %2$d µs</string>
     <string name="perf_lookup_rate">%1$s · 每秒 %2$d 次</string>
+    <string name="perf_lookup_tcp">新 TCP 连接 %1$d 次 · p99 ≤ %2$d µs</string>
+    <string name="perf_lookup_udp">UDP %1$d 次 · p99 ≤ %2$d µs</string>
+    <string name="perf_lookup_slow">超过 5 ms %1$d 次 · 超过 20 ms %2$d 次 · 超过 100 ms %3$d 次</string>
     <string name="perf_sweeps">连接表清理 %1$d 次 · p95 ≤ %2$d µs</string>
     <string name="perf_limits">连接表已满 · TCP %1$d · UDP %2$d</string>
     <string name="perf_write">设备间写入 p95 ≤ %1$d µs</string>
-    <string name="perf_loss">已满 %1$d · 过期 %2$d · 拒绝 %3$d</string>
+    <string name="perf_loss">已满 %1$d · 提前限制 %2$d · 过期 %3$d · 拒绝 %4$d</string>
     <string name="perf_pauses">TCP 暂停读取 %1$d 次</string>
     <string name="perf_tun">TUN 忙碌 %1$d · 丢弃 %2$d</string>
     <string name="perf_tx">发往对端</string>
@@ -17,6 +21,6 @@
     <string name="perf_other">未分配或其他路径</string>
     <string name="perf_relay">当前 VPN 中继 · TCP %1$d · UDP %2$d</string>
     <string name="perf_retry">输入峰值 %1$d · 重传 %2$d</string>
-    <string name="perf_relay_loss">丢弃 · 连接上限 %1$d · 输入已满 %2$d · UDP %3$d</string>
-    <string name="perf_note">统计当前连接。p95 估算完成 95% 操作所需的时间上限。VPN 恢复后中继计数会重置。</string>
+    <string name="perf_relay_loss">丢弃 · 连接上限 %1$d · 输入已满 %2$d · 提前限制 %3$d · UDP %4$d</string>
+    <string name="perf_note">统计当前连接。p95 和 p99 分别估算完成 95% 和 99% 操作所需的时间上限。VPN 恢复后中继计数会重置。</string>
 </resources>

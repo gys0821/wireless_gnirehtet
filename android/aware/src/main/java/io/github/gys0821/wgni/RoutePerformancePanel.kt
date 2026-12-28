@@ -49,6 +49,13 @@ internal class RoutePerformancePanel(private val screen: DiagnosticsActivity) {
     private fun format(now: PerformanceSample): String = with(screen) {
         val before = baseline?.takeIf { now.time - it.time in 250_000_000L..5_000_000_000L }
         val lines = mutableListOf<String>()
+        fun lookup(label: Int, checks: LookupStats) {
+            if (checks.time.count == 0L) return
+            lines += getString(label, checks.time.count, checks.time.p99Us)
+            if (checks.over5Ms > 0) lines += getString(R.string.perf_lookup_slow,
+                checks.over5Ms, checks.over20Ms, checks.over100Ms)
+        }
+        val queue = if (Link.provider == false) R.string.perf_flow_queue else R.string.perf_queue
         fun path(name: Int, path: Directions, old: Directions?) {
             fun direction(label: Int, data: PacketStats, prior: PacketStats?) {
                 val total = getString(R.string.perf_packets, getString(label), data.packets)
@@ -57,7 +64,7 @@ internal class RoutePerformancePanel(private val screen: DiagnosticsActivity) {
                     getString(R.string.perf_rate, total, rate)
                 }
                 if (data.wait.count > 0 || data.peak > 0) {
-                    lines += getString(R.string.perf_queue, data.peak, data.wait.p95Us)
+                    lines += getString(queue, data.peak, data.wait.p95Us)
                 }
                 if (data.owner.count > 0) {
                     val checks = getString(R.string.perf_lookup, data.owner.count, data.owner.p95Us)
@@ -65,10 +72,12 @@ internal class RoutePerformancePanel(private val screen: DiagnosticsActivity) {
                         val rate = (data.owner.count - prior.owner.count) * 1_000_000_000L / (now.time - before.time)
                         getString(R.string.perf_lookup_rate, checks, rate)
                     }
+                    lookup(R.string.perf_lookup_tcp, data.tcpOwner)
+                    lookup(R.string.perf_lookup_udp, data.udpOwner)
                 }
                 if (data.write.count > 0) lines += getString(R.string.perf_write, data.write.p95Us)
                 if (data.overflow + data.expired + data.rejected > 0) {
-                    lines += getString(R.string.perf_loss, data.overflow, data.expired, data.rejected)
+                    lines += getString(R.string.perf_loss, data.full, data.limited, data.expired, data.rejected)
                 }
                 if (data.pauses > 0) lines += getString(R.string.perf_pauses, data.pauses)
                 if (data.tunBusy > 0) lines += getString(R.string.perf_tun, data.tunBusy, data.tunLost)
@@ -92,7 +101,8 @@ internal class RoutePerformancePanel(private val screen: DiagnosticsActivity) {
         now.relay?.let {
             lines += getString(R.string.perf_relay, it.tcp, it.udp)
             lines += getString(R.string.perf_retry, it.peak, it.retransmissions)
-            lines += getString(R.string.perf_relay_loss, it.capacityDrops, it.inboxDrops, it.udpDrops)
+            lines += getString(R.string.perf_relay_loss, it.capacityDrops, it.inboxDrops - it.inboxLimited,
+                it.inboxLimited, it.udpDrops)
             lines += ""
         }
         lines += getString(R.string.perf_note)

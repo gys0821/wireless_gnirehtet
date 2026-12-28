@@ -549,16 +549,27 @@ public class VpnRelayTest {
             int port = server.getLocalPort();
             assertTrue(relay.trySend(udp(port, PORT, new byte[] {7})));
             assertTrue(entered.await(3, SECONDS));
-            for (int i = 0; i < VpnRelay.MAX_PACKETS; i++)
+            for (int i = 0; i < VpnRelay.MAX_PACKETS - 8; i++)
                 assertTrue(relay.trySend(udp(port, PORT, new byte[1472])));
+            for (int i = 0; i < 8; i++)
+                assertFalse(relay.trySend(udp(port, PORT + i, new byte[] {5})));
+            assertEquals(248, relay.peakInbox());
+            assertEquals(8, relay.inboxLimited());
+            assertEquals(8, relay.inboxDrops());
+            for (int i = 0; i < 8; i++)
+                assertTrue(relay.trySend(tcp(45000 + i, ISN, 0, SYN, 1024)));
+            assertFalse(relay.trySend(tcp(45008, ISN, 0, SYN, 1024)));
             assertFalse(relay.trySend(udp(port, PORT, new byte[] {5})));
             assertEquals(VpnRelay.MAX_PACKETS, relay.peakInbox());
-            assertEquals(1, relay.inboxDrops());
+            assertEquals(8, relay.inboxLimited());
+            assertEquals(10, relay.inboxDrops());
+            assertEquals(0, relay.capacityDrops());
             relay.close();
             relay.close();
             resume.countDown();
             assertTrue(relay.awaitStop(3000));
             assertEquals(1, binder.udp.size());
+            assertTrue(binder.tcp.isEmpty());
             assertTrue(binder.closed());
             assertEquals(0, failures.get());
             server.setSoTimeout(150);

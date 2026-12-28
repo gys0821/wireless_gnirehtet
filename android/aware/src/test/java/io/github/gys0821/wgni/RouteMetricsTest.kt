@@ -26,7 +26,7 @@ class RouteMetricsTest {
         metrics.fromPeer(null).waited(0)
         metrics.toPeer(RouteRef(7, 1)).lookup(Long.MAX_VALUE)
         val first = metrics.sample()
-        assertEquals(Timing(20, 64), first.direct.toPeer.owner)
+        assertEquals(Timing(20, 64, 128), first.direct.toPeer.owner)
         assertEquals(8, first.direct.toPeer.peak)
         assertEquals(1L, first.direct.toPeer.rejected)
         assertEquals(1L, first.direct.toPeer.overflow)
@@ -41,6 +41,45 @@ class RouteMetricsTest {
         assertNotSame(first.attempt, RouteMetrics().sample().attempt)
     }
 
+    @Test fun lookupCutoffsUseExactDurationsAndPercentilesMergeBothProtocols() {
+        val metrics = RouteMetrics()
+        val ref = RouteRef(1, 2)
+        val out = metrics.toPeer(ref)
+        repeat(94) { out.lookup(1_000, 6) }
+        repeat(4) { out.lookup(1_001, 6) }
+        out.lookup(9_000, 6)
+        out.lookup(101_000_000, 6)
+        for (ms in listOf(5L, 20L, 100L)) {
+            out.lookup(ms * 1_000_000, 17)
+            out.lookup(ms * 1_000_000 + 1, 17)
+        }
+        metrics.fromPeer(ref).lookup(20_000_000, 17)
+        val vpn = metrics.sample().vpn
+        assertEquals(LookupStats(Timing(100, 2, 16), 1, 1, 1), vpn.toPeer.tcpOwner)
+        assertEquals(LookupStats(Timing(6, 131072), 5, 3, 1), vpn.toPeer.udpOwner)
+        assertEquals(Timing(106, 8192, 131072), vpn.toPeer.owner)
+        assertEquals(LookupStats(Timing(1, 32768), 1, 0, 0), vpn.fromPeer.udpOwner)
+        assertEquals(0L, vpn.fromPeer.tcpOwner.time.count)
+    }
+
+    @Test fun earlyLimitsAndFullDropsRemainDistinctWithoutChangingPeakOrTotal() {
+        val meter = PacketMetrics()
+        meter.queued(56)
+        repeat(2) { meter.limited() }
+        val early = meter.sample()
+        assertEquals(56, early.peak)
+        assertEquals(2L, early.overflow)
+        assertEquals(2L, early.limited)
+        assertEquals(0L, early.full)
+        meter.queued(64)
+        meter.overflow()
+        val full = meter.sample()
+        assertEquals(64, full.peak)
+        assertEquals(3L, full.overflow)
+        assertEquals(2L, full.limited)
+        assertEquals(1L, full.full)
+    }
+
     @Test fun trafficAndPeaksSurviveConcurrentSamplingAndEpochChanges() {
         val routes = RouteTable(listOf(RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3)))
         val ref = RouteRef(1, 2)
@@ -52,6 +91,7 @@ class RouteMetricsTest {
                         val meter = routes.metrics.toPeer(ref)
                         meter.queued(worker)
                         meter.wrote(2001)
+                        meter.lookup(2001, if (worker == 1) 6 else 17)
                         routes.count(ref, sent = 50)
                         if (it % 40 == 0) routes.metrics.sample()
                     }
@@ -64,6 +104,9 @@ class RouteMetricsTest {
             assertEquals(3000L, now.vpn.toPeer.packets)
             assertEquals(3, now.vpn.toPeer.peak)
             assertEquals(Timing(3000, 4), now.vpn.toPeer.write)
+            assertEquals(Timing(3000, 4), now.vpn.toPeer.owner)
+            assertEquals(1000L, now.vpn.toPeer.tcpOwner.time.count)
+            assertEquals(2000L, now.vpn.toPeer.udpOwner.time.count)
             assertEquals(0L, now.direct.toPeer.packets)
         } finally {
             workers.shutdownNow()

@@ -23,6 +23,7 @@ internal class RelayMux(
 ) : Closeable {
     private companion object {
         const val LIMIT = 64
+        const val TCP_RESERVE = 8
         const val MIXED_HIGH = 56
         const val MIXED_LOW = 48
         const val HIGH_PACKETS = 48
@@ -147,7 +148,10 @@ internal class RelayMux(
         // Binding can call Android services. Keep the shared response writer
         // available for the other routes while a connector is opening.
         try {
-            slot.output.execute { open(slot, opener, revision, ref) }
+            synchronized(slot.output) {
+                if (closed || slot.revision != revision) return
+                slot.output.execute { open(slot, opener, revision, ref) }
+            }
         } catch (_: RejectedExecutionException) {
             // Closed during admission. The route is still blocked.
         }
@@ -178,8 +182,9 @@ internal class RelayMux(
         val old = synchronized(this) {
             if (expected != null && slot.active?.ref != expected) return
             slot.revision++
-            slot.output.queue.clear()
-            val connector = slot.detach() ?: return
+            val connector = slot.detach()
+            synchronized(slot.output) { slot.output.queue.clear() }
+            if (connector == null) return
             schedule { state(advance(slot), false) }
             connector
         }
@@ -191,9 +196,9 @@ internal class RelayMux(
         drops.incrementAndGet()
     }
 
-    private fun overflow(meter: PacketMetrics) {
-        meter.queued(LIMIT)
-        meter.overflow()
+    private fun overflow(meter: PacketMetrics, depth: Int) {
+        meter.queued(depth)
+        if (depth < LIMIT) meter.limited() else meter.overflow()
         drops.incrementAndGet()
     }
 
@@ -207,34 +212,54 @@ internal class RelayMux(
             reject(meter)
             return
         }
-        val data = packet.copyOf(size)
-        val started = System.nanoTime()
-        try {
-            slot.output.execute {
-                meter.waited(System.nanoTime() - started)
-                if (closed || slot.active !== connector || !routes.permits(ref, key.protocol)) {
-                    reject(meter)
-                    return@execute
-                }
-                val binding = flows.admit(key, data, ref, -1)
-                if (binding == null) {
-                    reject(meter)
-                    return@execute
-                }
-                try {
-                    // Register before handoff, including for synchronous replies.
-                    if (closed || slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
-                        flows.rejected(key, binding, data)
-                        reject(meter)
-                    } else flows.observe(key, binding, data, reply = false)
-                } catch (e: Exception) {
-                    if (closed || slot.active !== connector) return@execute
-                    if (ref.id == 0) failure(Fault.RELAY_WRITE, e) else disable(slot, ref)
+        // Serialize all producers per route. Only the worker can shrink the
+        // queue between the depth check and registration. Never wait for I/O.
+        synchronized(slot.output) {
+            if (closed || slot.active !== connector) {
+                reject(meter)
+                return
+            }
+            if (key.protocol == 17 && slot.grant.supports(6)) {
+                val depth = slot.output.queue.size
+                if (depth >= LIMIT - TCP_RESERVE) {
+                    overflow(meter, depth)
+                    return
                 }
             }
-            meter.queued(slot.output.queue.size)
-        } catch (_: RejectedExecutionException) {
-            if (closed) reject(meter) else overflow(meter)
+            val data = packet.copyOf(size)
+            val started = System.nanoTime()
+            try {
+                slot.output.execute { send(slot, connector, ref, key, data, meter, started) }
+                meter.queued(slot.output.queue.size)
+            } catch (_: RejectedExecutionException) {
+                if (closed) reject(meter) else overflow(meter, LIMIT)
+            }
+        }
+    }
+
+    private fun send(
+        slot: Slot, connector: RouteConnector, ref: RouteRef, key: FlowKey, data: ByteArray,
+        meter: PacketMetrics, started: Long
+    ) {
+        meter.waited(System.nanoTime() - started)
+        if (closed || slot.active !== connector || !routes.permits(ref, key.protocol)) {
+            reject(meter)
+            return
+        }
+        val binding = flows.admit(key, data, ref, -1)
+        if (binding == null) {
+            reject(meter)
+            return
+        }
+        try {
+            // Register before handoff, including for synchronous replies.
+            if (closed || slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
+                flows.rejected(key, binding, data)
+                reject(meter)
+            } else flows.observe(key, binding, data, reply = false)
+        } catch (e: Exception) {
+            if (closed || slot.active !== connector) return
+            if (ref.id == 0) failure(Fault.RELAY_WRITE, e) else disable(slot, ref)
         }
     }
 
@@ -263,7 +288,7 @@ internal class RelayMux(
         // its TCP sequence, so it must not skip a byte on a transient stall.
         while (slot.replies.size == LIMIT && current(slot, item)) {
             if (slot.grant.id != 0 || item.key.protocol != 6) {
-                overflow(meter)
+                overflow(meter, slot.replies.size)
                 return false
             }
             try {
@@ -281,7 +306,7 @@ internal class RelayMux(
         // UDP sockets remain readable while TCP is paused. Leave room for
         // recovery instead of letting datagrams refill every drained slot.
         if (slot.paused && item.key.protocol == 17 && slot.replies.size >= MIXED_LOW) {
-            overflow(meter)
+            overflow(meter, slot.replies.size)
             return false
         }
         if (item.key.protocol == 6) {

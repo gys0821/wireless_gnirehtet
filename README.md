@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **26**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **27**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -127,9 +127,9 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 **Protection ends when B’s WGNI VPN stops**, including after a manual disconnect, permission revocation or process termination. Android can then use B’s other networks. WGNI classifies IPv4 TCP and UDP by the socket owner. Apps sharing a UID take the same route. System DNS and requests made by a different app can travel through Termux. Verify the actual exit and behavior during loss with non-sensitive traffic.
 
-During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. The p95 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
+During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. A full queue and an early admission limit have separate counters. B reports the peak per flow and breaks owner lookups down by TCP and UDP. The p95 and p99 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-**Change routing from B.** With build 26 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+**Change routing from B.** With build 27 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
 
 While per-app VPN is on, use **Save changes** to edit the list. B keeps the existing stream and TCP bindings for apps that stay on the same route. Open fresh connections for apps that change routes. Turning the feature on or off briefly pauses both routes. WGNI reopens the transfer over the existing Wi-Fi Aware link and keeps B’s Android VPN.
 

@@ -41,6 +41,7 @@ public final class VpnRelay implements Closeable {
 
     // Cap retained packet storage even when socket writes and ACKs stall.
     static final int MAX_PACKETS = 256;
+    private static final int TCP_RESERVE = 8;
     // Separate TCP and UDP budgets keep one protocol from starving the other.
     static final int MAX_FLOWS = 64;
     private static final int BATCH = 32;
@@ -66,9 +67,10 @@ public final class VpnRelay implements Closeable {
     private volatile long capacityDrops;
     private volatile long retransmissions;
     private volatile long udpDrops;
-    // Producers update these two counters under the inbox lock.
+    // Producers update these counters under the inbox lock.
     private volatile int peakInbox;
     private volatile long inboxDrops;
+    private volatile long inboxLimited;
     private final ByteBuffer scratch = ByteBuffer.allocate(Ipv4.MTU);
 
     public VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure) {
@@ -94,6 +96,8 @@ public final class VpnRelay implements Closeable {
     public int udpCount() { return udpCount; }
     public int peakInbox() { return peakInbox; }
     public long inboxDrops() { return inboxDrops; }
+    /** Subset of inboxDrops rejected early to leave room for TCP. */
+    public long inboxLimited() { return inboxLimited; }
     public long retransmissions() { return retransmissions; }
 
     /** Full per-socket UDP send queue or oversized incoming datagram. */
@@ -132,11 +136,14 @@ public final class VpnRelay implements Closeable {
         boolean first;
         synchronized (inbox) {
             if (stopped) return false;
-            if (inbox.size() == MAX_PACKETS) {
+            // Keep one FIFO and cap total depth, even with concurrent callers.
+            int depth = inbox.size();
+            if (depth == MAX_PACKETS || (input.key.protocol == Ipv4.UDP && depth >= MAX_PACKETS - TCP_RESERVE)) {
                 inboxDrops++;
+                if (depth < MAX_PACKETS) inboxLimited++;
                 return false;
             }
-            first = inbox.isEmpty();
+            first = depth == 0;
             inbox.addLast(input);
             if (inbox.size() > peakInbox) peakInbox = inbox.size();
         }

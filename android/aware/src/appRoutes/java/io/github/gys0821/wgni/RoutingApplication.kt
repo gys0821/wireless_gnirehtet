@@ -488,10 +488,13 @@ private class AndroidVpnConnector(
         if (!closed) relay.setReadPaused(paused)
     }
 
-    override fun relayStats() = if (!closed && permitted()) RelayStats(
-        relay.tcpCount(), relay.udpCount(), relay.peakInbox(), relay.retransmissions(),
-        relay.inboxDrops(), relay.udpDrops(), capacityDrops
-    ) else null
+    override fun relayStats(): RelayStats? {
+        if (closed || !permitted()) return null
+        // Read the subset before the growing total so full drops stay nonnegative.
+        val limited = relay.inboxLimited()
+        return RelayStats(relay.tcpCount(), relay.udpCount(), relay.peakInbox(), relay.retransmissions(),
+            relay.inboxDrops(), relay.udpDrops(), capacityDrops, limited)
+    }
 
     override fun trySend(packet: OwnedPacket): Boolean {
         if (!binder.valid()) return false

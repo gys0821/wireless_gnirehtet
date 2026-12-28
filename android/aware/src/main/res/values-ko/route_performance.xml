@@ -4,12 +4,16 @@
     <string name="perf_packets">%1$s · %2$d개</string>
     <string name="perf_rate">%1$s · 초당 %2$d개</string>
     <string name="perf_queue">최대 대기 %1$d개 · p95 ≤ %2$d µs</string>
+    <string name="perf_flow_queue">흐름별 최대 대기 %1$d개 · p95 ≤ %2$d µs</string>
     <string name="perf_lookup">소유자 조회 %1$d회 · p95 ≤ %2$d µs</string>
     <string name="perf_lookup_rate">%1$s · 초당 %2$d회</string>
+    <string name="perf_lookup_tcp">새 TCP %1$d회 · p99 ≤ %2$d µs</string>
+    <string name="perf_lookup_udp">UDP %1$d회 · p99 ≤ %2$d µs</string>
+    <string name="perf_lookup_slow">5ms 초과 %1$d회 · 20ms 초과 %2$d회 · 100ms 초과 %3$d회</string>
     <string name="perf_sweeps">연결 목록 정리 %1$d회 · p95 ≤ %2$d µs</string>
     <string name="perf_limits">등록 한도 초과 · TCP %1$d · UDP %2$d</string>
     <string name="perf_write">기기 간 쓰기 p95 ≤ %1$d µs</string>
-    <string name="perf_loss">초과 %1$d · 만료 %2$d · 거부 %3$d</string>
+    <string name="perf_loss">포화 %1$d · 조기 제한 %2$d · 만료 %3$d · 거부 %4$d</string>
     <string name="perf_pauses">TCP 읽기 일시 정지 %1$d회</string>
     <string name="perf_tun">TUN 쓰기 지연 %1$d · 폐기 %2$d</string>
     <string name="perf_tx">상대 기기로 송신</string>
@@ -17,6 +21,6 @@
     <string name="perf_other">경로 미확정 및 기타</string>
     <string name="perf_relay">현재 VPN 릴레이 · TCP %1$d · UDP %2$d</string>
     <string name="perf_retry">최대 입력 대기 %1$d개 · 재전송 %2$d회</string>
-    <string name="perf_relay_loss">폐기 · 연결 한도 %1$d · 입력 초과 %2$d · UDP %3$d</string>
-    <string name="perf_note">현재 연결 기준입니다. p95는 전체 처리 중 95퍼센트가 끝난 시간의 추정 상한입니다. 릴레이 수치는 VPN 복구 시 초기화됩니다.</string>
+    <string name="perf_relay_loss">폐기 · 연결 한도 %1$d · 입력 포화 %2$d · 조기 제한 %3$d · UDP %4$d</string>
+    <string name="perf_note">현재 연결 기준입니다. p95와 p99는 각각 전체 처리 중 95퍼센트와 99퍼센트가 끝난 시간의 추정 상한입니다. 릴레이 수치는 VPN 복구 시 초기화됩니다.</string>
 </resources>

@@ -14,15 +14,24 @@ internal class FlowClassifier(
     private val failed: (Fault, Exception) -> Unit,
     private val nanoTime: () -> Long = receiver.nanoTime
 ) : Closeable {
+    private companion object {
+        const val MAX_PACKETS = 256
+        const val MAX_BYTES = 512 * 1024
+        const val BASE = 8
+        const val NORMAL = 16
+        const val UDP_BURST = 32
+        const val DEADLINE_NS = 100_000_000L
+    }
+
     private class Lane(var packets: Int = 0, var bytes: Int = 0)
     private val lanes = routes.grants.associate { it.id to Lane() }
-    private val packetBudget = RouteBudget(256, lanes.size, openingReserve = 8)
-    private val byteBudget = RouteBudget(512 * 1024, lanes.size, openingReserve = 12 * 1024)
+    private val packetBudget = RouteBudget(MAX_PACKETS, lanes.size, openingReserve = 8)
+    private val byteBudget = RouteBudget(MAX_BYTES, lanes.size, openingReserve = 12 * 1024)
     @Volatile private var policy = receiver.policy
     private val lookupFailures = AtomicInteger()
     private class Pending(
         val key: FlowKey, val data: ByteArray, val policy: RoutePolicy,
-        val start: Long, val uid: Int, val ref: RouteRef, val depth: Int,
+        val start: Long, val uid: Int, val ref: RouteRef,
         val retransmission: RouteFlows.Binding?
     ) {
         val enqueued = System.nanoTime()
@@ -39,6 +48,7 @@ internal class FlowClassifier(
     private val flows = routes.flows
     private var packets = 0
     private var bytes = 0
+    private var udpLimit = UDP_BURST
     @Volatile private var closed = false
     private val drops = AtomicLong()
     private val unknown = AtomicLong()
@@ -113,7 +123,7 @@ internal class FlowClassifier(
             val uid = owner(addresses)
             val elapsed = System.nanoTime() - before
             val metrics = routes.metrics.toPeer(if (uid < 0) null else ready[snapshot.keyFor(uid)])
-            metrics.lookup(elapsed)
+            metrics.lookup(elapsed, key.protocol)
             if (uid < 0) {
                 metrics.rejected()
                 unknown.incrementAndGet()
@@ -151,6 +161,27 @@ internal class FlowClassifier(
         lane.bytes += size
         packets += delta
         bytes += size
+        // Leave a gap between reducing the limit and reopening it as the
+        // shared queue drains. Only new admissions are affected.
+        udpLimit = when {
+            underPressure() -> BASE
+            udpLimit == BASE && (packets >= 160 || bytes >= 320 * 1024) -> BASE
+            packets >= 128 || bytes >= 256 * 1024 -> NORMAL
+            udpLimit != UDP_BURST && (packets >= 96 || bytes >= 192 * 1024) -> NORMAL
+            else -> UDP_BURST
+        }
+    }
+
+    private fun underPressure() = packets >= 192 || bytes >= 384 * 1024
+
+    private fun canBorrow(
+        key: FlowKey, uid: Int, ref: RouteRef, depth: Int, age: Long
+    ): Boolean {
+        if (age >= 20_000_000L) return false
+        if (key.protocol == 17) {
+            if (depth >= udpLimit || (depth >= NORMAL && age >= 5_000_000L)) return false
+        } else if (depth >= NORMAL || underPressure()) return false
+        return flows.canBorrow(key, uid, ref, requireSent = depth >= NORMAL)
     }
 
     @Synchronized private fun enqueue(
@@ -176,30 +207,35 @@ internal class FlowClassifier(
             drops.incrementAndGet()
             return
         }
+        // Even a late lookup must invalidate conflicting owners above.
+        // Discard expired work before allocating a packet or using a slot.
+        val now = nanoTime()
+        if (now - start >= DEADLINE_NS) {
+            routes.metrics.toPeer(ref).expired()
+            drops.incrementAndGet()
+            discardReset(key, packet, queue)
+            return
+        }
         val lane = lanes.getValue(ref.id)
         val opening = !udp && key.opens(packet)
         val depth = queue?.size ?: 0
-        // Permit short bursts while the writer has headroom. Under load,
-        // return to eight packets per flow and preserve a TCP SYN reserve.
-        val saturated = queue != null && depth >= 8 && (depth >= 16 || packets >= 192 ||
-            bytes >= 384 * 1024 || nanoTime() - queue.first().start >= 20_000_000L ||
-            flows.current(key)?.let { it.uid == uid && it.ref == ref } != true)
+        // Keep the original TCP ceiling. Only a previously forwarded UDP
+        // flow may borrow the extra space, with a fresh owner on every packet.
+        val saturated = queue != null && depth >= BASE &&
+            !canBorrow(key, uid, ref, depth, now - queue.first().start)
         if (saturated || !packetBudget.fits(lane.packets, 1, opening) ||
             !byteBudget.fits(lane.bytes, size, opening)) {
             val meter = routes.metrics.toPeer(ref)
-            meter.queued(depth)
-            meter.overflow()
+            val ceiling = if (udp) UDP_BURST else NORMAL
+            if (depth >= ceiling || packets >= MAX_PACKETS || bytes + size > MAX_BYTES) meter.overflow()
+            else meter.limited()
             drops.incrementAndGet()
-            // Every retained datagram still passes owner, epoch, admission
-            // and deadline checks. Never lose a reset to congestion.
-            if (key.resets(packet)) {
-                queue?.forEach { it.cancelled = true }
-                forgetTcp(key)
-            }
+            discardReset(key, packet, queue)
             return
         }
-        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, depth + 1, retransmission)
+        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, retransmission)
         account(entry, 1)
+        routes.metrics.toPeer(ref).queued(depth + 1)
         if (queue == null) {
             queues[key] = ArrayDeque<Pending>(1).apply { addLast(entry) }
             turns.addLast(entry)
@@ -210,20 +246,27 @@ internal class FlowClassifier(
         } else queue.addLast(entry)
     }
 
+    // A reset that will not reach the writer must still retire the old flow.
+    private fun discardReset(key: FlowKey, packet: ByteArray, queue: ArrayDeque<Pending>?) {
+        if (!key.resets(packet)) return
+        queue?.forEach { it.cancelled = true }
+        forgetTcp(key)
+    }
+
     private fun forgetTcp(key: FlowKey) {
         if (key.protocol == 6) flows.current(key)?.let { flows.remove(key, it) }
     }
 
     @Synchronized private fun live(item: Pending) =
         !closed && !item.cancelled && item.policy === policy && item.policy.usable &&
-            nanoTime() - item.start < 100_000_000L
+            nanoTime() - item.start < DEADLINE_NS
 
     @Synchronized private fun advance(item: Pending, metrics: PacketMetrics, sent: Boolean) {
         val key = item.key
         val queue = queues[key] ?: return
         if (queue.first() !== item) return
         if (!sent) {
-            if (nanoTime() - item.start >= 100_000_000L) metrics.expired() else metrics.rejected()
+            if (nanoTime() - item.start >= DEADLINE_NS) metrics.expired() else metrics.rejected()
             drops.incrementAndGet()
             if (key.resets(item.data)) forgetTcp(key)
         }
@@ -261,7 +304,6 @@ internal class FlowClassifier(
             val data = item.data
             val ref = item.ref
             val metrics = routes.metrics.toPeer(ref)
-            metrics.queued(item.depth)
             metrics.waited(wait)
             // A policy update cannot interleave the check with admission
             // and leave behind a stale binding. Never hold a lock for I/O.
@@ -298,7 +340,7 @@ internal class FlowClassifier(
             val addresses = if (last?.key == key) last else FlowKey.Endpoints(key).also { incoming = it }
             val before = System.nanoTime()
             val current = owner(addresses)
-            metrics.lookup(System.nanoTime() - before)
+            metrics.lookup(System.nanoTime() - before, key.protocol)
             if (current != binding.uid) {
                 if (current >= 0) flows.quarantine(key)
                 return reject(metrics)

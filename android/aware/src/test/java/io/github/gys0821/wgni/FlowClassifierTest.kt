@@ -352,15 +352,18 @@ class FlowClassifierTest {
     }
 
     private fun checkUdpBurst(ref: RouteRef, established: Boolean) {
-        for (count in listOf(8, 9, 16, 17)) {
+        for (count in listOf(8, 9, 16, 17, 32, 33)) {
             val before = table.metrics.toPeer(ref).sample()
             udpBurst(ref, established, count) { r ->
-                val admitted = minOf(count, if (established) 16 else 8)
+                val admitted = minOf(count, if (established) 32 else 8)
                 repeat(admitted) { got(ref, datagram(it)) }
                 r.dropped(1L + count - admitted)
                 val stats = table.metrics.toPeer(ref).sample()
                 assertEquals(admitted, stats.peak)
                 assertEquals((count - admitted).toLong(), stats.overflow - before.overflow)
+                assertEquals(if (established) 0L else (count - admitted).toLong(), stats.limited - before.limited)
+                assertEquals(count.toLong() + (if (established) 1 else 0),
+                    stats.udpOwner.time.count - before.udpOwner.time.count)
                 assertEquals(0L, stats.expired)
                 assertTrue(r.accepts(packet(reply = true), 29, ref))
             }
@@ -382,29 +385,29 @@ class FlowClassifierTest {
     }
 
     @Test fun udpBurstCannotSurvivePortReassignment() {
-        udpBurst(beforeRelease = {
+        udpBurst(burstCount = 32, beforeRelease = {
             owner.set(10003)
             it.send(packet())
-        }) { it.dropped(11) }
+        }) { it.dropped(34) }
     }
 
     @Test fun udpBurstCannotSurviveRevocationAndReapproval() {
-        udpBurst(beforeRelease = {
+        udpBurst(burstCount = 32, beforeRelease = {
             table.update(RouteRef(1, 3), false)
             table.update(RouteRef(1, 4), true)
-        }) { it.dropped(10) }
+        }) { it.dropped(33) }
     }
 
     @Test fun udpBurstCannotSurvivePolicyInvalidation() {
-        udpBurst(beforeRelease = { policy.invalidate() }) { it.dropped(10) }
+        udpBurst(burstCount = 32, beforeRelease = { policy.invalidate() }) { it.dropped(33) }
     }
 
     @Test fun udpBurstCannotSurviveItsOriginalDeadline() {
-        udpBurst(beforeRelease = { time.set(100_000_000L) }) { r ->
-            r.dropped(10)
+        udpBurst(burstCount = 32, beforeRelease = { time.set(100_000_000L) }) { r ->
+            r.dropped(33)
             val stats = table.metrics.toPeer(vpn).sample()
             assertEquals(0L, stats.overflow)
-            assertEquals(9L, stats.expired)
+            assertEquals(32L, stats.expired)
         }
     }
 
@@ -985,6 +988,105 @@ class FlowClassifierTest {
         }
     }
 
+    @Test fun expiredLookupUsesNoQueueSlotAndTheNextPacketCanStillProceed() {
+        router { _, _, _ ->
+            when (calls.incrementAndGet()) {
+                1 -> time.addAndGet(100_000_000L)
+                2 -> time.addAndGet(125_000_000L)
+                else -> time.addAndGet(99_999_999L)
+            }
+            10001
+        }.use { r ->
+            r.send(packet())
+            r.send(packet(flags = 2))
+            val stats = table.metrics.toPeer(vpn).sample()
+            assertEquals(2L, r.discarded)
+            assertEquals(2L, stats.expired)
+            assertEquals(0L, stats.overflow)
+            assertEquals(0, stats.peak)
+            assertEquals(0L, stats.wait.count)
+            assertEquals(1L, stats.tcpOwner.time.count)
+            assertEquals(1L, stats.udpOwner.time.count)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+            r.send(packet())
+            got(vpn, packet())
+            assertEquals(3, calls.get())
+        }
+    }
+
+    @Test fun expiredOwnerChangeStillRetiresOldUdpAndReplacementSyn() {
+        router { _, _, _ ->
+            if (calls.incrementAndGet() > 2) {
+                time.addAndGet(125_000_000L)
+                10001
+            } else 10003
+        }.use { r ->
+            val syn = packet(flags = 2)
+            r.send(syn)
+            got(direct, syn)
+            r.send(packet())
+            got(direct, packet())
+            r.send(packet())
+            r.send(packet(flags = 2, seq = 222))
+            // A conflicting UDP owner is rejected even if the lookup finished late.
+            assertEquals(1L, table.metrics.toPeer(vpn).sample().rejected)
+            assertEquals(1L, table.metrics.toPeer(vpn).sample().expired)
+            assertFalse(r.accepts(packet(reply = true), 29, direct))
+            assertFalse(r.accepts(packet(reply = true, flags = 16), 40, direct))
+            r.send(packet(flags = 16))
+            r.dropped(3)
+            assertEquals(4, calls.get())
+        }
+    }
+
+    @Test fun expiredIngressResetRetiresTheBindingWithoutUsingTheWriter() {
+        val syn = packet(flags = 2)
+        val key = checkNotNull(FlowKey.parse(syn, syn.size))
+        val binding = checkNotNull(table.flows.admit(key, syn, vpn, 10001))
+        table.flows.observe(key, binding, syn, false)
+        FlowClassifier(ReceiverRoutes(policy, { _, _, _ -> error("unexpected lookup") }), table,
+            { _, _, _ -> error("expired packet reached writer") }, { fault, _ -> errors.add(fault) },
+            { time.getAndAdd(100_000_000L) }).use { r ->
+            r.send(packet(flags = 4))
+            assertNull(table.flows.current(key))
+            val stats = table.metrics.toPeer(vpn).sample()
+            assertEquals(1L, stats.expired)
+            assertEquals(0L, stats.wait.count)
+            assertEquals(0, stats.peak)
+            r.dropped()
+        }
+    }
+
+    @Test fun unconfirmedFirstWriteCannotUseNewUdpBurstSpace() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        router(accept = { entered.countDown(); resume.await(3, SECONDS) }).use { r ->
+            r.send(datagram(0))
+            try {
+                assertTrue(entered.await(2, SECONDS))
+                for (i in 1..16) r.send(datagram(i))
+                assertEquals(1L, r.discarded)
+                assertEquals(16, table.metrics.toPeer(vpn).sample().peak)
+            } finally {
+                resume.countDown()
+            }
+            repeat(16) { got(vpn, datagram(it)) }
+            assertEquals(17, calls.get())
+        }
+    }
+
+    @Test fun agedUdpQueueKeepsItsOriginalPacketsButStopsGrowingBeyondSixteen() {
+        udpBurst(burstCount = 15, beforeRelease = { r ->
+            time.set(5_000_000L)
+            r.send(datagram(15))
+            r.send(datagram(16))
+            assertEquals(1L, table.metrics.toPeer(vpn).sample().limited)
+        }) { r ->
+            repeat(16) { got(vpn, datagram(it)) }
+            r.dropped(2)
+        }
+    }
+
     @Test fun establishedUdpStopsBorrowingWhenTheHeadOfTheQueueIsSlow() {
         udpBurst(burstCount = 8, beforeRelease = {
             time.set(20_000_000L)
@@ -993,6 +1095,106 @@ class FlowClassifierTest {
             repeat(8) { got(vpn, datagram(it)) }
             r.dropped(2)
             assertEquals(1L, table.metrics.toPeer(vpn).sample().overflow)
+        }
+    }
+
+    @Test fun sharedPressureReducesBorrowingToSixteenThenEightAndRecovers() {
+        val writes = AtomicInteger()
+        val gates = listOf(2, 3, 113, 194).associateWith { CountDownLatch(1) to CountDownLatch(1) }
+        router(accept = {
+            gates[writes.incrementAndGet()]?.let { (entered, resume) ->
+                entered.countDown()
+                check(resume.await(3, SECONDS))
+            }
+            true
+        }).use { r ->
+            fun waitFor(index: Int) = assertTrue(gates.getValue(index).first.await(2, SECONDS))
+            fun release(index: Int) = gates.getValue(index).second.countDown()
+            try {
+                r.send(packet())
+                got(vpn, packet())
+                r.send(packet(2000))
+                waitFor(2)
+                // Count the in-flight head. Keep this flow last in the round.
+                for (i in 1..111) r.send(packet(2000 + i))
+                repeat(16) { r.send(datagram(it)) }
+                r.send(datagram(16))
+                assertEquals(1L, r.discarded) // 128 total
+                for (i in 112..175) r.send(packet(2000 + i))
+                release(2)
+                waitFor(3)
+                r.send(datagram(16))
+                assertEquals(2L, r.discarded) // 191 total
+                release(3)
+                waitFor(113)
+                r.send(datagram(16))
+                assertEquals(2L, r.discarded) // 81 left, headroom restored
+                release(113)
+                waitFor(194)
+                release(194)
+                for (i in 0..111) got(vpn, packet(2000 + i))
+                got(vpn, datagram(0))
+                for (i in 112..175) got(vpn, packet(2000 + i))
+                for (i in 1..16) got(vpn, datagram(i))
+                r.dropped(2)
+                assertEquals(2L, table.metrics.toPeer(vpn).sample().limited)
+            } finally {
+                gates.values.forEach { it.second.countDown() }
+            }
+        }
+    }
+
+    @Test fun establishedTcpRecoversAtTheOriginalThresholdEvenWhileUdpIsLimited() {
+        val first = CountDownLatch(1)
+        val second = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val drain = CountDownLatch(1)
+        val writes = AtomicInteger()
+        router(accept = {
+            when (writes.incrementAndGet()) {
+                2 -> { first.countDown(); check(resume.await(3, SECONDS)) }
+                3 -> { second.countDown(); check(drain.await(3, SECONDS)) }
+            }
+            true
+        }).use { r ->
+            val syn = packet(flags = 2)
+            val ack = packet(flags = 16)
+            r.send(syn)
+            got(vpn, syn)
+            try {
+                r.send(packet(2000))
+                assertTrue(first.await(2, SECONDS))
+                for (i in 1..183) r.send(packet(2000 + i))
+                repeat(8) { r.send(ack) }
+                r.send(ack) // 192 pending
+                assertEquals(1L, r.discarded)
+                resume.countDown()
+                assertTrue(second.await(2, SECONDS))
+                r.send(ack) // 191 pending
+                assertEquals(1L, r.discarded)
+            } finally {
+                resume.countDown()
+                drain.countDown()
+            }
+            for (i in 0..183) got(vpn, packet(2000 + i))
+            repeat(9) { got(vpn, ack) }
+            r.dropped()
+        }
+    }
+
+    @Test fun highPressureStopsTheNinthPacketAndStillAllowsNewTcp() {
+        udpBurst(burstCount = 8, beforeRelease = { r ->
+            repeat(183) { r.send(packet(2000 + it)) }
+            r.send(datagram(8))
+            assertEquals(1L, r.discarded)
+            r.send(packet(5000, flags = 2))
+            assertEquals(1L, r.discarded)
+        }) { r ->
+            got(vpn, datagram(0))
+            repeat(183) { got(vpn, packet(2000 + it)) }
+            got(vpn, packet(5000, flags = 2))
+            for (i in 1..7) got(vpn, datagram(i))
+            r.dropped(2)
         }
     }
 

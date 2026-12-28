@@ -229,6 +229,7 @@ class RelayMuxTest {
         assertEquals(64, stats.toPeer.peak)
         assertEquals(1L, stats.toPeer.pauses)
         assertEquals(1L, stats.toPeer.overflow)
+        assertEquals(0L, stats.toPeer.limited)
         assertEquals(65L, stats.toPeer.wait.count) // SYN-ACK and 64 replies
         assertEquals(2L, stats.fromPeer.wait.count)
     }
@@ -279,7 +280,12 @@ class RelayMuxTest {
             assertEquals(true, vpn.pressure.next())
             vpn.reply(udp.clone())
             assertEquals(1L, mux.discarded)
+            val paused = table.metrics.sample().vpn.toPeer
+            assertEquals(56, paused.peak)
+            assertEquals(1L, paused.limited)
+            assertEquals(1L, paused.overflow)
             vpn.reply(data(31501, 0))
+            assertEquals(57, table.metrics.sample().vpn.toPeer.peak)
         }
         assertEquals(false, vpn.pressure.next())
         repeat(56) { assertArrayEquals(udp, writes.next().second) }
@@ -509,6 +515,44 @@ class RelayMuxTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun concurrentUdpProducersLeaveEightTcpSlotsWithoutReorderingEitherRoute() = runMux {
+        for (connector in listOf(direct, vpn)) {
+            val base = if (connector === direct) 34000 else 35000
+            val release = CountDownLatch(1)
+            connector.send = { release.await(5, SECONDS) }
+            val stats = table.metrics.fromPeer(connector.ref)
+            fun send(packet: ByteArray) = mux.submit(connector.ref, packet, packet.size)
+            try {
+                send(packet(base))
+                assertArrayEquals(packet(base), connector.accepted.next())
+                repeat(55) { send(packet(base + it, tcp = false)) }
+                // Eight producers race for the last UDP slot.
+                val start = CountDownLatch(1)
+                val tasks = List(8) {
+                    FutureTask { start.await(); send(packet(base + 55, tcp = false)) }
+                        .also { Thread(it).start() }
+                }
+                start.countDown()
+                tasks.forEach { it.get(3, SECONDS) }
+                val reserved = stats.sample()
+                assertEquals(56, reserved.peak)
+                assertEquals(7L, reserved.limited)
+                assertEquals(7L, reserved.overflow)
+                repeat(9) { send(packet(base + 100 + it)) }
+                send(packet(base + 56, tcp = false))
+                val full = stats.sample()
+                assertEquals(64, full.peak)
+                assertEquals(7L, full.limited)
+                assertEquals(9L, full.overflow)
+            } finally {
+                release.countDown()
+            }
+            repeat(56) { assertArrayEquals(packet(base + it, tcp = false), connector.accepted.next()) }
+            repeat(8) { assertArrayEquals(packet(base + 100 + it), connector.accepted.next()) }
+            exchange(connector, base + 200, tcp = false)
+        }
+    }
+
     @Test fun aStalledVpnQueueCannotBlockDirectTraffic() = runMux {
         val release = CountDownLatch(1)
         vpn.send = { release.await(5, SECONDS) }
@@ -517,7 +561,11 @@ class RelayMuxTest {
             mux.submit(vpn.ref, request, request.size)
             assertArrayEquals(request, vpn.accepted.next())
             repeat(128) { mux.submit(vpn.ref, request, request.size) }
-            assertTrue(mux.discarded > 0)
+            repeat(8) {
+                val syn = packet(31100 + it)
+                mux.submit(vpn.ref, syn, syn.size)
+            }
+            assertEquals(72L, mux.discarded)
             exchange(direct, 31008)
             vpnSource.change(false)
             assertFalse(states.next().second)
@@ -525,6 +573,15 @@ class RelayMuxTest {
         } finally {
             release.countDown()
         }
+        vpnSource.change(true)
+        val next = vpnSource.opened.next()
+        assertEquals(next.ref to true, states.next())
+        assertTrue(vpn.accepted.isEmpty())
+        val stale = packet(31100)
+        mux.submit(vpn.ref, stale, stale.size)
+        assertEquals(1L, table.metrics.sample().vpn.fromPeer.rejected)
+        exchange(next, 31101)
+        exchange(direct, 31008)
     }
 
     @Test fun fullOrFailedThirdConnectorDoesNotBlockTheTwoEstablishedRoutes() = runMux {

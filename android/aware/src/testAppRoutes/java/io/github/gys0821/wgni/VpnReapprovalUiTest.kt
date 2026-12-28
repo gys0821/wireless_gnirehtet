@@ -86,7 +86,7 @@ class VpnReapprovalUiTest {
         val live = routedSnapshot(true)
         val traffic = checkNotNull(live.traffic)
         fun reading(now: Long): Snapshot {
-            val relay = RelayStats(2, 3, 14, 5, 6, 7, 8)
+            val relay = RelayStats(2, 3, 14, 5, 6, 7, 8, inboxLimited = 2)
             return live.copy(traffic = traffic.copy(performance = stats.sample(relay).copy(time = now)))
         }
         var state = reading(0)
@@ -100,7 +100,10 @@ class VpnReapprovalUiTest {
         out.waited(124_000)
         out.queued(48)
         out.wrote(900)
-        out.lookup(31_000)
+        out.lookup(31_000, 6)
+        out.overflow()
+        repeat(2) { out.limited() }
+        stats.fromPeer(RouteRef(1, 2)).lookup(20_000_001, 17)
         stats.swept(80_000)
         stats.udpFull()
         stats.fromPeer(null).rejected()
@@ -114,7 +117,11 @@ class VpnReapprovalUiTest {
             screen.getString(R.string.perf_lookup_rate, screen.getString(R.string.perf_lookup, 1, 32), 1),
             screen.getString(R.string.perf_sweeps, 1, 128), screen.getString(R.string.perf_limits, 0, 1),
             screen.getString(R.string.perf_pauses, 1), screen.getString(R.string.perf_other),
-            screen.getString(R.string.perf_relay_loss, 8, 6, 7))) {
+            screen.getString(R.string.perf_lookup_tcp, 1, 32),
+            screen.getString(R.string.perf_lookup_udp, 1, 32768),
+            screen.getString(R.string.perf_lookup_slow, 1, 1, 0),
+            screen.getString(R.string.perf_loss, 1, 2, 0, 0),
+            screen.getString(R.string.perf_relay_loss, 8, 4, 2, 7))) {
             assertTrue(value, details.text.contains(value))
         }
         assertEquals(live.json().toString(), state.json().toString())

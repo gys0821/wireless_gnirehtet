@@ -158,6 +158,12 @@ internal class RouteFlows(
         return value
     }
 
+    // Read sent under the same lock that records a successful handoff.
+    @Synchronized fun canBorrow(key: FlowKey, uid: Int, ref: RouteRef, requireSent: Boolean): Boolean {
+        val binding = current(key) ?: return false
+        return binding.uid == uid && binding.ref == ref && (!requireSent || binding.sent)
+    }
+
     // B must remember UDP owners even after the active binding expires.
     // An idle socket does not imply that its old relay replies have drained.
     private fun remember(key: FlowKey, value: Binding) {
