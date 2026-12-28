@@ -69,6 +69,7 @@
     <string name="hint_route">A에서 WGNI가 인터넷 연결이 확인된 모바일 데이터나 인터넷을 지원하는 VPN을 사용했는지 확인하세요. VPN을 공유하려면 Termux에도 VPN을 적용하고 B에서 접속 경로를 확인하세요.</string>
     <string name="hint_unfinished">앱을 다시 열었을 때 이전 종료 기록이 없었습니다. 앱이 예기치 않게 종료됐을 수 있습니다. 표시된 시각은 이를 확인한 시점입니다.</string>
     <string name="hint_service">중지 요청 없이 서비스가 종료됐습니다. Android 배터리 설정과 상대 기기의 로그를 확인하세요.</string>
+    <string name="hint_vpn_revoked">B에서 다른 VPN의 항상 켜기와 자동 연결 설정을 확인하세요. 외부 VPN은 A에서 실행하고 B에서는 WGNI를 다시 연결하세요.</string>
     <string name="hint_timeout">작업 시간이 초과됐습니다. 연결 단계와 같은 시각의 상대 기기 로그를 비교하세요.</string>
     <string name="hint_reset">연결이 강제로 재설정됐습니다. 같은 시각에 상대 기기나 릴레이가 종료 또는 재시작됐는지 확인하세요.</string>
     <string name="hint_refused">연결 요청이 거부됐습니다. 요청을 받는 서비스가 실행 중인지 확인하세요.</string>

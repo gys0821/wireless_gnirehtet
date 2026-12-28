@@ -114,7 +114,8 @@ internal class LogText(private val context: Context) {
         Fault.HEARTBEAT -> text(R.string.log_peer_timeout)
         Fault.PEER_READ, Fault.PEER_WRITE -> text(R.string.log_peer_failure)
         Fault.RELAY_CONNECT, Fault.RELAY_ID, Fault.RELAY_READ, Fault.RELAY_WRITE -> text(R.string.log_relay_failure)
-        Fault.VPN_START, Fault.VPN_ROUTE, Fault.VPN_READ, Fault.VPN_WRITE, Fault.VPN_PROTECT -> text(R.string.log_vpn_failure)
+        Fault.VPN_START, Fault.VPN_ROUTE, Fault.VPN_READ, Fault.VPN_WRITE,
+        Fault.VPN_PROTECT, Fault.VPN_REVOKED -> text(R.string.log_vpn_failure)
         Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT, Fault.ROUTE_HANDSHAKE, Fault.ROUTE_DENIED -> text(entry.fault.message)
         else -> if (entry.reason == R.string.bt_visibility) text(R.string.log_bt_visibility) else title(entry)
     }
@@ -125,6 +126,7 @@ internal class LogText(private val context: Context) {
             entry.event == LogEvent.CLASSIC_HIDDEN && data?.classicVisible == null -> R.string.hint_classic_hidden
             // An unavailable helper is independent of the requested connection.
             entry.event.advisory -> return null
+            entry.fault == Fault.VPN_REVOKED -> R.string.hint_vpn_revoked
             entry.event == LogEvent.UNFINISHED -> R.string.hint_unfinished
             entry.event == LogEvent.SERVICE_ENDED -> R.string.hint_service
             entry.event == LogEvent.DNS_SLOW ->

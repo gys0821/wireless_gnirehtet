@@ -189,8 +189,8 @@ class AutoAppRouteServiceTest {
         put(28, marker.toByte())
     }.array()
 
-    private fun start(from: Transport, to: Transport, automatic: Boolean = false) {
-        methods = setOf(from, to)
+    private fun start(from: Transport, to: Transport? = null, automatic: Boolean = false) {
+        methods = if (to == null) emptySet() else setOf(from, to)
         app.getSharedPreferences("choices", 0).edit().putBoolean(RECEIVER_AUTO_SWITCH, automatic).apply()
         intent.putExtra("transport", from.name)
         service.onStartCommand(intent, 0, 1)
@@ -246,7 +246,8 @@ class AutoAppRouteServiceTest {
     }
 
     private inner class Endpoint(
-        val method: Transport, first: Boolean = false, private val session: StandbySession = token,
+        val method: Transport, first: Boolean = false,
+        private val session: StandbySession? = if (methods.isEmpty()) null else token,
         deny: Boolean = false, window: Long = 17
     ) {
         val vpn = Vpn()
@@ -270,7 +271,8 @@ class AutoAppRouteServiceTest {
                 (!routed || Link.appVpnReady == true) }
             assertTrue(Link.canEditReceiverRoutes)
             assertEquals(methods, Link.switchOptions)
-            assertTrue(checkNotNull(getField<StandbySession?>(service, "direct")).matches(session))
+            val directSession = getField<StandbySession?>(service, "direct")
+            if (session == null) assertNull(directSession) else assertTrue(checkNotNull(directSession).matches(session))
             assertEquals(routed, host.hasRoutes)
             assertEquals(routed, checkNotNull(current).hasRoutes)
             assertSame(tunnel, getField<TunnelSession>(service, "tunnel"))
@@ -338,7 +340,36 @@ class AutoAppRouteServiceTest {
     @Test fun codedToAware() = switch(Transport.CODED, Transport.AWARE)
     @Test fun codedToClassic() = switch(Transport.CODED, Transport.CLASSIC)
 
-    private fun recover(from: Transport, to: Transport) {
+    private fun assertRevoked() {
+        main.idleFor(Duration.ofMinutes(2))
+        assertEquals(Fault.VPN_REVOKED, history.first().fault)
+        assertEquals(R.string.vpn_revoked, Link.message)
+        assertNull(Link.provider)
+        assertNull(Link.appVpnReady)
+        assertNull(Link.receiverRoutes)
+        assertNull(Link.retryReceiverRoutes)
+        assertNull(current)
+        assertNull(move)
+        assertTrue(tun.closed)
+        assertEquals(policy, store.read())
+    }
+
+    private fun revokeFixed(method: Transport) {
+        // No standby token or switch offers on fixed Bluetooth links.
+        start(method)
+        val peer = Endpoint(method, first = true)
+        peer.activate()
+        peer.roundTrip(true)
+        peer.roundTrip(false)
+        service.onRevoke()
+        assertRevoked()
+        assertEquals(method, history.first().transport)
+    }
+
+    @Test fun fixedClassicVpnRevocationEndsRoutedSession() = revokeFixed(Transport.CLASSIC)
+    @Test fun fixedCodedVpnRevocationEndsRoutedSession() = revokeFixed(Transport.CODED)
+
+    private fun beginRecovery(from: Transport, to: Transport): Endpoint {
         start(from, to, automatic = true)
         val old = Endpoint(from, first = true)
         old.activate()
@@ -352,7 +383,25 @@ class AutoAppRouteServiceTest {
         tun.send(packet(10171, marker = 99))
         main.idleFor(Duration.ofSeconds(8))
         await { Link.inspect?.invoke()?.switchTarget == to }
-        val next = Endpoint(to)
+        return Endpoint(to)
+    }
+
+    @Test fun vpnRevocationCancelsPendingAutomaticHandover() {
+        val next = beginRecovery(Transport.CODED, Transport.CLASSIC)
+        val socket = next.prepare()
+        assertNotNull(move)
+        assertTrue(history.any { it.event == LogEvent.AUTO_SWITCH && it.transport == Transport.CLASSIC })
+        service.onRevoke()
+        main.idle()
+        // The candidate's late relay ID must not revive B's revoked session.
+        runCatching { DataOutputStream(socket.getOutputStream()).writeInt(42) }
+        assertRevoked()
+        assertFalse(next.active.get())
+        assertFalse(history.any { it.event == LogEvent.SWITCHED })
+    }
+
+    private fun recover(from: Transport, to: Transport) {
+        val next = beginRecovery(from, to)
         next.activate()
         next.roundTrip(true)
         next.roundTrip(false)

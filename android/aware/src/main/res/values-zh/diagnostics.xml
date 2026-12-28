@@ -69,6 +69,7 @@
     <string name="hint_route">请检查 A 上的 WGNI 是否使用了已验证可上网的移动数据或支持上网的 VPN。如需共享 VPN，请让 Termux 也通过该 VPN 连接，并在 B 上核实实际路径。</string>
     <string name="hint_unfinished">重新打开应用时未找到结束记录。应用可能曾意外退出。所示时间是发现此情况的时间。</string>
     <string name="hint_service">服务在未收到停止请求时结束。请检查 Android 电池设置和另一台设备的记录。</string>
+    <string name="hint_vpn_revoked">请在 B 上检查其他 VPN 的始终开启和自动连接设置。在 A 上运行外部 VPN，然后在 B 上重新连接 WGNI。</string>
     <string name="hint_timeout">操作超时。请对比连接阶段与另一台设备同一时间的记录。</string>
     <string name="hint_reset">连接被重置。请检查对端或中继是否在此时停止或重启。</string>
     <string name="hint_refused">连接被拒绝。请确认接收端服务正在运行。</string>

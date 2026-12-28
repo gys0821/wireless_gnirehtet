@@ -168,7 +168,7 @@ class LinkService : VpnService() {
     private val reportControl = Runnable {
         if (!host && active && !stopping) record(LogEvent.APP_NETWORK, snapshot = snapshot())
     }
-    private var tunnel: TunnelSession? = null
+    @Volatile private var tunnel: TunnelSession? = null
     private var dnsServers: List<InetAddress> = emptyList()
     private var generation = 0L
     private var active = false
@@ -690,17 +690,20 @@ class LinkService : VpnService() {
                     return START_NOT_STICKY
                 }
                 dnsServers = addresses.map { InetAddresses.parseNumericAddress(it) }
-                if (prepare(this) != null) {
-                    finish(R.string.vpn_permission)
-                    return START_NOT_STICKY
-                }
                 lateinit var session: TunnelSession
                 session = TunnelSession { fault, error ->
                     main.post {
                         if (running && !host && tunnel === session) finish(fault.message, fault, error)
                     }
                 }
+                // Publish the receiver identity before checking consent. A
+                // concurrent onRevoke must see it even while prepare returns.
+                // No TUN is opened until the authenticated connection attaches.
                 tunnel = session
+                if (prepare(this) != null) {
+                    finish(R.string.vpn_permission)
+                    return START_NOT_STICKY
+                }
                 // Forward only the choice, never an address. Re-read the encrypted
                 // selection under this receiver's code before the first dial.
                 if (transport != Transport.CLASSIC || intent?.getBooleanExtra("savedClassic", true) != false) {
@@ -1921,7 +1924,9 @@ class LinkService : VpnService() {
             // Bluetooth. Only report recovery once Android accepts the route.
             try {
                 if (!setUnderlyingNetworks(network?.let { arrayOf(it) })) {
-                    if (prepare(this) != null) finish(R.string.vpn_permission)
+                    // B was already approved. Android may reject the restore
+                    // before we process the posted revocation callback.
+                    if (prepare(this) != null) finishRevokedVpn()
                     else disconnected(Fault.VPN_ROUTE)
                     return
                 }
@@ -2250,8 +2255,15 @@ class LinkService : VpnService() {
     }
 
     override fun onRevoke() {
-        main.post { if (!host) finish(R.string.vpn_permission) }
+        // Android may call from a Binder thread. A reconnect can start a
+        // new session before the main thread handles this revocation.
+        val revoked = tunnel ?: return
+        main.post {
+            if (!host && tunnel === revoked) finishRevokedVpn()
+        }
     }
+
+    private fun finishRevokedVpn() = finish(Fault.VPN_REVOKED.message, Fault.VPN_REVOKED)
 
     private fun finish(message: Int, fault: Fault? = null, error: Exception? = null) {
         if (!running) return

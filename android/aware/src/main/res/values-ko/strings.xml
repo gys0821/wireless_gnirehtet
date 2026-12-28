@@ -11,6 +11,7 @@
     <string name="idle">연결 준비 완료</string>
     <string name="permission">근처 기기 액세스를 허용하세요. Android 11과 12에서는 정확한 위치 액세스를 허용하고 위치 기능을 켜세요.</string>
     <string name="vpn_permission">B에서 VPN 연결을 허용하세요.</string>
+    <string name="vpn_revoked">Android가 B에서 WGNI의 VPN 권한을 회수했습니다.</string>
     <string name="unsupported">이 기기는 Wi-Fi Aware를 지원하지 않아 연결할 수 없습니다.</string>
     <string name="unavailable">Wi-Fi Aware를 사용할 수 없습니다. Wi-Fi를 켜고 핫스팟과 Wi-Fi Direct를 끄세요.</string>
     <string name="mobile">A의 기본 네트워크로 인터넷 연결이 확인된 모바일 데이터나 인터넷을 지원하는 VPN을 사용하세요. Wi-Fi만으로는 공유할 수 없습니다.</string>

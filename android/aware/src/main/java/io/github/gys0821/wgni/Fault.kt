@@ -37,6 +37,7 @@ internal enum class Fault(val message: Int) {
     ROUTE_HANDSHAKE(R.string.route_handshake_error),
     ROUTE_DENIED(R.string.route_denied_error),
     VPN_START(R.string.vpn_start_error),
+    VPN_REVOKED(R.string.vpn_revoked),
     VPN_ROUTE(R.string.vpn_route_error),
     VPN_READ(R.string.vpn_io_error),
     VPN_WRITE(R.string.vpn_io_error),

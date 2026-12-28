@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -1367,6 +1368,99 @@ class AwareTest {
         assertEquals(1, Link.recoveries)
     }
 
+    @Test fun missingInitialConsentNeverReportsVpnRevocation() {
+        enableReceiver()
+        ShadowVpnService.setPrepareResult(Intent("approval"))
+        val controller = startWithSavedCode(start.putExtra("host", false))
+        try {
+            main.idle()
+            assertNull(Link.provider)
+            assertNull(ReflectionHelpers.getField<TunnelSession?>(controller.get(), "tunnel"))
+            assertEquals(R.string.vpn_permission, Link.message)
+            assertEquals(LogEvent.FAILED, history.last().event)
+            assertNull(history.last().fault)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Implements(VpnService::class)
+    class RevokeDuringPrepare : org.robolectric.shadows.ShadowService() {
+        companion object {
+            // The permission check succeeds, but a Binder callback runs before
+            // the service can continue on the main thread.
+            @JvmStatic @Implementation fun prepare(context: Context): Intent? {
+                if (context is LinkService) kotlin.concurrent.thread { context.onRevoke() }.join()
+                return null
+            }
+        }
+    }
+
+    @Test @Config(shadows = [RevokeDuringPrepare::class])
+    fun vpnRevocationDuringSuccessfulPrepareStopsDiscovery() = withReceiver { service ->
+        main.idle()
+        assertEquals(Fault.VPN_REVOKED, history.last().fault)
+        assertNull(Link.provider)
+        assertNull(ReflectionHelpers.getField<TunnelSession?>(service, "tunnel"))
+        assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
+    }
+
+    @Test fun recoveryDetectsVpnRevocationBeforeThePostedCallback() = withReceiver { service ->
+        service.activate()
+        service.path().lost(Fault.DATA_LOST)
+        enableReceiver()
+        main.idleFor(Duration.ofSeconds(1))
+        Shadow.extract<Routes>(service).accept = false
+        ShadowVpnService.setPrepareResult(Intent("approval"))
+        service.onRevoke()
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "connected",
+            from(Network::class.java, network), from(Boolean::class.java, true),
+            from(Long::class.javaObjectType, 17L))
+        main.idleFor(Duration.ofMinutes(2))
+        assertEquals(Fault.VPN_REVOKED, history.last().fault)
+        assertEquals(1, history.count { it.event.terminal })
+        assertNull(Link.provider)
+        assertNull(ReflectionHelpers.getField<TunnelSession?>(service, "tunnel"))
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun activeVpnRevocationIsDistinctFromMissingConsentAndAwareLoss() = withReceiver { service ->
+        service.activate()
+        main.idleFor(Duration.ofSeconds(12))
+        service.onRevoke()
+        main.idleFor(Duration.ofMinutes(2))
+        val event = history.last()
+        assertEquals(LogEvent.LOST, event.event)
+        assertEquals(Stage.ACTIVE, event.snapshot?.stage)
+        assertEquals(12_000L, event.snapshot?.elapsedMs)
+        assertNull(Link.provider)
+        assertNull(ReflectionHelpers.getField<TunnelSession?>(service, "tunnel"))
+        assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
+        assertFalse(history.any { it.event == LogEvent.RETRY })
+        assertEquals(Fault.VPN_REVOKED, event.fault)
+        assertEquals(R.string.vpn_revoked, Link.message)
+        assertEquals(R.string.vpn_revoked, event.reason)
+        val exported = LogText(app).export(listOf(event))
+        assertTrue(exported.contains("VPN_REVOKED"))
+        assertTrue(exported.contains(app.getString(R.string.hint_vpn_revoked)))
+        assertFalse(exported.contains(app.getString(R.string.vpn_permission)))
+    }
+
+    @Test fun pendingVpnRevocationCannotCloseANewReceiverSession() = withReceiver { service ->
+        service.activate()
+        kotlin.concurrent.thread { service.onRevoke() }.join()
+        // A stop and a new, approved start can precede the posted Binder callback.
+        service.onStartCommand(Intent(LinkService.STOP), 0, 2)
+        enableReceiver()
+        service.onStartCommand(start.putExtra("host", false), 0, 3)
+        val replacement = ReflectionHelpers.getField<TunnelSession>(service, "tunnel")
+        assertNotNull(replacement)
+        main.idle()
+        assertEquals(false, Link.provider)
+        assertSame(replacement, ReflectionHelpers.getField<TunnelSession?>(service, "tunnel"))
+        assertEquals(LogEvent.SEARCH, history.last().event)
+    }
+
     @Test fun retryDelaysAreCappedAndRevocationCannotRestartVpn() = withReceiver { service ->
         service.activate()
         for (delay in listOf(1L, 2L, 4L, 8L, 15L, 30L, 30L)) {
@@ -1383,7 +1477,8 @@ class AwareTest {
         assertEquals(R.string.recovering, Link.message)
         service.onRevoke()
         main.idleFor(Duration.ofMinutes(10))
-        assertEquals(R.string.vpn_permission, Link.message)
+        assertEquals(R.string.vpn_revoked, Link.message)
+        assertEquals(Fault.VPN_REVOKED, history.last().fault)
         assertNull(Link.provider)
         assertNull(ReflectionHelpers.getField<TunnelSession?>(service, "tunnel"))
     }

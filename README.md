@@ -4,7 +4,7 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 [Install or update](#install-or-update) · [Per-app VPN](#per-app-vpn) · [앱별 VPN 설정](docs/per-app-vpn.ko.md) · [Bluetooth test guide · 블루투스 실기기 테스트](docs/bluetooth-test.md)
 
-**New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default**. To use it, install build 32 on both devices and choose Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. To switch methods from B, set A to **Auto · B chooses**. The existing [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) Termux relay still works.
+**New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default**. To use it, install the same APK on both devices and choose Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. To switch methods from B, set A to **Auto · B chooses**. The existing [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) Termux relay still works.
 
 **Upgrading from 0.6.1?** WGNI now uses [fixed codes](#fixed-code) only. Save the same code on both devices if you previously used one-time codes. The experimental Shizuku test network has been removed. You can keep the existing Termux relay.
 
@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **32**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **34**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -50,7 +50,7 @@ This guide describes the **0.7.0** build (Android version code **32**, package `
 
 **Coming from WGNI Routes?** The earlier `io.github.gys0821.wgni.preview.approutes` preview is a separate app. Stop it on both devices. In WGNI Aware, grant permissions, check the saved codes and set up the app list again. Update A’s external VPN rules to use **WGNI Aware**. Only one copy should share or connect at a time.
 
-1. Install the same 0.7.0 APK on **both devices**. For [automatic relay startup](#start-the-relay-automatically), update the launcher to build 32 even if you already use 0.7.0. If you want to keep a relay from 0.5.0, 0.6.0, 0.6.1 or 0.6.2, skip to step 4 and substitute the existing folder name. Run only one relay.
+1. Install the same 0.7.0 APK on **both devices**. For [automatic relay startup](#start-the-relay-automatically), use the build 32 launcher on A. If that launcher is already installed, keep it and your relay PIN and skip to step 4. If you want to keep a relay from 0.5.0, 0.6.0, 0.6.1 or 0.6.2, skip to step 4 and substitute the existing folder name. Run only one relay.
 2. On A, install Termux, save `wgni-aware-0.7.0.zip` in Downloads and run this command in Termux. Grant file access when prompted.
 
    ```sh
@@ -131,7 +131,7 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. A full queue and an early admission limit have separate counters. B reports the peak per flow and breaks owner lookups down by TCP and UDP. The p95 and p99 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-**Change routing from B.** With build 32 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+**Change routing from B.** You can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
 
 While per-app VPN is on, use **Save changes** to edit the list. B keeps the existing stream and TCP bindings for apps that stay on the same route. Open fresh connections for apps that change routes. Turning the feature on or off briefly pauses both routes. WGNI keeps B’s Android VPN. On fixed Wi-Fi Aware it reopens the transfer on the same data path. On Bluetooth and in Auto it authenticates a new stream within the same sharing session. A handover negotiates fresh routes. Selected apps stay blocked until the VPN route is ready. Reopen existing connections after a switch. Long Range works best with small transfers. See the [Classic checks](docs/bluetooth-test.md#classic-per-app-vpn).
 
@@ -244,7 +244,7 @@ If B shows **DNS response delayed**, a tracked UDP DNS query has waited at least
 
 - **End sharing.** Tap **Stop allowing** on A. The app-controlled relay exits automatically. For a regular relay, also press **Ctrl+C** in Termux on A.
 - **Pause only B.** Tap **Disconnect** on B. A returns to standby. Tap **Connect** on B when you want to resume.
-- **Recover a dropped connection.** With 0.4.2 or later on both devices, WGNI checks idle links using `PING` and `PONG`. After an unexpected interruption, B keeps its VPN and DNS settings and retries while the same session is available. Tap **Disconnect** to use B’s own network.
+- **Recover a dropped connection.** With 0.4.2 or later on both devices, WGNI checks idle links using `PING` and `PONG`. If the wireless link drops while WGNI still controls the VPN, B keeps its VPN and DNS settings and retries while the same session is available. Tap **Disconnect** to use B’s own network.
 - **Start a new session.** With [automatic startup](#start-the-relay-automatically), tap **Allow connections** on A. Otherwise restart the launcher with `bash "$HOME/wgni-0.7.0/relay.sh"` if needed. It reuses the saved manual mode.
 
 ## Connection log
@@ -280,6 +280,7 @@ Open **Log** on **both devices** before retrying. Keep the pairing code and rela
 | `BT_LOST` | Check Bluetooth and battery settings on both devices and move closer. |
 | `RELAY_CONNECT`, `RELAY_ID` | Verify that the Termux relay is running on A. |
 | `VPN_PROTECT`, `VPN_START` | Check VPN permission on B and close other VPNs. |
+| `VPN_REVOKED` | Android revoked WGNI’s VPN permission on B. The receiver session ended and WGNI can no longer block selected apps. Check always-on VPN and automatic VPN connections on B. Run the external VPN on A, then tap **Connect** on B and approve WGNI if prompted. |
 | `ROUTE_TRANSPORT`, `ROUTE_DENIED`, `ROUTE_HANDSHAKE` | Check the version on each device, choose compatible methods or Auto on A and allow per-app requests on A. |
 | `ROUTE_POLICY` | On B, check the installed apps, save the selection again and reconnect. |
 | **VPN blocked** while Direct works | Check A’s current VPN and reapproval status. An increasing `OUTSIDE` count means destinations fall outside the approved IPv4 ranges. `LIMIT` counts packets dropped when the VPN relay has no free slots for new TCP or UDP flows. |

@@ -11,6 +11,7 @@
     <string name="idle">Ready to connect</string>
     <string name="permission">Allow access to nearby devices. On Android 11 and 12, grant precise location access and turn on Location.</string>
     <string name="vpn_permission">Approve the VPN connection on B.</string>
+    <string name="vpn_revoked">Android revoked WGNI’s VPN permission on B.</string>
     <string name="unsupported">This device cannot connect because it lacks Wi-Fi Aware support.</string>
     <string name="unavailable">Wi-Fi Aware is unavailable. Turn on Wi-Fi and turn off the hotspot and Wi-Fi Direct.</string>
     <string name="mobile">On A, use validated mobile data or an internet-capable VPN as the default network. Wi-Fi alone is unsupported.</string>

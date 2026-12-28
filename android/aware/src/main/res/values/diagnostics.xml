@@ -69,6 +69,7 @@
     <string name="hint_route">Check whether WGNI on A used validated mobile data or an internet-capable VPN. To share the VPN, include Termux in it and verify the route on B.</string>
     <string name="hint_unfinished">The app found no closing event when it reopened. It may have stopped unexpectedly. The time shown is when this was detected.</string>
     <string name="hint_service">The service ended without a stop request. Check Android battery settings and the other device’s log.</string>
+    <string name="hint_vpn_revoked">On B, check other VPNs, including always-on VPN and automatic connections. Run the external VPN on A and reconnect WGNI on B.</string>
     <string name="hint_timeout">The operation timed out. Compare the stage and the other device’s log at the same time.</string>
     <string name="hint_reset">The connection was reset. Check the peer or relay for a stop or restart at this time.</string>
     <string name="hint_refused">The destination refused the connection. Check that the receiving service is running.</string>

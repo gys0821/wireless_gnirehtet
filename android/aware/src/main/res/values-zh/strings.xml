@@ -11,6 +11,7 @@
     <string name="idle">可以连接</string>
     <string name="permission">请授予“附近的设备”权限。Android 11 和 12 需要精确位置权限，并且要开启定位服务。</string>
     <string name="vpn_permission">请在 B 上批准 VPN 连接请求。</string>
+    <string name="vpn_revoked">Android 已撤销 B 上 WGNI 的 VPN 权限。</string>
     <string name="unsupported">此设备不支持 Wi-Fi Aware，无法建立连接。</string>
     <string name="unavailable">Wi-Fi Aware 不可用。请开启 Wi-Fi，并关闭热点和 Wi-Fi 直连。</string>
     <string name="mobile">请在 A 上将已验证可上网的移动数据或支持上网的 VPN 设为默认网络。仅使用 Wi-Fi 无法共享。</string>
