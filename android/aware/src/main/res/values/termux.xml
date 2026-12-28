@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="termux_permission">Automatic start needs the Termux command permission on A. Grant it to WGNI in Android settings or turn off automatic start in Relay settings.</string>
+    <string name="termux_unavailable">Open Termux (com.termux) on A and check that it supports RUN_COMMAND. You can also turn off automatic start and launch the relay manually.</string>
+    <string name="termux_launch_failed">Android could not start Termux on A. Open Termux and retry with WGNI in the foreground.</string>
+    <string name="termux_timeout" tools:ignore="TypographyDashes">No reply from the relay. On A, check the installation folder, Python and Termux notifications. Run relay.sh --setup-auto again and retry.</string>
+    <string name="termux_busy">The relay ports are unavailable on A. Stop the previous relay or turn off automatic start to use a waiting app-controlled relay.</string>
+</resources>

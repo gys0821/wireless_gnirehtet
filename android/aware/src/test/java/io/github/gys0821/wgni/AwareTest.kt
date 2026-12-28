@@ -419,6 +419,168 @@ class AwareTest {
         fail("No timer confirmation")
     }
 
+    private fun withAutoRelay(
+        minutes: Int = 0, grant: Boolean = true,
+        block: (LinkService, Intent) -> Unit
+    ) {
+        if (!BuildConfig.APP_ROUTES) return
+        enableProvider()
+        installTermux(app, grant)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        codes.savePin("00123456")
+        codes.save(true, PairCode.generate())
+        RelaySettings(app).apply { request(); autoStart = true }
+        val intent = timedIntent().putExtra(ShareTimer.MINUTES, minutes)
+            .putExtra(TermuxRelay.AUTO, true)
+            .putExtra("com.termux.RUN_COMMAND_PATH", "ignored")
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("ignored"))
+        val controller = Robolectric.buildService(LinkService::class.java, intent).create()
+        val service = controller.get()
+        ReflectionHelpers.setField(service, "codes", codes)
+        try {
+            block(service, intent)
+        } finally {
+            controller.destroy()
+            main.idle()
+        }
+        assertNull(Link.provider)
+        assertNull(Link.changeTimer)
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+    }
+
+    private fun awaitRelayCommand() {
+        repeat(200) {
+            main.idle()
+            shadowOf(app).nextStartedService?.let {
+                assertRelayCommand(it)
+                return
+            }
+            Thread.sleep(10)
+        }
+        fail("Missing command at " + app.getString(Link.message))
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun automaticRelayLaunchesOnceAndWaitsForAuthenticatedReadiness() = withAutoRelay { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        service.onStartCommand(intent, 0, 2)
+        awaitRelayCommand()
+        assertEquals(R.string.timer_starting, Link.message)
+        assertNull(Link.changeTimer)
+        assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
+        assertFalse(RelaySettings(app).verified)
+        // Simulate slow Termux startup. The first connection(s) must be refused.
+        Thread.sleep(160)
+        ServerSocket(ShareTimer.PORT, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            server.accept().use { control ->
+                control.soTimeout = 3000
+                assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
+                control.confirmRelay()
+                assertTrue(RelaySettings(app).verified)
+                val original = service.path()
+                control.change(1)
+                control.change(0)
+                assertSame(original, service.path())
+                assertNull(shadowOf(app).nextStartedService)
+                service.onStartCommand(Intent(LinkService.STOP), 0, 3)
+                assertEquals(-1, control.getInputStream().read())
+                assertNull(Link.provider)
+            }
+        }
+    }
+
+    @Test fun automaticRelayRejectsWrongProofWithoutRetryOrAdvertising() = withAutoRelay { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        awaitRelayCommand()
+        ServerSocket(ShareTimer.PORT, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            server.accept().use { control ->
+                control.soTimeout = 3000
+                DataInputStream(control.getInputStream()).readFully(ByteArray(36))
+                control.getOutputStream().write(ByteArray(80))
+                assertEquals(-1, control.getInputStream().read())
+            }
+            awaitState(R.string.timer_relay_error)
+            assertNull(ReflectionHelpers.getField<AwareLink?>(service, "link"))
+            assertNull(shadowOf(app).nextStartedService)
+            assertFalse(RelaySettings(app).verified)
+        }
+    }
+
+    @Test fun automaticRelayTimeoutAndLateStartupNeverReopenSharing() = withAutoRelay(1) { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        awaitRelayCommand()
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(R.string.termux_timeout, Link.message)
+        assertNull(Link.provider)
+        assertNull(Link.deadlineMs)
+        assertTrue(alarms.scheduledAlarms.isEmpty())
+        main.idleFor(Duration.ofMinutes(2))
+        assertEquals(R.string.termux_timeout, Link.message)
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test fun automaticRelayStopDuringPreflightCannotLaunchLater() = withAutoRelay { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        assertEquals(R.string.timer_starting, Link.message)
+        service.onStartCommand(Intent(LinkService.STOP), 0, 2)
+        Thread.sleep(100)
+        main.idleFor(Duration.ofSeconds(30))
+        assertNull(shadowOf(app).nextStartedService)
+        assertEquals(R.string.idle, Link.message)
+        assertNull(Link.provider)
+    }
+
+    @Test fun automaticRelayStopAfterDispatchCancelsRetriesAndOldTimeout() = withAutoRelay { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        awaitRelayCommand()
+        service.onStartCommand(Intent(LinkService.STOP), 0, 2)
+        Thread.sleep(100)
+        main.idleFor(Duration.ofSeconds(30))
+        assertNull(shadowOf(app).nextStartedService)
+        assertEquals(R.string.idle, Link.message)
+        assertNull(Link.provider)
+    }
+
+    @Test fun automaticRelayRechecksPermissionAndOptInBeforeDispatch() = withAutoRelay(grant = false) { service, intent ->
+        service.onStartCommand(intent, 0, 1)
+        awaitState(R.string.termux_permission)
+        assertNull(shadowOf(app).nextStartedService)
+        shadowOf(app).grantPermissions(TermuxRelay.PERMISSION)
+        RelaySettings(app).autoStart = false
+        service.onStartCommand(intent, 0, 2)
+        assertEquals(R.string.timer_invalid, Link.message)
+        assertNull(shadowOf(app).nextStartedService)
+        assertNull(Link.provider)
+    }
+
+    @Test fun automaticRelayRejectsMissingTimerAndMissingPinBeforeDispatch() = withAutoRelay { service, intent ->
+        service.onStartCommand(Intent(intent).apply { removeExtra(ShareTimer.MINUTES) }, 0, 1)
+        assertEquals(R.string.timer_invalid, Link.message)
+        codes.forgetPin()
+        service.onStartCommand(intent, 0, 2)
+        assertEquals(R.string.timer_invalid, Link.message)
+        assertNull(shadowOf(app).nextStartedService)
+        assertNull(Link.provider)
+    }
+
+    @Test fun automaticRelayNeverTouchesAnExistingListener() = withAutoRelay { service, intent ->
+        for (port in listOf(31416, ShareTimer.PORT)) {
+            ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use { listener ->
+                service.onStartCommand(intent, 0, port)
+                awaitState(R.string.termux_busy)
+                assertNull(shadowOf(app).nextStartedService)
+                assertNull(Link.provider)
+                listener.soTimeout = 100
+                try {
+                    listener.accept().close()
+                    fail("Unexpected connection to the existing listener")
+                } catch (_: java.net.SocketTimeoutException) { }
+            }
+        }
+    }
+
     @Test fun unlimitedRelayCanStartTimerWithoutReconnecting() = withTimedProvider(0) { service, control ->
         val settings = RelaySettings(service)
         assertFalse(settings.verified)

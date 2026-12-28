@@ -1,13 +1,14 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 31). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 32). For a [local build](../README.md#build), install the same debug APK on both devices.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
 **Used the WGNI Routes preview?** Stop the preview on both devices. WGNI Aware uses `io.github.gys0821.wgni` and has separate settings from `io.github.gys0821.wgni.preview.approutes`. Check or set the fixed code on each device, grant permissions and recreate any app selections. Update A’s external VPN app list to point to WGNI Aware.
 
-To save your preferred relay mode in Termux, stop any older relay on A with **Ctrl+C** and [extract the build 31 ZIP](#3-extract-the-new-files-on-a). You can also keep a 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay for regular sharing. Substitute your existing folder name in the commands.
+To enable automatic startup or save your preferred relay mode in Termux, stop any older relay on A with **Ctrl+C** and [extract the build 32 ZIP](#3-extract-the-new-files-on-a). You can also keep a 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay for regular sharing. Substitute your existing folder name in the commands.
 
+- For [automatic startup](../README.md#start-the-relay-automatically), install the new launcher at `~/wgni-0.7.0/relay.sh` and run `bash "$HOME/wgni-0.7.0/relay.sh" --setup-auto` once. Review the command permission before enabling it. A starts and stops the relay from WGNI even when the sharing timer is off.
 - For regular sharing, run `bash ~/wgni-0.7.0/relay.sh` and answer **n** if asked about app control. Stop this relay manually.
 - For automatic relay shutdown with or without a countdown, follow the [sharing timer instructions](../README.md#sharing-timer). The older 0.6.2 launcher still accepts `--timer` for each session.
 - On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).

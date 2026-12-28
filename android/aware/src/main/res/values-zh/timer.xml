@@ -2,6 +2,10 @@
     <string name="timer_regular_status">中继设置 · 手动停止</string>
     <string name="timer_setup_status">中继设置 · 检查 PIN 码和启动脚本</string>
     <string name="timer_controlled_status">中继设置 · 随共享停止</string>
+    <string name="timer_auto_start">自动启动中继</string>
+    <string name="timer_auto_status">中继设置 · 自动启动和停止</string>
+    <string name="timer_auto_setup">在 A 的 Termux (com.termux) 中安装配套版本的中继。首次设置时运行 <tt>pkg install python</tt> 和下方命令。输入相同的 PIN 码或留空使用已保存的 PIN 码。点按“允许连接”，按提示授予 WGNI 执行命令的权限。</string>
+    <string name="timer_auto_warning">启用 <tt>allow-external-apps=true</tt> 后，获得执行权限的应用可在 Termux 中运行任意命令。仅授权给可信应用。关闭自动启动不会撤销权限。</string>
     <string name="timer_regular">使用普通中继</string>
     <string name="timer_use_saved">使用已保存的 PIN 码</string>
     <string name="timer_modes" tools:ignore="TypographyDashes">如需切换，请停止中继，在命令后加上 --managed（应用控制）或 --regular（手动停止），并在此选择相同的模式。</string>
@@ -31,7 +35,7 @@
     <string name="timer_notification">定时共享 · 共享结束时中继程序会自动停止。</string>
     <string name="timer_invalid">请检查中继 PIN 码和计时器设置。</string>
     <string name="timer_alarm_error">无法设置计时器。请允许 WGNI Aware 使用“闹钟和提醒”后重试。</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">请检查 PIN 码和中继状态。要重启，请先停止 A 上的其他中继，然后在 Termux 中运行 relay.sh --managed。</string>
-    <string name="timer_relay_lost">与中继的连接已断开。请在 A 的 Termux 中重新运行 relay.sh。</string>
+    <string name="timer_relay_error" tools:ignore="TypographyDashes">请核对 A 上的中继 PIN 码。若未开启自动启动，请先在 Termux 中运行 relay.sh --managed，然后重试。</string>
+    <string name="timer_relay_lost">中继连接已断开。若未开启自动启动，请先在 A 的 Termux 中重启中继。再次点按“允许连接”。</string>
     <string name="timer_expired">时间已到，共享已结束。</string>
 </resources>

@@ -53,6 +53,7 @@ class TimedRelayTest(unittest.TestCase):
         )
         self.pin_file = self.home / ".config" / "wgni" / "relay.pin"
         self.mode_file = self.pin_file.with_name("relay.mode")
+        self.properties = self.home / ".termux" / "termux.properties"
 
     def checksum(self, relay):
         digest = hashlib.sha256(relay.read_bytes()).hexdigest()
@@ -78,6 +79,36 @@ class TimedRelayTest(unittest.TestCase):
             capture_output=True,
             timeout=4,
         )
+
+    def setup_auto(self, *prompts, success=True):
+        tty, stdin = pty.openpty()
+        self.addCleanup(os.close, tty)
+        self.addCleanup(os.close, stdin)
+        proc = subprocess.Popen(
+            ["bash", "relay.sh", "--setup-auto"], cwd=self.home, env=self.env,
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        output = b""
+        try:
+            for message, response in prompts:
+                while message not in output:
+                    ready = select.select([proc.stdout.fileno(), tty], [], [], 4)[0]
+                    self.assertTrue(ready, output)
+                    chunk = os.read(ready[0], 4096)
+                    self.assertTrue(chunk, output)
+                    output += chunk
+                os.write(tty, response + b"\n")
+            output += proc.communicate(timeout=4)[0]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        self.assertEqual(proc.returncode == 0, success, output)
+        self.assertNotIn(self.pin.encode(), output)
+        self.assert_closed(RELAY)
+        self.assert_closed(CONTROL)
+        return output
 
     def start(self, option="--timer", first_run=False):
         stdin = subprocess.PIPE
@@ -249,12 +280,122 @@ class TimedRelayTest(unittest.TestCase):
         for command in ("dirname", "sha256sum", "chmod", "stat", "mkdir", "mktemp", "mv", "rm"):
             (self.home / command).symlink_to(shutil.which(command))
         self.env["PATH"] = str(self.home)
-        for args in (["--managed"], []):
+        for args in (["--auto"], ["--setup-auto"], ["--managed"], []):
             result = self.launch(*args)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"pkg install python", result.stderr)
             self.assertNotIn(b"Starting relay.", result.stdout)
         self.assertEqual(self.mode_file.read_bytes(), b"managed\n")
+
+    def test_setup_auto_is_interactive_and_requires_consent(self):
+        self.assertNotEqual(self.launch("--setup-auto").returncode, 0)
+        for answer in (b"", b"n", b"maybe"):
+            output = self.setup_auto((b"[y/N]", answer), success=False)
+            self.assertIn(b"ALL apps granted Termux RUN_COMMAND", output)
+            self.assertFalse(self.properties.exists())
+            self.assertFalse(self.pin_file.exists())
+        self.setup_auto(
+            (b"[y/N]", b"yes"), (b"Choose an 8-digit relay PIN", self.pin.encode()),
+            (b"Confirm PIN", b"00000000"), success=False,
+        )
+        self.assertFalse(self.properties.exists())
+        self.assertFalse(self.pin_file.exists())
+
+    def test_setup_auto_registers_pin_preserves_settings_and_reloads(self):
+        reset = self.home / "termux-reload-settings"
+        reset.write_text('#!/bin/sh\necho reloaded >> "$HOME/log"\n')
+        reset.chmod(0o700)
+        self.properties.parent.mkdir()
+        before = b"# allow-external-apps = true\r\nextra-keys = []\r\nallow-external-apps: false\r\n"
+        self.properties.write_bytes(before)
+        original = self.properties.stat().st_ino
+        self.setup_auto(
+            (b"[y/N]", b"Y"), (b"Choose an 8-digit relay PIN", self.pin.encode()),
+            (b"Confirm PIN", self.pin.encode()),
+        )
+        self.assertNotEqual(self.properties.stat().st_ino, original)
+        self.assertEqual(self.properties.read_bytes(), before.replace(b"false", b"true"))
+        self.assertEqual(self.properties.stat().st_mode & 0o777, 0o600)
+        stored = self.pin_file.read_bytes()
+        self.assertEqual(len(stored), 48)
+        self.assertFalse(self.mode_file.exists())
+        self.setup_auto()
+        self.assertEqual(self.pin_file.read_bytes(), stored)
+        self.assertEqual(self.properties.read_bytes(), before.replace(b"false", b"true"))
+        self.assertEqual((self.home / "log").read_text(), "reloaded\n" * 2)
+        self.start("--auto")
+        self.connect(0).close()
+        self.assert_stopped()
+
+    def test_setup_auto_preserves_alternate_path_and_refuses_symlinks(self):
+        self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)
+        alternate = self.home / ".config" / "termux" / "termux.properties"
+        alternate.parent.mkdir()
+        alternate.write_bytes(b"# title\nbell-character=ignore")
+        self.setup_auto((b"[y/N]", b"y"))
+        self.assertFalse(self.properties.exists())
+        self.assertEqual(alternate.read_bytes(), b"# title\nbell-character=ignore\nallow-external-apps=true\n")
+        self.properties.parent.mkdir()
+        self.properties.symlink_to(alternate)
+        self.setup_auto(success=False)
+        self.assertTrue(self.properties.is_symlink())
+
+    def test_auto_never_prompts_or_writes_pin_or_launches_regular(self):
+        self.mode_file.parent.mkdir(parents=True)
+        self.mode_file.write_bytes(b"regular\n")
+        for contents in (None, b"broken"):
+            if contents:
+                self.pin_file.write_bytes(contents)
+            result = subprocess.run(
+                ["bash", "relay.sh", "--auto"], cwd=self.home, env=self.env,
+                input=(self.pin + "\n").encode() * 2, capture_output=True, timeout=4,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"Starting relay.", result.stdout)
+            self.assertEqual(self.mode_file.read_bytes(), b"regular\n")
+            self.assertEqual(self.pin_file.read_bytes() if self.pin_file.exists() else None, contents)
+        self.assertNotEqual(self.launch("--auto", "extra").returncode, 0)
+        self.assert_closed(RELAY)
+        self.assert_closed(CONTROL)
+
+    def test_auto_is_one_shot_and_refuses_duplicates_before_and_after_auth(self):
+        self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)
+        self.mode_file.write_bytes(b"regular\n")
+        saved = self.pin_file.read_bytes()
+        self.start("--auto")
+        self.assertNotEqual(self.launch("--auto").returncode, 0)
+        self.reject("10000000", 0)
+        self.assert_closed(RELAY)
+        with self.connect(0) as control:
+            self.assertNotEqual(self.launch("--auto").returncode, 0)
+            self.change(control, now_ms() + 60_000)
+            self.change(control, 0)
+        self.assert_stopped()
+        self.assertEqual(self.pin_file.read_bytes(), saved)
+        self.assertEqual(self.mode_file.read_bytes(), b"regular\n")
+        self.stop()
+        self.start("--auto")
+        self.connect(now_ms() + 60_000).close()
+        self.assert_stopped()
+
+    def test_auto_times_out_if_app_disappears(self):
+        self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)
+        begin = now_ms()
+        self.start("--auto")
+        self.assert_closed(RELAY)
+        self.process.wait(20)
+        self.assertGreaterEqual(now_ms() - begin, 15_000)
+        self.assert_stopped()
+        self.assertNotEqual(self.process.returncode, 0)
+
+    def test_auto_never_replaces_a_relay_that_started_during_pairing(self):
+        self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)
+        self.start("--auto")
+        with socket.create_server(RELAY) as busy:
+            self.reject(self.pin, 0)
+            self.process.wait(4)
+            self.assertTrue(busy.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+        self.assert_stopped()
 
     def test_busy_ports_block_pairing_without_stopping_existing_listener(self):
         self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)

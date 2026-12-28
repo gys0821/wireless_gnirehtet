@@ -9,10 +9,16 @@
         android:layout_marginTop="8dp" android:importantForAutofill="noExcludeDescendants">
         <LinearLayout android:id="@+id/timer_setup_fields" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView style="@style/Body" android:text="@string/timer_setup"/>
-            <TextView style="@style/Label" android:text="@string/timer_command" android:layout_marginTop="8dp"
+            <CheckBox android:id="@+id/timer_auto_start" style="@style/Option"
+                android:text="@string/timer_auto_start" android:saveEnabled="false"
+                android:layout_marginBottom="8dp" android:visibility="gone"/>
+            <TextView android:id="@+id/timer_instructions" style="@style/Body" android:text="@string/timer_setup"/>
+            <TextView android:id="@+id/timer_setup_command" style="@style/Label"
+                android:text="@string/timer_command" android:layout_marginTop="8dp"
                 android:textSize="13sp" android:background="@drawable/field" android:padding="10dp"
                 android:fontFamily="monospace" android:textIsSelectable="true"/>
+            <TextView android:id="@+id/timer_auto_warning" style="@style/Body" android:layout_marginTop="8dp"
+                android:text="@string/timer_auto_warning" android:visibility="gone"/>
             <TextView style="@style/Label" android:text="@string/timer_pin_label"
                 android:layout_marginTop="14dp"/>
             <EditText android:id="@+id/timer_pin" style="@style/Input"
@@ -20,7 +26,8 @@
                 android:hint="@string/timer_pin_hint"/>
             <Button android:id="@+id/timer_forget" style="@style/Control" android:layout_marginTop="8dp"
                 android:text="@string/timer_forget" android:textColor="@color/danger" android:visibility="gone"/>
-            <TextView style="@style/Body" android:layout_marginTop="8dp" android:text="@string/timer_modes"/>
+            <TextView android:id="@+id/timer_modes" style="@style/Body"
+                android:layout_marginTop="8dp" android:text="@string/timer_modes"/>
             <Button android:id="@+id/timer_mode" style="@style/Control" android:layout_marginTop="8dp"
                 android:text="@string/timer_regular" android:visibility="gone"/>
         </LinearLayout>

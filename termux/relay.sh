@@ -40,12 +40,12 @@ if [[ $# -eq 0 ]]; then
 elif [[ $# -eq 1 && ( $1 == --managed || $1 == --regular ) ]]; then
     mode=${1#--}
     save=true
-elif [[ $# -eq 1 && ( $1 == --timer || $1 == --set-pin ) ]]; then
-    # Legacy commands are one-off and never change the saved launch mode.
+elif [[ $# -eq 1 && ( $1 == --timer || $1 == --set-pin || $1 == --auto || $1 == --setup-auto ) ]]; then
+    # App launches and setup never change the saved manual launch mode.
     mode=managed
     action=$1
 else
-    echo 'Usage · bash relay.sh [--managed | --regular | --timer | --set-pin]' >&2
+    echo 'Usage · bash relay.sh [--managed | --regular | --timer | --set-pin | --setup-auto | --auto]' >&2
     exit 1
 fi
 if [[ $save == true ]]; then

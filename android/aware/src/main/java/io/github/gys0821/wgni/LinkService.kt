@@ -672,6 +672,12 @@ class LinkService : VpnService() {
                     Link.refreshVisibility = tracker::refresh
                     tracker.approval(intent?.getIntExtra("visibleSeconds", 0) ?: 0)
                 }
+                val launchRelay = intent?.getBooleanExtra(TermuxRelay.AUTO, false) == true
+                if (launchRelay != RelaySettings(this).autoStart ||
+                    (launchRelay && intent?.hasExtra(ShareTimer.MINUTES) != true)) {
+                    finish(R.string.timer_invalid)
+                    return START_NOT_STICKY
+                }
                 if (intent?.hasExtra(ShareTimer.MINUTES) == true) {
                     startManagedRelay(intent)
                     return START_NOT_STICKY
@@ -744,7 +750,7 @@ class LinkService : VpnService() {
         Link.show(R.string.timer_starting, true)
         updateNotification(recovering = false)
         // Advertise and enable changes only after the relay confirms ownership.
-        session.connect(pin) {
+        session.connect(pin, intent.getBooleanExtra(TermuxRelay.AUTO, false)) {
             Link.changeTimer = session::change
             recordTimer(session)
             beginSession()

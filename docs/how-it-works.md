@@ -35,7 +35,7 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.7.0 APK** (version code 31). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes both devices run the **0.7.0 APK** (version code 32). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
@@ -300,7 +300,7 @@ A accepts one receiver at a time. The table below assumes both devices run 0.7.0
 | Action or event | What the app does |
 | --- | --- |
 | On both devices, tap **Set code** | On A, tap **Generate** or enter 16 characters, then tap **Save**. Save the same code on B. Neither device needs to discover the other yet. |
-| Start the relay and tap **Allow connections** on A | The foreground service listens on the offered methods and monitors WGNI’s default network. By default, A waits indefinitely. A sharing timer limits the entire session. |
+| Tap **Allow connections** on A after preparing the relay | The foreground service listens on the offered methods and monitors WGNI’s default network. By default, A waits indefinitely. A sharing timer limits the entire session. |
 | Tap **Connect** on B | B begins discovery. A starts its own setup timer once it selects a peer and requests the data path. |
 | Tap **Disconnect** on B or revoke VPN permission | B cancels retries and closes the VPN. A returns to standby with the same code. Tap **Connect** on B to start a new session. |
 | Move out of range or temporarily lose Wi-Fi Aware after connecting | A returns to standby. B shows **Reconnecting** and tries to resume the same session once the link is available again. |
@@ -325,11 +325,15 @@ If something goes wrong, check **Log** on both devices. For example, if B’s VP
 
 ## Sharing timer
 
-On A, the build 31 launcher asks whether to use the [app-controlled relay](../README.md#sharing-timer) on its first interactive run. It saves the choice in `~/.config/wgni/relay.mode` independently of the PIN. A noninteractive launch with no saved choice uses the regular relay. `--managed` and `--regular` save and start the requested mode. The older `--timer` and `--set-pin` commands leave that setting unchanged. An invalid mode file or missing Python in app-controlled mode stops startup.
+**Optional automatic startup on A.** The [one-time setup](../README.md#start-the-relay-automatically) uses `relay.sh --setup-auto` in an interactive Termux session. It reuses or registers the relay PIN and asks for consent before enabling external commands. Android separately requires `com.termux.permission.RUN_COMMAND`. A user must opt in on A. B cannot request a launch. Sharing an external VPN still requires A’s separate approval.
 
-The app remembers successful setup on A and the last confirmed duration, including zero for no countdown. A PIN saved before upgrading does not enable app control by itself. Run the launcher in Termux for each new app-controlled sharing session. With the countdown off, the control connection stays open so you can start a timer later or shut down the relay from the app. The regular relay runs independently and requires manual shutdown.
+For a new automatic session, A checks the local ports and requests a background task from `com.termux.app.RunCommandService`. WGNI uses a fixed Bash executable and the installed `/data/data/com.termux/files/home/wgni-0.7.0/relay.sh` script with `--auto`. The command carries no PIN, fixed code, timer value or B-supplied argument. An occupied data or control port blocks startup. WGNI waits for the local control listener, then authenticates. A timeout or unsuccessful authentication ends the attempt. Reconnection and wireless handover within the same sharing session keep the same supervisor.
 
-The app-controlled launcher checks that the data port is available and listens on `127.0.0.1:31418` for up to five minutes or five attempts. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in `~/.config/wgni/relay.pin`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux credentials file as secrets.
+**Manual startup.** On A, the build 32 launcher asks whether to use the [app-controlled relay](../README.md#sharing-timer) on its first interactive run without arguments. It saves the choice in `~/.config/wgni/relay.mode` independently of the PIN. A noninteractive launch with no saved choice uses the regular relay. `--managed` and `--regular` save and start the requested mode. `--timer`, `--set-pin`, `--setup-auto` and `--auto` leave that setting unchanged. An invalid mode file or missing Python in app-controlled mode stops startup.
+
+The app remembers successful setup on A and the last confirmed duration, including zero for no countdown. A PIN saved before upgrading does not enable app control by itself. With automatic startup off, run the launcher in Termux for each new app-controlled sharing session. With the countdown off, the control connection stays open so you can start a timer later or shut down the relay from the app. The regular relay runs independently and requires manual shutdown.
+
+The app-controlled launcher checks that the data port is available and listens on `127.0.0.1:31418` for up to 15 seconds with `--auto` or five minutes when started manually. Pairing ends after five unsuccessful attempts even if time remains. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in `~/.config/wgni/relay.pin`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux credentials file as secrets.
 
 The app and script exchange fresh random values and check each other’s HMAC proofs. The first deadline is part of the app’s proof. Neither the PIN nor the fixed code crosses this socket. The script closes its listener after authentication, starts its own relay and verifies the 4-byte client ID on port `31416`. A waits for confirmation before allowing B to connect.
 
@@ -399,6 +403,7 @@ Open the file links in the [source repository](https://github.com/gys0821/wirele
 | [CodedTcp.kt](../android/aware/src/main/java/io/github/gys0821/wgni/CodedTcp.kt) | TCP segmentation for Long Range downloads |
 | [BluetoothProtocol.kt](../android/aware/src/main/java/io/github/gys0821/wgni/BluetoothProtocol.kt) | Bluetooth service UUID, mutual authentication and encrypted records |
 | [LinkService.kt](../android/aware/src/main/java/io/github/gys0821/wgni/LinkService.kt) | Standby, retries, VPN setup and cleanup |
+| [TermuxRelay.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TermuxRelay.kt) | Optional Termux startup on A |
 | [TimerControls.kt](../android/aware/src/main/java/io/github/gys0821/wgni/TimerControls.kt) | Duration, Relay PIN and alarm access |
 | [ShareTimer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/ShareTimer.kt) · [timed_relay.py](../termux/timed_relay.py) | Sharing deadline and relay shutdown |
 | [Transfer.kt](../android/aware/src/main/java/io/github/gys0821/wgni/Transfer.kt) | Sockets, packet checks and bidirectional transfer |

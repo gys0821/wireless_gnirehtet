@@ -2,6 +2,10 @@
     <string name="timer_regular_status">릴레이 설정 · 직접 종료</string>
     <string name="timer_setup_status">릴레이 설정 · PIN 및 실행 확인</string>
     <string name="timer_controlled_status">릴레이 설정 · 공유와 함께 종료</string>
+    <string name="timer_auto_start">릴레이 자동 실행</string>
+    <string name="timer_auto_status">릴레이 설정 · 자동 실행 및 종료</string>
+    <string name="timer_auto_setup">A의 Termux(com.termux)에 이 버전의 릴레이를 설치하세요. 처음 한 번 <tt>pkg install python</tt>과 아래 명령을 실행하세요. 같은 PIN을 입력하거나 저장된 PIN이 있으면 비워 두세요. ‘연결 허용’을 누르고 WGNI에 명령 실행 권한을 허용하세요.</string>
+    <string name="timer_auto_warning"><tt>allow-external-apps=true</tt>를 설정하면 권한을 받은 앱은 Termux에서 임의의 명령을 실행할 수 있습니다. 신뢰하는 앱에만 허용하세요. 자동 실행을 꺼도 권한은 유지됩니다.</string>
     <string name="timer_regular">일반 릴레이 사용</string>
     <string name="timer_use_saved">저장된 PIN 사용</string>
     <string name="timer_modes" tools:ignore="TypographyDashes">방식을 바꾸려면 릴레이를 종료한 뒤 명령 끝에 --managed(앱에서 종료) 또는 --regular(직접 종료)를 붙여 실행하고 앱 설정도 맞춰 주세요.</string>
@@ -31,7 +35,7 @@
     <string name="timer_notification">타이머 사용 중 · 공유가 끝나면 릴레이도 종료됩니다.</string>
     <string name="timer_invalid">릴레이 PIN과 타이머 설정을 확인하세요.</string>
     <string name="timer_alarm_error">타이머를 설정할 수 없습니다. WGNI Aware의 ‘알람 및 리마인더’ 권한을 허용하고 다시 시도하세요.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">PIN과 릴레이 실행 상태를 확인하세요. 다시 시작하려면 A에서 다른 릴레이를 종료한 뒤 Termux에서 relay.sh --managed를 실행하세요.</string>
-    <string name="timer_relay_lost">릴레이와 연결이 끊겼습니다. A의 Termux에서 relay.sh를 다시 실행하세요.</string>
+    <string name="timer_relay_error" tools:ignore="TypographyDashes">A의 릴레이 PIN을 확인하세요. 자동 실행을 껐다면 Termux에서 relay.sh --managed를 실행한 뒤 다시 시도하세요.</string>
+    <string name="timer_relay_lost">릴레이와 연결이 끊겼습니다. 자동 실행을 껐다면 A의 Termux에서 릴레이를 다시 실행하세요. ‘연결 허용’을 다시 누르세요.</string>
     <string name="timer_expired">설정한 시간이 지나 공유가 종료되었습니다.</string>
 </resources>

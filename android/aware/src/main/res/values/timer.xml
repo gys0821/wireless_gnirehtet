@@ -2,6 +2,11 @@
     <string name="timer_regular_status">Relay settings · Manual stop</string>
     <string name="timer_setup_status">Relay settings · Check PIN and launcher</string>
     <string name="timer_controlled_status">Relay settings · Stops with sharing</string>
+    <string name="timer_auto_start">Start relay automatically</string>
+    <string name="timer_auto_status">Relay settings · Automatic start and stop</string>
+    <string name="timer_auto_setup">Install the matching relay in Termux (com.termux) on A. Run <tt>pkg install python</tt> and the command below once. Enter the same PIN here or leave it blank to use your saved PIN. Tap Allow connections and grant WGNI command access when prompted.</string>
+    <string name="timer_auto_warning">With <tt>allow-external-apps=true</tt>, apps granted command access can run any command in Termux. Grant access only to trusted apps. Turning off automatic start does not revoke access.</string>
+    <string name="timer_auto_command" translatable="false" tools:ignore="TypographyDashes">bash ~/wgni-0.7.0/relay.sh --setup-auto</string>
     <string name="timer_regular">Use regular relay</string>
     <string name="timer_use_saved">Use saved PIN</string>
     <string name="timer_modes" tools:ignore="TypographyDashes">To switch modes, stop the relay and add --managed for app control or --regular for manual stop. Match the mode here.</string>
@@ -32,7 +37,7 @@
     <string name="timer_notification">Timed sharing · The relay will stop when sharing ends.</string>
     <string name="timer_invalid">Check the relay PIN and timer settings.</string>
     <string name="timer_alarm_error">Could not schedule the timer. Allow alarms and reminders for WGNI Aware and try again.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the PIN and whether the relay is running. To restart, stop other relays on A and run relay.sh --managed in Termux.</string>
-    <string name="timer_relay_lost">Lost contact with the relay. Run relay.sh again in Termux on A.</string>
+    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the relay PIN on A. If automatic start is off, run relay.sh --managed in Termux before you retry.</string>
+    <string name="timer_relay_lost">Lost contact with the relay. If automatic start is off, restart the relay in Termux on A. Tap Allow connections again.</string>
     <string name="timer_expired">Time is up. Sharing has ended.</string>
 </resources>

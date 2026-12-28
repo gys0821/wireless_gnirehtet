@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import ctypes
+import fcntl
 import getpass
 import hashlib
 import hmac
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -29,12 +31,27 @@ MAX_REMAINING_MS = 86_400_000
 PIN_FILE = Path.home() / ".config" / "wgni" / "relay.pin"
 
 
-def credentials(reset):
+def write_private(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def credentials(reset=False, *, interactive=True):
+    if PIN_FILE.is_symlink() or (PIN_FILE.exists() and not PIN_FILE.is_file()):
+        sys.exit("Expected a private relay PIN file.")
     if PIN_FILE.exists() and not reset:
         data = PIN_FILE.read_bytes()
         if len(data) != 48:
             sys.exit("Reset the PIN with --set-pin.")
         return data[:16], data[16:]
+    if not interactive:
+        sys.exit("First run bash relay.sh --setup-auto in Termux.")
 
     def prompt(message):
         if sys.stdin.isatty():
@@ -46,12 +63,49 @@ def credentials(reset):
         sys.exit("Enter the same 8 digits twice.")
     salt = secrets.token_bytes(16)
     key = hashlib.pbkdf2_hmac("sha256", pin.encode("ascii"), salt, 120_000)
-    PIN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=PIN_FILE.parent, delete=False) as tmp:
-        tmp.write(salt + key)
-    os.replace(tmp.name, PIN_FILE)
+    write_private(PIN_FILE, salt + key)
     print("Relay PIN saved.", flush=True)
     return salt, key
+
+
+def setup_auto():
+    # Only the foreground setup command can change Termux settings.
+    if not sys.stdin.isatty():
+        sys.exit("Run --setup-auto in an interactive Termux session.")
+    path = Path.home() / ".termux" / "termux.properties"
+    alternate = Path.home() / ".config" / "termux" / "termux.properties"
+    if not (path.exists() or path.is_symlink()) and alternate.exists():
+        path = alternate
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        sys.exit("Check termux.properties manually. Expected a regular file.")
+    data = path.read_bytes() if path.exists() else b""
+    # Preserve unrelated properties and comments, including non-ASCII bytes.
+    # Termux reads Java properties in order, so the last definition wins.
+    setting = re.compile(rb"(?m)^[ \t]*allow-external-apps(?:[ \t]*[=:][ \t]*|[ \t]+)([^\r\n]*)")
+    matches = list(setting.finditer(data))
+    entry = matches[-1] if matches else None
+    if entry and (entry[1].endswith(b"\\") or data[:entry.start()].rstrip(b"\r\n").endswith(b"\\")):
+        sys.exit("Check the multiline allow-external-apps setting manually.")
+    enabled = entry and entry[1].strip().lower() == b"true"
+    print("allow-external-apps=true lets ALL apps granted Termux RUN_COMMAND run commands as Termux.")
+    if not enabled:
+        if input("Enable this setting? [y/N] ").strip().lower() not in ("y", "yes"):
+            sys.exit("Setup cancelled. No settings changed.")
+    credentials()
+    if not enabled:
+        if entry:
+            updated = data[:entry.start(1)] + b"true" + data[entry.end(1):]
+        else:
+            separator = b"\n\n" if data.endswith(b"\\") else b"\n"
+            updated = data + (separator if data else b"") + b"allow-external-apps=true\n"
+        # Avoid overwriting an edit made while the user was answering prompts.
+        if path.is_symlink() or (path.read_bytes() if path.exists() else b"") != data:
+            sys.exit("Termux settings changed. Run --setup-auto again.")
+        write_private(path, updated)
+    reload_settings = shutil.which("termux-reload-settings")
+    if not reload_settings or subprocess.call([reload_settings]) != 0:
+        print("Restart Termux to load the settings.")
+    print("Setup complete. Enable automatic relay startup in WGNI Aware on A.")
 
 
 def now_ms():
@@ -203,11 +257,11 @@ def supervise(conn, wake, deadline):
                 child.wait()
 
 
-def pair(wake, credentials):
+def pair(wake, credentials, auto):
     check_relay_port()
-    expires = now_ms() + 300_000
+    expires = now_ms() + (15_000 if auto else 300_000)
     with socket.create_server(CONTROL, backlog=1) as server, alarm(expires) as timeout:
-        print("Waiting for WGNI Aware (5 min).", flush=True)
+        print("Waiting for WGNI Aware (15 s)." if auto else "Waiting for WGNI Aware (5 min).", flush=True)
         server.setblocking(False)
         for _ in range(5):
             events = select.select([wake, timeout, server], [], [])[0]
@@ -232,23 +286,31 @@ def pair(wake, credentials):
 
 
 def main():
-    reset = sys.argv[1:] == ["--set-pin"]
+    action = sys.argv[1:]
+    if action not in (["--auto"], ["--timer"], ["--set-pin"], ["--setup-auto"]):
+        sys.exit("Use relay.sh to start the relay.")
+    auto = action == ["--auto"]
     try:
-        saved = credentials(reset)
+        if action == ["--setup-auto"]:
+            return setup_auto()
+        saved = credentials(reset=action == ["--set-pin"], interactive=not auto)
     except (OSError, KeyboardInterrupt, EOFError):
-        sys.exit("Could not read or save the relay PIN.")
-    if reset:
+        sys.exit("Could not read or save Termux settings or the relay PIN.")
+    if action == ["--set-pin"]:
         return
 
     # Wake the same select on child exit and terminal signals, even during startup.
     wake, writer = socket.socketpair()
-    with wake, writer:
+    with wake, writer, PIN_FILE.with_name("relay.lock").open("a") as lock:
         writer.setblocking(False)
         signal.set_wakeup_fd(writer.fileno())
         try:
+            # Keep ownership even between closing the control listener and
+            # the Rust child binding the data port. Never take over a session.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGCHLD):
                 signal.signal(sig, lambda *_: None)
-            pair(wake, saved)
+            pair(wake, saved, auto)
         except OSError as exc:
             sys.exit(f"App-controlled relay failed. Check ports 31416 and 31418. ({exc.errno})")
         finally:

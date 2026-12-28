@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="termux_permission">自动启动需要 A 上的 Termux 命令执行权限。请在 Android 设置中为 WGNI 授权，或在中继设置中关闭自动启动。</string>
+    <string name="termux_unavailable">请在 A 上打开 Termux (com.termux) 并检查是否支持 RUN_COMMAND。也可以关闭自动启动，手动运行中继。</string>
+    <string name="termux_launch_failed">Android 无法启动 Termux。请在 A 上打开 Termux，然后返回 WGNI 重试。</string>
+    <string name="termux_timeout" tools:ignore="TypographyDashes">中继未响应。请在 A 上检查安装目录、Python 和 Termux 通知，并重新运行 relay.sh --setup-auto。</string>
+    <string name="termux_busy">A 上的中继端口不可用。请停止之前的中继。若要使用已在等待的应用控制中继，请关闭自动启动。</string>
+</resources>

@@ -160,6 +160,7 @@ class MainActivity : WgniActivity() {
         const val RENEW_VISIBLE = 4
         const val SWITCH_PERMISSIONS = 5
         const val RECEIVER_VISIBLE = 6
+        const val TERMUX_ACCESS = 7
         const val PENDING_CLASSIC = "classic_start_v2"
     }
 
@@ -330,7 +331,15 @@ class MainActivity : WgniActivity() {
             prompt.switch?.let { switchMethod(it, ask = false) }
             return
         }
-        if (code != START_PERMISSIONS) return
+        if (code == TERMUX_ACCESS) {
+            if (!host || !RelaySettings(this).autoStart) return
+            if (permissions.singleOrNull() != TermuxRelay.PERMISSION ||
+                results.singleOrNull() != PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(TermuxRelay.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                rejected(R.string.termux_permission)
+                return
+            }
+        } else if (code != START_PERMISSIONS) return
         if (hasTransportPermissions(transport, host)) begin()
         else rejected(transport.permissionError)
     }
@@ -521,11 +530,29 @@ class MainActivity : WgniActivity() {
             // address locally and still authenticate the code on every socket.
             intent.putExtra("savedClassic", useSaved)
         }
-        if (host && timer.selected && !timer.prepare(intent)) return
+        if (host && timer.selected) {
+            if (!timer.prepare(intent)) return
+            if (intent.getBooleanExtra(TermuxRelay.AUTO, false)) {
+                if (!TermuxRelay.available(this)) return rejected(R.string.termux_unavailable)
+                if (checkSelfPermission(TermuxRelay.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                    // The PIN is already encrypted. Re-check the role, transport
+                    // and VPN consent after the Android permission prompt.
+                    timer.clearPin()
+                    expect(TERMUX_ACCESS)
+                    try {
+                        requestPermissions(arrayOf(TermuxRelay.PERMISSION), TERMUX_ACCESS)
+                    } catch (_: RuntimeException) {
+                        pending.prompt = null
+                        rejected(R.string.termux_permission)
+                    }
+                    return
+                }
+            }
+        }
         val classic = transport == Transport.CLASSIC ||
             (transport == Transport.AUTO && Transport.CLASSIC in autoMethods())
         if (host && classic && !classicDialogs.skipVisibility && !discoverable()) {
-            // Only the role, transport and optional timer duration survive recreation.
+            // Retain only launch choices across recreation, never the PIN or pairing code.
             pendingClassic = intent.extras
             requestVisibility(START_VISIBLE)
             return

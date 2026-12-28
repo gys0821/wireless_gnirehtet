@@ -4,12 +4,12 @@
 
 ## 준비
 
-1. Android 11 이상인 두 기기에 같은 WGNI Aware 0.7.0 APK(버전 코드 31)를 설치합니다. 일반 연결을 비교할 때는 B의 [앱별 VPN](per-app-vpn.ko.md)을 끕니다. 아래의 앱별 VPN 시험에서 켭니다. [0.6.1 기준 빌드](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8)와 비교하려면 업데이트 전에 같은 두 기기에서 기준 빌드를 시험하거나, 앱 ID가 다른 빌드를 별도로 설치합니다. 시험마다 버전과 커밋을 기록합니다. 기본 화면에서 **로그**, **진단**, **설정**이 순서대로 표시되는지 확인합니다. **로그**에서는 지난 연결 기록을, **진단**에서는 실시간 상태와 인터넷 검사 기능을 확인합니다.
+1. Android 11 이상인 두 기기에 같은 WGNI Aware 0.7.0 APK(버전 코드 32)를 설치합니다. 일반 연결을 비교할 때는 B의 [앱별 VPN](per-app-vpn.ko.md)을 끕니다. 아래의 앱별 VPN 시험에서 켭니다. [0.6.1 기준 빌드](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8)와 비교하려면 업데이트 전에 같은 두 기기에서 기준 빌드를 시험하거나, 앱 ID가 다른 빌드를 별도로 설치합니다. 시험마다 버전과 커밋을 기록합니다. 기본 화면에서 **로그**, **진단**, **설정**이 순서대로 표시되는지 확인합니다. **로그**에서는 지난 연결 기록을, **진단**에서는 실시간 상태와 인터넷 검사 기능을 확인합니다.
 2. **A · 제공 기기**에서 WGNI의 기본 네트워크로 인터넷 연결이 확인된 모바일 데이터나 인터넷을 지원하는 VPN을 사용합니다. Wi-Fi만으로는 공유할 수 없습니다. 기존 전체 VPN 공유를 시험할 때는 외부 VPN에 WGNI Aware와 Termux를 모두 포함합니다. 처음 설치할 때는 `wgni-aware-0.7.0.zip`을 Termux 홈 폴더에 풀고 `bash "$HOME/wgni-0.7.0/relay.sh"`를 실행합니다. 기존 0.5.0, 0.6.0, 0.6.1 또는 0.6.2 릴레이를 사용하면 경로에 해당 버전의 폴더명을 쓰세요. **B · 수신 기기**의 모바일 데이터와 다른 VPN을 끕니다. 세 방식을 모두 시험할 때에는 양쪽 기기에서 Wi-Fi와 블루투스를 켜고 B의 Wi-Fi 공유기 연결은 해제합니다.
 3. 두 기기를 가까이 두고 블루투스를 켭니다. Android 12 이상에서는 요청 시 근처 기기 권한을 허용합니다. Android 11의 B에서는 정확한 위치 권한과 위치 기능을 켭니다. A가 역방향 탐색을 하려면 A에도 같은 설정이 필요합니다. Wi-Fi Aware를 쓰는 Android 11·12 기기는 위치 권한과 위치 기능이 필요합니다. A에서 **자동 · B가 선택**을 유지하고 B에서 사용할 통신 방식을 고릅니다. 첫 시험에는 서로 페어링한 적이 없는 기기 두 대를 권장합니다.
 4. 이전 버전에 코드 방식 선택이 있으면 **고정 코드**를 고릅니다. 처음 설정할 때 A에서 **코드 설정 → 자동 생성 → 저장**을 누르고 **보기**로 16자리 코드를 확인합니다. B에서 **코드 설정**을 눌러 같은 코드를 입력하고 **저장**합니다. 이후에는 A에서 **연결 허용**, B에서 **연결**을 누릅니다.
 
-일반 릴레이로 시험할 때는 새 실행 스크립트의 `Use app-controlled relay? [Y/n]` 질문에 **n**을 입력합니다. 타이머 시험에서는 일반 릴레이를 **Ctrl+C**로 종료하고 [앱에서 릴레이 제어하기](per-app-vpn.ko.md#앱에서-릴레이-제어하기)를 따릅니다.
+일반 릴레이로 시험할 때는 새 실행 스크립트의 `Use app-controlled relay? [Y/n]` 질문에 **n**을 입력합니다. 타이머 시험에서는 일반 릴레이를 **Ctrl+C**로 종료하고 [앱에서 릴레이 제어하기](per-app-vpn.ko.md#앱에서-릴레이-제어하기)를 따릅니다. [자동 실행 시험](aware-test.md#optional-automatic-startup-on-a)에서는 릴레이를 미리 실행하지 마세요. A의 **연결 허용**으로 시작한 뒤 B가 다시 연결하거나 방식을 전환해도 릴레이가 중복 실행되지 않고 기한이 유지되는지 확인합니다.
 
 기존 앱을 업데이트하려면 앱 ID와 서명 키가 같아야 합니다. GitHub Actions에서 받은 **WGNI LR Test**는 빌드마다 앱 ID가 달라 별도로 설치됩니다. 두 기기에서 기존 앱의 공유와 연결을 종료하고 테스트 앱에 권한과 고정 코드를 다시 설정하세요.
 
@@ -17,7 +17,7 @@
 
 ## 장거리 LE와 자동 전환에서 앱별 VPN 확인
 
-1. 두 기기에 빌드 31을 설치하고 [앱별 VPN](per-app-vpn.ko.md)을 설정합니다. A에서 WGNI Aware만 외부 VPN에 포함하고 Termux를 제외합니다. B에서는 두 브라우저 중 하나만 선택합니다. 다른 인터넷 경로를 끊고 캐시를 쓰지 않는 새 요청으로 두 출구를 비교합니다.
+1. 두 기기에 빌드 32를 설치하고 [앱별 VPN](per-app-vpn.ko.md)을 설정합니다. A에서 WGNI Aware만 외부 VPN에 포함하고 Termux를 제외합니다. B에서는 두 브라우저 중 하나만 선택합니다. 다른 인터넷 경로를 끊고 캐시를 쓰지 않는 새 요청으로 두 출구를 비교합니다.
 2. 양쪽에 장거리 LE를 고정합니다. 두 앱을 동시에 사용하며 A의 외부 VPN을 끊었다가 다시 연결합니다. 선택한 앱만 차단되고 승인 후 새 연결에서 복구되는지 확인합니다. B에서 목록 변경과 끄기·켜기를 반복합니다.
 3. A를 **자동 · B가 선택**으로 바꿉니다. 각 방식에서 나머지 두 방식으로 한 번씩 전환합니다. 각 전환 뒤 앱 목록, 일반망과 VPN 출구, 양쪽 세션 및 공유 타이머를 확인합니다. 새 소켓으로 시험합니다.
 4. B에서 **연결이 끊기면 자동 전환**을 켜고 반복합니다. 사용 중인 방식만 불가능하게 하되 다른 방식은 사용할 수 있도록 합니다. 블루투스 자체를 끄면 클래식과 LE가 함께 끊어집니다. VPN 차단 중에도 전환하고, 외부 VPN을 복구하기 전까지 선택 앱이 일반망에 나타나지 않는지 확인합니다.
@@ -25,7 +25,7 @@
 
 ## 고정 클래식 앱별 VPN 확인
 
-1. 두 기기에 빌드 31을 설치하고 모두 **블루투스 클래식**을 직접 선택합니다. 먼저 Wi-Fi Aware 제어 연결을 끄고 B의 모바일 데이터와 다른 인터넷 경로를 해제합니다.
+1. 두 기기에 빌드 32를 설치하고 모두 **블루투스 클래식**을 직접 선택합니다. 먼저 Wi-Fi Aware 제어 연결을 끄고 B의 모바일 데이터와 다른 인터넷 경로를 해제합니다.
 2. A의 외부 VPN에 WGNI Aware를 포함하고 Termux를 제외합니다. [앱별 VPN 설정](per-app-vpn.ko.md)에 따라 공유를 허용하고 B에서 브라우저 X만 선택합니다.
 3. 같은 IPv4 확인 사이트에 X와 일반 브라우저 Y로 새로 접속합니다. 두 출구가 다른지, A에서 확인한 VPN 및 일반 출구와 각각 일치하는지 확인합니다.
 4. Y에서 전송을 계속하면서 A의 외부 VPN만 끕니다. X의 새 요청은 실패하고 Y는 유지되어야 합니다. VPN이 돌아오면 A의 자동 재승인과 X의 새 연결을 확인합니다. X가 일반 출구로 나가면 실패입니다.
@@ -176,10 +176,10 @@ B는 약 5초마다 진단용 RSSI를 읽습니다. 전송이 막히면 측정�
 
 ## English checklist
 
-1. Install the same WGNI Aware 0.7.0 APK (version code 31) on both devices and [start the relay on A](../README.md#install-or-update). Turn off per-app VPN on B for the standard tests. Enable it for the fixed Classic checks below. Use validated mobile data or an internet-capable default VPN on A. For VPN sharing, include WGNI and Termux and verify the route from B. Disable B’s mobile data and disconnect B from Wi-Fi access points. Enable both radios for switching tests. Save the [same fixed code](../README.md#fixed-code) on both devices.
+1. Install the same WGNI Aware 0.7.0 APK (version code 32) on both devices and [start the relay on A](../README.md#install-or-update). Turn off per-app VPN on B for the standard tests. Enable it for the fixed Classic checks below. Use validated mobile data or an internet-capable default VPN on A. For VPN sharing, include WGNI and Termux and verify the route from B. Disable B’s mobile data and disconnect B from Wi-Fi access points. Enable both radios for switching tests. Save the [same fixed code](../README.md#fixed-code) on both devices.
 2. Start with two unpaired devices on the same build. Set A to **Auto · B chooses** and tap **Allow connections**. On B, connect and use **Switch connection method** to move between the offered methods. Verify that the VPN remains open and a sharing timer continues to count down. Follow [Connect the devices](../README.md#connect-the-devices) for each method. Allow temporary Classic visibility on A. Verify that B discovers A without a device picker. After A’s visibility expires, allow B to be visible and check that a reverse connection works without touching A. See the [reverse test checklist](aware-test.md#10-test-classic-discovery-and-switching). Check RFCOMM for Classic and LE L2CAP CoC for Long Range in **Diagnostics**. B should show the initial bidirectional LE Coded check.
 3. Open a new HTTPS page on B. Compare traffic, DNS and peer activity. Optionally approve [Check internet](../README.md#connection-log) on each device. Verify that a mismatched code prevents access.
-4. Toggle Bluetooth on B and check reconnection to the same session. On A, [set up app control](../README.md#sharing-timer). Test **Stop allowing** and timer expiry separately. Verify that the launcher exits in both cases. Run it again before each new sharing session. Compare **Log** on both devices and verify that the exported text includes the method and omits secrets, device addresses and aliases.
+4. Toggle Bluetooth on B and check reconnection to the same session. On A, [set up app control](../README.md#sharing-timer). Test **Stop allowing** and timer expiry separately. Verify that the launcher exits in both cases. Repeat with [automatic startup](aware-test.md#optional-automatic-startup-on-a) and check that only **Allow connections** is needed for each new session after setup and permissions. Compare **Log** on both devices and verify that the exported text includes the method and omits secrets, device addresses and aliases.
 5. Repeat the [Wi-Fi Aware tests](aware-test.md) with Wi-Fi enabled. Record the commit, device models, Android versions, method, distance and any error codes for each run.
 6. With Auto on A, disable only the active radio. Keep A’s internet connection available, using mobile data if you turn off Wi-Fi. During the 90-second recovery period, use B to select a working alternate. Repeat while disabling the original path during discovery. Check the standby state, new traffic and unchanged VPN on B. A failed 45-second search should leave a healthy primary link available.
 7. Cancel a switch during discovery and authentication. Verify that the original VPN, DNS and timer survive. Repeat after losing the original link and check that recovery resumes on the original method. Review Classic visibility, SDP counts and helper outcomes on both devices.
@@ -193,7 +193,7 @@ B는 약 5초마다 진단용 RSSI를 읽습니다. 전송이 막히면 측정�
 
 ### Classic per-app VPN
 
-Use build 31 and select **Bluetooth Classic** manually on both devices. Repeat the [exit, loss and recovery checks](aware-test.md#12-test-per-app-vpn) over Classic. Keep the Aware control link off first, then repeat with it enabled. Verify normal and reverse connections, saved devices, changes to the active list and switching per-app VPN on and off from B. Compare throughput and latency at the same distance. A lost VPN must block selected apps while ordinary apps can still use Termux.
+Use build 32 and select **Bluetooth Classic** manually on both devices. Repeat the [exit, loss and recovery checks](aware-test.md#12-test-per-app-vpn) over Classic. Keep the Aware control link off first, then repeat with it enabled. Verify normal and reverse connections, saved devices, changes to the active list and switching per-app VPN on and off from B. Compare throughput and latency at the same distance. A lost VPN must block selected apps while ordinary apps can still use Termux.
 
 
 ### Long Range and Auto per-app VPN

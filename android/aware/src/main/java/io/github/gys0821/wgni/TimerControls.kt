@@ -32,6 +32,11 @@ internal class TimerControls(
     private var restoring = false
     private val fields = activity.findViewById<View>(R.id.timer_fields)
     private val setup = activity.findViewById<View>(R.id.timer_setup_fields)
+    private val auto = activity.findViewById<CheckBox>(R.id.timer_auto_start)
+    private val instructions = activity.findViewById<TextView>(R.id.timer_instructions)
+    private val command = activity.findViewById<TextView>(R.id.timer_setup_command)
+    private val autoWarning = activity.findViewById<View>(R.id.timer_auto_warning)
+    private val modes = activity.findViewById<View>(R.id.timer_modes)
     private val pin = activity.findViewById<EditText>(R.id.timer_pin)
     private val forget = activity.findViewById<Button>(R.id.timer_forget)
     private val enabled = activity.findViewById<CheckBox>(R.id.timer_enabled)
@@ -44,7 +49,7 @@ internal class TimerControls(
     private val presets = mapOf(R.id.quick_15 to 15, R.id.quick_30 to 30, R.id.quick_60 to 60)
         .mapKeys { activity.findViewById<Button>(it.key) }
     private var dialog: AlertDialog? = null
-    val selected get() = enabled.isChecked || settings.requested || pin.length() != 0
+    val selected get() = enabled.isChecked || settings.requested || settings.autoStart || pin.length() != 0
 
     init {
         for ((button, value) in presets) {
@@ -75,6 +80,11 @@ internal class TimerControls(
             expanded = !expanded
             refresh()
             if (expanded) scrollToControls()
+        }
+        auto.show(BuildConfig.APP_ROUTES)
+        auto.setOnClickListener {
+            settings.autoStart = auto.isChecked
+            refresh()
         }
         enabled.setOnCheckedChangeListener { _, checked ->
             if (!restoring && Link.provider == null) {
@@ -120,7 +130,7 @@ internal class TimerControls(
         restoring = true
         enabled.isChecked = value > 0
         restoring = false
-        if (value > 0) minutes.setText(value.toString())
+        if (value > 0) minutes.setText(String.format(Locale.ROOT, "%d", value))
     }
 
     private fun scrollToControls() {
@@ -135,8 +145,10 @@ internal class TimerControls(
         visibility = if (visible) View.VISIBLE else View.GONE
     }
 
-    private fun recovering() = settings.requested && when (Link.message) {
-        R.string.timer_relay_error, R.string.timer_pin_error, R.string.timer_relay_lost -> true
+    private fun recovering() = when (Link.message) {
+        R.string.timer_relay_error, R.string.timer_pin_error, R.string.timer_relay_lost -> settings.requested
+        R.string.termux_permission, R.string.termux_unavailable,
+        R.string.termux_launch_failed, R.string.termux_timeout, R.string.termux_busy -> settings.autoStart
         else -> false
     }
 
@@ -144,6 +156,7 @@ internal class TimerControls(
         setupToggle.setText(when {
             !selected -> R.string.timer_regular_status
             !settings.verified || !saved || pin.length() > 0 || recovering() -> R.string.timer_setup_status
+            settings.autoStart -> R.string.timer_auto_status
             else -> R.string.timer_controlled_status
         })
         mode.show(selected || saved)
@@ -167,6 +180,12 @@ internal class TimerControls(
             if (required && !needsSetup) expanded = true
             needsSetup = required
             renderMode(saved)
+            val automatic = settings.autoStart
+            auto.isChecked = automatic
+            instructions.setText(if (automatic) R.string.timer_auto_setup else R.string.timer_setup)
+            command.setText(if (automatic) R.string.timer_auto_command else R.string.timer_command)
+            autoWarning.show(automatic)
+            modes.show(!automatic)
             pin.setHint(if (saved) R.string.timer_pin_saved else R.string.timer_pin_hint)
             forget.show(saved)
             setup.show(expanded)
@@ -236,6 +255,7 @@ internal class TimerControls(
             return false
         }
         intent.putExtra(ShareTimer.MINUTES, value)
+        if (settings.autoStart) intent.putExtra(TermuxRelay.AUTO, true)
         return true
     }
 

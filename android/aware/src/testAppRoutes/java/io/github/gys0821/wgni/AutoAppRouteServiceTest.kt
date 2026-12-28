@@ -517,7 +517,10 @@ class AutoAppRouteServiceTest {
     @Test fun autoProviderTimerSetOnCodedExpiresOnClassicWithVpnStillBlocked() =
         autoProviderHandover(managed = true)
 
-    private fun autoProviderHandover(managed: Boolean) {
+    @Test fun automaticRelayStartsOnceAcrossCodedToClassicAndDoesNotApproveVpn() =
+        autoProviderHandover(managed = true, launch = true)
+
+    private fun autoProviderHandover(managed: Boolean, launch: Boolean = false) {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
         shadowOf(app).grantPermissions(BLUETOOTH_ADVERTISE)
         val cm = checkNotNull(app.getSystemService(ConnectivityManager::class.java))
@@ -534,13 +537,25 @@ class AutoAppRouteServiceTest {
             it.reuseAddress = true
             it.bind(InetSocketAddress("127.0.0.1", port))
         }
-        val server = listener(31416)
-        val timerServer = if (managed) {
+        if (managed) {
             codes.savePin("00123456")
             intent.putExtra(ShareTimer.MINUTES, 0)
-            listener(ShareTimer.PORT)
-        } else null
-        service.onStartCommand(intent, 0, 1)
+        }
+        if (launch) {
+            installTermux(app)
+            RelaySettings(app).autoStart = true
+            intent.putExtra(TermuxRelay.AUTO, true)
+            service.onStartCommand(intent, 0, 1)
+            var command: Intent? = null
+            await {
+                command = shadowOf(app).nextStartedService
+                command != null
+            }
+            assertRelayCommand(checkNotNull(command))
+        }
+        val server = listener(31416)
+        val timerServer = if (managed) listener(ShareTimer.PORT) else null
+        if (!launch) service.onStartCommand(intent, 0, 1)
         val control = timerServer?.connectedSocket()?.apply {
             assertEquals(R.string.timer_starting, Link.message)
             assertNull(getField<AutoProvider?>(service, "link"))
@@ -668,6 +683,7 @@ class AutoAppRouteServiceTest {
             assertNull(current)
             assertNull(getField<AutoProvider?>(service, "standbyProvider"))
             assertTrue(alarms.scheduledAlarms.isEmpty())
+            if (launch) assertNull(shadowOf(app).nextStartedService)
         }
     }
 }

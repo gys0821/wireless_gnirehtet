@@ -99,10 +99,10 @@ def check_installation():
             f"{namespace}.probe.x", f"{namespace}.probe.y"
         ]:
             sys.exit("P0 must query only the two probe clients")
-    elif elements != ["action", "category", "intent", "queries"] or names != [
-        "android.intent.action.MAIN", "android.intent.category.LAUNCHER"
+    elif elements != ["action", "category", "intent", "package", "queries"] or names != [
+        "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux"
     ]:
-        sys.exit("App selection must query only launcher activities")
+        sys.exit("Only launcher activities and Termux may be queried")
 
 
 def check_manifest(manifest, expected, *names):
@@ -131,6 +131,10 @@ with zipfile.ZipFile(args.apk) as apk:
     # alone does not identify a lab build: package.sh distributes debug APKs.
     check_installation()
     check_manifest(manifest, False, "android.permission.QUERY_ALL_PACKAGES")
+    check_manifest(manifest, routing, "com.termux.permission.RUN_COMMAND")
+    if routing:
+        check_code(code, True, b"com.termux.app.RunCommandService", b"com.termux.RUN_COMMAND_ARGUMENTS",
+                   b"/data/data/com.termux/files/home/wgni-0.7.0/relay.sh", b"--auto")
     check_manifest(manifest, args.route_probe, "RouteProbeApplication", "RouteProbeActivity",
                    "io.github.gys0821.wgni.preview.routeprobe", "io.github.gys0821.wgni.probe.x",
                    "io.github.gys0821.wgni.probe.y")

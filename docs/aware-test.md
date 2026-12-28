@@ -1,10 +1,10 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 31) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 32) on A and B. Use the build 32 launcher for automatic startup. A working older relay, including 0.6.2, supports the regular sharing tests. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 
-Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, run the regular relay on A. Answer **n** at the build 31 launcher’s first prompt or start it with `--regular`. If switching back from app control, choose **Relay settings → Use regular relay** on A. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
+Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, run the regular relay on A. Answer **n** at the build 32 launcher’s first prompt or start it with `--regular`. If switching back from app control, choose **Relay settings → Use regular relay** on A. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
 
 ## 1. Check the Wi-Fi network list
 
@@ -102,7 +102,7 @@ Install 0.7.0 on both devices and connect with a fixed code. Open a fresh HTTPS 
 
 ## 7. Test timed sharing
 
-On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Use the build 31 launcher with `--managed` once if you previously chose regular sharing. Launch `bash "$HOME/wgni-0.7.0/relay.sh"` before each new session. Keep both the PIN and the fixed code out of test notes.
+For the manual tests, keep **Start relay automatically** off. On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Use the build 32 launcher with `--managed` once if you previously chose regular sharing. Launch `bash "$HOME/wgni-0.7.0/relay.sh"` before each new session. Keep both the PIN and the fixed code out of test notes.
 
 - [ ] On a fresh setup, press Enter at `Use app-controlled relay? [Y/n]`. Check that only **A · Provider** offers **Sharing timer** and **Relay settings**. The timer should start off. With the timer enabled, a blank or invalid duration, a wrong PIN or a missing relay must prevent sharing.
 - [ ] Choose an 8-digit PIN starting with zero. Reopen the app and restart the script. Check that the saved PIN works with the input blank. Use `--set-pin` to change it. Verify that the previous PIN fails and the new one works. Forget the PIN in the app and confirm that the fixed code remains.
@@ -119,6 +119,17 @@ On A, stop the regular relay and follow the [sharing timer instructions](../READ
 - [ ] Press **Ctrl+C** in the timed Termux session. Verify that A stops allowing connections. Start another timed session, force-stop WGNI on A and verify that the relay exits.
 - [ ] With app control still configured, start only a regular relay using `--regular`. Try to share with a timer. WGNI should refuse to start. In **Relay settings**, choose **Use regular relay**, leave the timer off and start sharing. Check that **Stop allowing** leaves the relay running. Stop it with **Ctrl+C**.
 - [ ] Try `--timer` for one app-controlled session with the same PIN and verify automatic shutdown. Run the script without flags again. It should still start the regular relay. Restore **Use regular relay** on A for the following regular sharing tests.
+
+### Optional automatic startup on A
+
+Use the [build 32 setup](../README.md#start-the-relay-automatically) on a trusted device. Record the Android and Termux versions. Test with Wi-Fi Aware, Classic, Long Range and Auto. Stop all relays before each successful launch test.
+
+- [ ] On upgrade, verify that automatic startup is off even with a saved PIN. Decline external commands during setup. Check that the existing Termux settings survive. Repeat setup with consent and verify reuse of the PIN.
+- [ ] On A, enable **Start relay automatically**. On **Allow connections**, deny the Termux permission. Confirm A stays idle, no relay starts and B cannot connect. Grant the permission, retry if needed and confirm a successful launch without entering a Termux command. B should never request Termux permission.
+- [ ] With a regular relay already listening on port `31416`, attempt automatic startup. Repeat with a manually started supervisor waiting on `31418`. A must refuse sharing and leave the existing process alone. Close it before retrying.
+- [ ] Test an incorrect PIN, an unavailable launcher and disabled external commands separately. Confirm that a failed or timed-out launch offers no connection and no regular fallback. Restore the settings and correct PIN. Cancel while starting, allow the short automatic pairing window to expire and verify that no relay remains. Then start again.
+- [ ] With the countdown off, connect B and open a fresh page. Disconnect B and reconnect. In Auto, switch methods while a timer is running. Confirm the original deadline stays in effect and there is only one relay. End sharing by tapping **Stop allowing** and again by timer expiry. Each time, verify a new session starts from WGNI alone and other Termux sessions stay open.
+- [ ] Repeat [section 12](#12-test-per-app-vpn) with automatic startup. Verify that a new session still requires VPN approval on A. Loss of the external VPN should block the selected traffic while ordinary traffic continues. Repeat after disabling relay startup and switching to manual control. Restore the regular setup for the following tests.
 
 ## 8. Check buttons, settings and language
 
