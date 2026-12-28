@@ -1,4 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="relay_expanded">펼침</string>
+    <string name="relay_collapsed">접힘</string>
     <string name="timer_regular_status">릴레이 설정 · 직접 종료</string>
     <string name="timer_setup_status">릴레이 설정 · PIN 및 실행 확인</string>
     <string name="timer_controlled_status">릴레이 설정 · 공유와 함께 종료</string>

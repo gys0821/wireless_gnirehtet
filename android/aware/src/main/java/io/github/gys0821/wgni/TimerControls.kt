@@ -79,20 +79,17 @@ internal class TimerControls(
         setupToggle.setOnClickListener {
             expanded = !expanded
             refresh()
-            if (expanded) scrollToControls()
+            if (expanded) scrollToSection(setupToggle, setup)
         }
         auto.show(BuildConfig.APP_ROUTES)
         auto.setOnClickListener {
             settings.autoStart = auto.isChecked
             refresh()
         }
-        enabled.setOnCheckedChangeListener { _, checked ->
-            if (!restoring && Link.provider == null) {
-                if (checked && (!settings.requested || !codes().hasPin())) expanded = true
-                refresh()
-            }
+        enabled.setOnCheckedChangeListener { _, _ ->
+            if (!restoring && Link.provider == null) refresh()
         }
-        enabled.setOnClickListener { if (enabled.isChecked) scrollToControls() }
+        enabled.setOnClickListener { if (enabled.isChecked) scrollToSection(enabled, fields) }
         mode.setOnClickListener {
             if (selected) {
                 settings.useRegular()
@@ -133,10 +130,11 @@ internal class TimerControls(
         if (value > 0) minutes.setText(String.format(Locale.ROOT, "%d", value))
     }
 
-    private fun scrollToControls() {
+    private fun scrollToSection(header: View, panel: View) {
         controls.post {
-            if (Link.provider == null && controls.isShown) {
-                activity.findViewById<ScrollView>(R.id.options_scroll).smoothScrollTo(0, controls.top)
+            if (Link.provider == null && panel.isShown) {
+                activity.findViewById<ScrollView>(R.id.options_scroll)
+                    .smoothScrollTo(0, controls.top + header.top)
             }
         }
     }
@@ -176,7 +174,9 @@ internal class TimerControls(
         setupToggle.show(idle)
         if (idle) {
             val saved = codes().hasPin()
-            val required = recovering() || (selected && !saved)
+            // Opening the timer alone should not unfold the relay instructions.
+            // prepare() still opens and focuses a missing PIN before sharing.
+            val required = recovering() || ((settings.requested || settings.autoStart) && !saved)
             if (required && !needsSetup) expanded = true
             needsSetup = required
             renderMode(saved)
@@ -188,17 +188,19 @@ internal class TimerControls(
             modes.show(!automatic)
             pin.setHint(if (saved) R.string.timer_pin_saved else R.string.timer_pin_hint)
             forget.show(saved)
-            setup.show(expanded)
-            fields.show(expanded || enabled.isChecked)
+            setupToggle.isSelected = expanded
+            setupToggle.stateDescription = activity.getString(
+                if (expanded) R.string.relay_expanded else R.string.relay_collapsed)
         } else {
             expanded = false
             needsSetup = false
             clearPin()
-            fields.show(live)
-            setup.show(false)
         }
         if (!live && !idle) dismiss()
-        duration.show(live || enabled.isChecked)
+        val showTimer = live || (idle && enabled.isChecked)
+        fields.show(showTimer)
+        duration.show(showTimer)
+        setup.show(idle && expanded)
         status.show(live)
         actions.show(live)
         val timed = Link.deadlineMs != null

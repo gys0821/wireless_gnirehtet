@@ -1,4 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="relay_expanded">Expanded</string>
+    <string name="relay_collapsed">Collapsed</string>
     <string name="timer_regular_status">Relay settings · Manual stop</string>
     <string name="timer_setup_status">Relay settings · Check PIN and launcher</string>
     <string name="timer_controlled_status">Relay settings · Stops with sharing</string>

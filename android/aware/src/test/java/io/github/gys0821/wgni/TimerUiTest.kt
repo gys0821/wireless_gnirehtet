@@ -5,6 +5,7 @@ import android.Manifest.permission.NEARBY_WIFI_DEVICES
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.location.LocationManager
 import android.net.wifi.aware.WifiAwareManager
 import android.os.Build
@@ -13,6 +14,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.format.DateUtils
 import android.view.View
+import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
@@ -83,6 +85,51 @@ class TimerUiTest {
         val intent = requireNotNull(shadowOf(app).nextStartedService)
         assertFalse(intent.hasExtra(ShareTimer.MINUTES))
         assertFalse(intent.hasExtra("relayPin"))
+    }
+
+    @Test fun idleTimerAndRelayOpenIndependentlyAndKeepTheirInputs() {
+        enabled.performClick()
+        assertTrue(minutes.isShown)
+        assertFalse(pin.isShown)
+        tap(R.id.quick_30)
+        tap(R.id.timer_setup_toggle)
+        assertTrue(pin.isShown)
+        pin.setText("00123456")
+        enabled.performClick()
+        assertFalse(minutes.isShown)
+        assertTrue(pin.isShown)
+        enabled.performClick()
+        tap(R.id.timer_setup_toggle)
+        assertFalse(pin.isShown)
+        assertTrue(minutes.isShown)
+        assertEquals("30", minutes.text.toString())
+        assertEquals("00123456", pin.text.toString())
+        assertFalse(codes.hasPin())
+    }
+
+    @Test @Config(sdk = [30, 35], qualifiers = "ko-rKR")
+    fun idleTimerInputsStayAboveRelayEvenOnNarrowScreens() {
+        tap(R.id.timer_setup_toggle)
+        enabled.performClick()
+        val group = controls as ViewGroup
+        val header = activity.findViewById<View>(R.id.timer_setup_toggle)
+        fun bounds(view: View) = Rect().also {
+            assertTrue(view.isShown)
+            view.getDrawingRect(it)
+            group.offsetDescendantRectToMyCoords(view, it)
+            assertFalse(it.isEmpty)
+        }
+        for (widthDp in listOf(280, 560)) {
+            val width = (widthDp * activity.resources.displayMetrics.density).toInt()
+            group.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            group.layout(0, 0, width, group.measuredHeight)
+            val preset = bounds(activity.findViewById(R.id.quick_15))
+            assertTrue(bounds(enabled).bottom <= preset.top)
+            assertTrue(preset.bottom <= bounds(minutes).top)
+            assertTrue("Relay header must follow the minutes input", bounds(minutes).bottom <= bounds(header).top)
+            assertTrue(bounds(header).bottom <= bounds(pin).top)
+        }
     }
 
     @Test fun automaticLaunchRequiresExplicitConsentEvenWithConfirmedManagedPin() {
@@ -374,6 +421,7 @@ class TimerUiTest {
         ShadowVpnService.setPrepareResult(null)
         codes.save(false, PairCode.generate())
         enabled.performClick()
+        tap(R.id.timer_setup_toggle)
         if (BuildConfig.APP_ROUTES) auto.performClick()
         minutes.setText("30")
         pin.setText("12345678")
@@ -399,9 +447,11 @@ class TimerUiTest {
             assertNull(shadowOf(app).nextStartedService)
         }
         minutes.setText("1")
+        assertFalse(pin.isShown)
         for (entry in listOf("", "1234567", "123456789")) {
             pin.setText(entry)
             tap(R.id.toggle)
+            assertTrue(pin.isShown)
             assertEquals(app.getString(R.string.timer_pin_invalid), pin.error.toString())
             assertNull(shadowOf(app).nextStartedService)
         }
@@ -412,6 +462,7 @@ class TimerUiTest {
     fun timerRequiresExactAlarmAccessOnNewerAndroidAndPreservesLeadingZeros() {
         enabled.performClick()
         minutes.setText("1440")
+        tap(R.id.timer_setup_toggle)
         pin.setText("00123456")
         tap(R.id.toggle)
         if (Build.VERSION.SDK_INT >= 31) {

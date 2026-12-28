@@ -1,4 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="relay_expanded">已展开</string>
+    <string name="relay_collapsed">已收起</string>
     <string name="timer_regular_status">中继设置 · 手动停止</string>
     <string name="timer_setup_status">中继设置 · 检查 PIN 码和启动脚本</string>
     <string name="timer_controlled_status">中继设置 · 随共享停止</string>

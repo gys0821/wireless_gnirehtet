@@ -672,6 +672,7 @@ class TransportUiTest {
         select(Transport.CLASSIC)
         activity.findViewById<Button>(R.id.timer_enabled).performClick()
         activity.findViewById<EditText>(R.id.timer_minutes).setText("30")
+        activity.findViewById<Button>(R.id.timer_setup_toggle).performClick()
         activity.findViewById<EditText>(R.id.timer_pin).setText("00123456")
         toggle.performClick()
         val request = visibilityRequest()
