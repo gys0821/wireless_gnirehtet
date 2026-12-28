@@ -1,10 +1,10 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 32) on A and B. Use the build 32 launcher for automatic startup. A working older relay, including 0.6.2, supports the regular sharing tests. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 34) on A and B. Use the 0.7.0 launcher for automatic startup. A working older relay, including 0.6.2, supports the regular sharing tests. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 
-Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, run the regular relay on A. Answer **n** at the build 32 launcher’s first prompt or start it with `--regular`. If switching back from app control, choose **Relay settings → Use regular relay** on A. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
+Leave **Per-app VPN** off on both devices for sections 1–11. [Section 12](#12-test-per-app-vpn) covers the optional split configuration. For sections 1–9, select **Wi-Fi Aware** on both devices and [save the same fixed code](../README.md#fixed-code). If a comparison build has a code selector, choose **Fixed code**. For sections 1–6, run the regular relay on A. Answer **n** at the 0.7.0 launcher’s first prompt or start it with `--regular`. If switching back from app control, choose **Relay settings → Use regular relay** on A. See [section 8](#8-check-buttons-settings-and-language) for the interface and [section 9](#9-check-the-connection-log) for the connection log. For Bluetooth, see the [Classic checks](#10-test-classic-discovery-and-switching), [LE Long Range tests](#11-compare-le-long-range-downloads-and-uploads) and [receiver selection and switching](bluetooth-test.md).
 
 ## 1. Check the Wi-Fi network list
 
@@ -102,7 +102,7 @@ Install 0.7.0 on both devices and connect with a fixed code. Open a fresh HTTPS 
 
 ## 7. Test timed sharing
 
-For the manual tests, keep **Start relay automatically** off. On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Use the build 32 launcher with `--managed` once if you previously chose regular sharing. Launch `bash "$HOME/wgni-0.7.0/relay.sh"` before each new session. Keep both the PIN and the fixed code out of test notes.
+For the manual tests, keep **Start relay automatically** off. On A, stop the regular relay and follow the [sharing timer instructions](../README.md#sharing-timer). Use the 0.7.0 launcher with `--managed` once if you previously chose regular sharing. Launch `bash "$HOME/wgni-0.7.0/relay.sh"` before each new session. Keep both the PIN and the fixed code out of test notes.
 
 - [ ] On a fresh setup, press Enter at `Use app-controlled relay? [Y/n]`. Check that only **A · Provider** offers **Sharing timer** and **Relay settings**. The timer should start off. With the timer enabled, a blank or invalid duration, a wrong PIN or a missing relay must prevent sharing.
 - [ ] Choose an 8-digit PIN starting with zero. Reopen the app and restart the script. Check that the saved PIN works with the input blank. Use `--set-pin` to change it. Verify that the previous PIN fails and the new one works. Forget the PIN in the app and confirm that the fixed code remains.
@@ -122,7 +122,7 @@ For the manual tests, keep **Start relay automatically** off. On A, stop the reg
 
 ### Optional automatic startup on A
 
-Use the [build 32 setup](../README.md#start-the-relay-automatically) on a trusted device. Record the Android and Termux versions. Test with Wi-Fi Aware, Classic, Long Range and Auto. Stop all relays before each successful launch test.
+Use the [automatic startup instructions](../README.md#start-the-relay-automatically) on a trusted device. Record the Android and Termux versions. Test with Wi-Fi Aware, Classic, Long Range and Auto. Stop all relays before each successful launch test.
 
 - [ ] On upgrade, verify that automatic startup is off even with a saved PIN. Decline external commands during setup. Check that the existing Termux settings survive. Repeat setup with consent and verify reuse of the PIN.
 - [ ] On A, enable **Start relay automatically**. On **Allow connections**, deny the Termux permission. Confirm A stays idle, no relay starts and B cannot connect. Grant the permission, retry if needed and confirm a successful launch without entering a Termux command. B should never request Termux permission.
