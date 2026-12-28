@@ -952,6 +952,36 @@ class FlowClassifierTest {
         }
     }
 
+    @Test fun policyChangeBetweenSuccessfulHandoffAndWriterReturnDoesNotReportLoss() {
+        val sentFirst = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val first = packet(3333)
+        FlowClassifier(ReceiverRoutes(policy, { _, _, _ -> 10004 }), table, { data, ref, current ->
+            if (!current()) false else {
+                sent.offer(ref to data)
+                if (data.contentEquals(first)) {
+                    sentFirst.countDown()
+                    check(resume.await(3, SECONDS))
+                }
+                true
+            }
+        }, { fault, _ -> errors.add(fault) }, time::get).use { r ->
+            r.send(first)
+            try {
+                assertTrue(sentFirst.await(2, SECONDS))
+                got(direct, first)
+                r.send(datagram(1, 3333))
+                assertTrue(r.updatePolicy(replacement()))
+                r.send(datagram(2, 3333))
+            } finally {
+                resume.countDown()
+            }
+            got(direct, datagram(2, 3333))
+            r.dropped(1)
+            assertEquals(1L, table.metrics.toPeer(direct).sample().rejected)
+        }
+    }
+
     @Test fun policyChangeCancelsInFlightAndQueuedPacketsWithoutLosingTheNextTurn() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)

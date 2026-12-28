@@ -41,6 +41,7 @@ internal class FlowClassifier(
     private val queues = HashMap<FlowKey, ArrayDeque<Pending>>()
     private val turns = ArrayDeque<Pending>()
     private var draining = false
+    private var inFlight: Pending? = null
     // Each direction normally has one reader. Racing readers can replace an
     // immutable address pair, but always use the pair for their own key.
     @Volatile private var outgoing: FlowKey.Endpoints? = null
@@ -80,15 +81,20 @@ internal class FlowClassifier(
         if (old === next) return true
         old.invalidate()
         flows.policyChanged(old, next)
-        val packetsBeforeUpdate = packets
+        var rejected = 0L
         queues.forEach { (key, queue) ->
             if (queue.any { key.resets(it.data) }) forgetTcp(key)
             queue.forEach {
-                routes.metrics.toPeer(it.ref).rejected()
+                // A successful handoff can race this change before the writer
+                // returns. Free its slot now but let advance report its result.
+                if (it !== inFlight) {
+                    routes.metrics.toPeer(it.ref).rejected()
+                    rejected++
+                }
                 account(it, -1)
             }
         }
-        drops.addAndGet(packetsBeforeUpdate.toLong())
+        drops.addAndGet(rejected)
         queues.clear()
         turns.clear()
         policy = next
@@ -262,6 +268,14 @@ internal class FlowClassifier(
             nanoTime() - item.start < DEADLINE_NS
 
     @Synchronized private fun advance(item: Pending, metrics: PacketMetrics, sent: Boolean) {
+        inFlight = null
+        if (item.policy !== policy) {
+            if (!sent) {
+                metrics.rejected()
+                drops.incrementAndGet()
+            }
+            return
+        }
         val key = item.key
         val queue = queues[key] ?: return
         if (queue.first() !== item) return
@@ -291,7 +305,7 @@ internal class FlowClassifier(
                     draining = false
                     return@Runnable
                 }
-                turns.removeFirst()
+                turns.removeFirst().also { inFlight = it }
             }
             forward(item)
         }
@@ -383,6 +397,7 @@ internal class FlowClassifier(
     @Synchronized override fun close() {
         if (closed) return
         closed = true
+        inFlight = null
         queues.clear()
         turns.clear()
         packets = 0
