@@ -144,6 +144,23 @@ internal class PeerWire(
         coded && host && started && state == State.OPEN && unansweredPings >= 2 &&
             clock() - lastReceived >= IDLE_MS + 2 * CODED_RESPONSE_MS
 
+    // Use the normal buffered reader, which may already have the next
+    // control or packet buffered. STOP is still terminal during setup.
+    fun readInitialDirect(): Boolean {
+        check(!host && codec != null)
+        return when (input.readUnsignedByte()) {
+            STOP -> {
+                synchronized(this) { if (state == State.OPEN) state = State.REMOTE_STOP }
+                false
+            }
+            RouteFrameCodec.STATE -> {
+                codec.readInitialDirect(input)
+                received(RouteFrameCodec.STATE)
+            }
+            else -> throw IOException("Expected initial route state")
+        }
+    }
+
     // The sole reader consumes every control locally. Only an explicit STOP
     // returns -1. An EOF, including mid-frame, remains a transport failure.
     fun read(buf: ByteArray): Int {

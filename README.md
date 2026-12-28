@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **25**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **26**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -129,9 +129,11 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. The p95 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-**Change routing from B.** With build 25 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+**Change routing from B.** With build 26 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
 
-Changing the active policy briefly pauses both routes. WGNI reopens the transfer over the existing Wi-Fi Aware link and keeps B’s Android VPN. Start fresh app connections afterward. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
+While per-app VPN is on, use **Save changes** to edit the list. B keeps the existing stream and TCP bindings for apps that stay on the same route. Open fresh connections for apps that change routes. Turning the feature on or off briefly pauses both routes. WGNI reopens the transfer over the existing Wi-Fi Aware link and keeps B’s Android VPN.
+
+If Android updates a selected app, B pauses forwarding and verifies the app’s UID and signing identity. A matching update can reconnect automatically. If verification fails or the app was removed, review the app list on B before retrying. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
 
 ### Apps on B report being offline over Bluetooth
 

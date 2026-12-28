@@ -114,7 +114,8 @@ internal data class TrafficSample(
     val routes: Map<String, RouteSample> = emptyMap(),
     val unknownOwners: Long = 0,
     // Only for the live diagnostics panel. Never serialized to history.
-    val performance: PerformanceSample? = null
+    val performance: PerformanceSample? = null,
+    val ownerLookupErrors: Long = 0
 )
 
 // An asynchronous gate owns a copy of any packet it retains beyond submit().
@@ -226,7 +227,7 @@ internal class Transfer(
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
             ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay(),
             routeTable?.sample().orEmpty(), classifier?.unresolved ?: 0L,
-            routeTable?.metrics?.sample(mux?.relayStats())
+            routeTable?.metrics?.sample(mux?.relayStats()), classifier?.lookupErrors ?: 0L
         )
     }
 
@@ -251,6 +252,11 @@ internal class Transfer(
 
     @get:Synchronized val canRefreshRoutes: Boolean
         get() = activated && !ended && wire?.canRefreshRoutes() == true
+
+    // Only an already routed B stream can retain its TCP bindings. The
+    // classifier checks the grant set and retires UIDs that change exits.
+    @Synchronized fun updateReceiverPolicy(next: RoutePolicy): Boolean =
+        canRefreshRoutes && classifier?.updatePolicy(next) == true
 
     // B relinquishes its attempt immediately. The session still owns the TUN
     // and discards new packets until a freshly negotiated stream attaches.
@@ -733,7 +739,7 @@ internal class Transfer(
         // Treat a missing client ID like any other transient relay loss.
         step = Fault.RECEIVE_ID
         peer.input.readInt()
-        peer.readTimeout(0)
+        if (receiverRoutes == null) peer.readTimeout(0)
         step = Fault.VPN_START
         val attempt = claimTunnel() ?: return
         val gate = receiverGate?.let { track(it()) }
@@ -741,6 +747,13 @@ internal class Transfer(
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, false)
         val routing = receiverRoutes?.let { config ->
+            // Retain the handshake read timeout through the first Direct
+            // advertisement. Do not publish a sender with an empty route
+            // table and never hold Direct traffic for the optional VPN.
+            step = Fault.ROUTE_HANDSHAKE
+            if (!checkNotNull(wire).readInitialDirect()) return fail(Fault.REMOTE_STOP)
+            peer.readTimeout(0)
+            step = Fault.VPN_START
             track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
                 dnsMonitor?.observe(data, data.size, reply = false)
                 writeRouted(data, ref, current)
@@ -755,13 +768,14 @@ internal class Transfer(
             if (!attempt.write(packet, size)) {
                 val meter = routeTable?.metrics?.fromPeer(binding?.ref)
                 meter?.tunBusy()
-                val dns = dnsCache?.isReply(packet, size) == true
-                // Rust advances TCP on handoff. Keep Direct responses ordered
-                // across short TUN stalls. The Java VPN relay handles its own retries.
-                val recovered = (binding == null || binding.ref.id == 0) &&
-                    tunRetry?.retry(attempt, packet, size, dns = dns) {
-                        binding == null || routing?.canRetry(packet, size, binding) == true
-                    } == true
+                val dns = binding == null && dnsCache?.isReply(packet, size) == true
+                // Rust advances TCP on handoff. The VPN relay can retransmit,
+                // so grant it only one short retry on the shared peer reader.
+                // Re-check the exact flow and grant on both sides of the wait.
+                val recovered = tunRetry?.retry(attempt, packet, size, dns = dns,
+                    vpnTcp = binding?.ref?.id == 1) {
+                    binding == null || routing?.canRetry(packet, size, binding) == true
+                } == true
                 if (!recovered) {
                     if (!ended) {
                         if (dns) dnsMonitor?.deliveryFailed(packet, size)

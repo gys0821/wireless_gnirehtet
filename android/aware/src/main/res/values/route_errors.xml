@@ -6,4 +6,5 @@
     <string name="route_transport_error">To use per-app VPN, manually select Wi-Fi Aware on both devices.</string>
     <string name="route_handshake_error">Could not negotiate per-app routes. Check that the WGNI versions on both devices support per-app VPN.</string>
     <string name="route_denied_error">A did not approve the requested routes. Check per-app VPN permission on A.</string>
+    <string name="diag_owner_errors">Socket owner lookup errors · %1$d</string>
 </resources>

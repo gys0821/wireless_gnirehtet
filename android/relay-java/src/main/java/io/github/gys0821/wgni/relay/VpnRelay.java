@@ -189,13 +189,7 @@ public final class VpnRelay implements Closeable {
             try {
                 while (!stopped) {
                     checkValid();
-                    long time = now();
-                    if (time >= nextMaintenance) {
-                        nextMaintenance = Long.MAX_VALUE;
-                        maintain(tcpFlows, time);
-                        maintain(udpFlows, time);
-                        publishCounts();
-                    }
+                    maintainIfDue();
                     // A busy peer cannot starve readable sockets or vice versa.
                     int handled = 0;
                     while (handled < BATCH && !stopped) {
@@ -275,6 +269,15 @@ public final class VpnRelay implements Closeable {
         }
     }
 
+    private void maintainIfDue() {
+        long time = now();
+        if (time < nextMaintenance) return;
+        nextMaintenance = Long.MAX_VALUE;
+        maintain(tcpFlows, time);
+        maintain(udpFlows, time);
+        publishCounts();
+    }
+
     private void maintain(Map<Ipv4.Key, Flow> flows, long time) {
         for (Iterator<Flow> it = flows.values().iterator(); it.hasNext();) {
             Flow flow = it.next();
@@ -292,8 +295,13 @@ public final class VpnRelay implements Closeable {
             if (flow == null) {
                 if (packet.key.protocol == Ipv4.TCP && !packet.openingSyn()) return;
                 if (flows.size() >= MAX_FLOWS) {
-                    capacityDrops++;
-                    return;
+                    // A bind earlier in this batch can cross a deadline. Only
+                    // reclaim expired sockets, preserving every live endpoint.
+                    maintainIfDue();
+                    if (flows.size() >= MAX_FLOWS) {
+                        capacityDrops++;
+                        return;
+                    }
                 }
                 flow = create(packet);
                 flows.put(packet.key, flow);

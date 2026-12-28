@@ -24,12 +24,19 @@ internal class RoutePolicy(
 
     fun invalidate() { usable = false }
 
+    fun sameIdentity(fresh: RoutePolicy?) = fresh != null &&
+        fresh.identities == identities && fresh.rules == rules
+
+    fun resumeVerified(fresh: RoutePolicy?): Boolean {
+        usable = sameIdentity(fresh)
+        return usable
+    }
+
     fun revalidate(resolve: () -> RoutePolicy?): Boolean {
         if (!usable) return false
         usable = false
         val fresh = try { resolve() } catch (_: Exception) { null }
-        usable = fresh != null && fresh.identities == identities && fresh.rules == rules
-        return usable
+        return resumeVerified(fresh)
     }
 
     fun keyFor(uid: Int): String {

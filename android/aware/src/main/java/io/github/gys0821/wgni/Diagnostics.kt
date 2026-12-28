@@ -318,6 +318,7 @@ internal data class Snapshot(
                 .put("ackSavedBytes", it.ackSavedBytes)
                 .put("routes", if (it.routes.isEmpty()) null else JSONObject().apply {
                     put("unknown", it.unknownOwners)
+                    if (it.ownerLookupErrors > 0) put("lookupErrors", it.ownerLookupErrors)
                     // Never persist wire IDs, epochs or arbitrary peer strings.
                     for (key in listOf(APP_DIRECT_KEY, APP_VPN_KEY)) {
                         val route = it.routes[key] ?: continue
@@ -364,6 +365,7 @@ internal data class Snapshot(
                         tcpAttempts = it.getInt("tcpAttempts"), writeMs = it.getLong("writeMs"),
                         ackSavedBytes = it.optLong("ackSavedBytes", -1L).takeIf { bytes -> bytes >= 0 },
                         ackDelay = it.optJSONObject("ackDelay")?.let(::readAckDelay),
+                        ownerLookupErrors = it.optJSONObject("routes")?.optLong("lookupErrors") ?: 0L,
                         unknownOwners = it.optJSONObject("routes")?.optLong("unknown") ?: 0L,
                         routes = buildMap {
                             val details = it.optJSONObject("routes") ?: return@buildMap

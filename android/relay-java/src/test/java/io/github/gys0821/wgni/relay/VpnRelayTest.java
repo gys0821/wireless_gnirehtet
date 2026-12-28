@@ -384,6 +384,82 @@ public class VpnRelayTest {
         }
     }
 
+    @Test public void keepaliveRenewsOnlyAValidatedIdleTcpConnection() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            // After the SYN and a byte of upload, SND.NXT wraps to zero.
+            assertTrue(relay.trySend(tcp(port, -2, 0, SYN, 32000)));
+            try (Socket remote = server.accept()) {
+                remote.setSoTimeout(3000);
+                int next = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, -1, next, ACK, 32000, (byte) 7)));
+                assertEquals(7, remote.getInputStream().read());
+                assertEquals(0, reply(TCP, port).getInt(28));
+
+                // The previous five-minute cutoff fired even with these probes.
+                for (int minute = 1; minute <= 4; minute++) {
+                    clock.set(minute * 60_000L);
+                    assertTrue(relay.trySend(tcp(port, -1, next, ACK, 32000)));
+                    ByteBuffer response = reply(TCP, port);
+                    assertEquals(ACK, response.get(33));
+                    assertEquals(0, response.getInt(28));
+                }
+
+                // Other out-of-order packets can elicit an ACK but must not
+                // renew this lease. In particular a stale payload is not a probe.
+                clock.set(300_000);
+                for (byte[] stray : new byte[][] {
+                        tcp(port, -2, next, ACK, 32000),
+                        tcp(port, -1, next - 1, ACK, 32000),
+                        tcp(port, -1, next + 1, ACK, 32000),
+                        tcp(port, -1, next, FIN | ACK, 32000),
+                        tcp(port, -1, next, ACK, 32000, (byte) 8)
+                }) {
+                    assertTrue(relay.trySend(stray));
+                    assertEquals(ACK, reply(TCP, port).get(33));
+                }
+
+                long deadline = 240_000L + 2 * 60 * 60_000L;
+                clock.set(deadline - 1);
+                assertTrue(relay.trySend(tcp(port, -2, next, ACK, 32000)));
+                assertEquals(ACK, reply(TCP, port).get(33));
+                clock.set(deadline);
+                relay.setReadPaused(true);
+                assertEquals(RST | ACK, reply(TCP, port).get(33));
+                assertEquals(-1, remote.getInputStream().read());
+                await(() -> relay.tcpCount() == 0);
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void quietTcpStillCarriesDataAfterTheFormerIdleLimit() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket remote = server.accept()) {
+                remote.setSoTimeout(3000);
+                int next = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next, ACK, 32000, (byte) 4)));
+                assertEquals(4, remote.getInputStream().read());
+                assertEquals(ISN + 2, reply(TCP, port).getInt(28));
+                clock.set(600_001);
+                // Force maintenance before the first post-idle payload.
+                assertTrue(relay.trySend(tcp(port, ISN, next, ACK, 32000)));
+                assertEquals(ACK, reply(TCP, port).get(33));
+                remote.getOutputStream().write(99);
+                assertEquals(99, reply(TCP, port).get(40));
+                assertTrue(relay.trySend(tcp(port, ISN + 2, next + 1, ACK, 32000, (byte) 5)));
+                assertEquals(5, remote.getInputStream().read());
+                assertEquals(ISN + 3, reply(TCP, port).getInt(28));
+                assertEquals(1, binder.tcp.size());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
     @Test public void refusedDestinationResetsOnlyThatFlow() throws Exception {
         start();
         int closed;
@@ -511,6 +587,46 @@ public class VpnRelayTest {
             server.setSoTimeout(3000);
             assertTrue(relay.trySend(udp(port, PORT + 100, new byte[] {3})));
             assertEquals(3, receive(server).getData()[0]);
+            assertEquals(VpnRelay.MAX_FLOWS + 1, binder.udp.size());
+            assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void udpPressureRechecksExpiryAfterSlowBindWithinOneBatch() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {0})));
+            DatagramPacket first = receive(server);
+            for (int i = 1; i < VpnRelay.MAX_FLOWS - 1; i++) {
+                assertTrue(relay.trySend(udp(port, PORT + i, new byte[] {(byte) i})));
+                assertEquals(i, receive(server).getData()[0]);
+            }
+            // The last send must have recorded its timestamp before the jump.
+            server.send(first);
+            assertEquals(0, reply(UDP, port).get(28));
+            // A valid late response refreshes just this socket. Waiting for the
+            // read also ensures the following two sends share a fresh batch.
+            clock.set(90_000);
+            server.send(first);
+            assertEquals(0, reply(UDP, port).get(28));
+            int firstPort = first.getPort();
+            clock.set(UdpFlow.TIMEOUT_MS - 1);
+            binder.duringBind = () -> {
+                if (binder.udp.size() == VpnRelay.MAX_FLOWS) {
+                    // The original sockets expire as the last slot is bound.
+                    clock.set(UdpFlow.TIMEOUT_MS);
+                    assertTrue(relay.trySend(udp(port, PORT + 101, new byte[] {101})));
+                }
+            };
+            assertTrue(relay.trySend(udp(port, PORT + 100, new byte[] {100})));
+            assertEquals(100, receive(server).getData()[0]);
+            await(() -> relay.capacityDrops() != 0 || binder.udp.size() > VpnRelay.MAX_FLOWS);
+            assertEquals(0, relay.capacityDrops());
+            assertEquals(101, receive(server).getData()[0]);
+            assertEquals(3, relay.udpCount());
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {2})));
+            assertEquals(firstPort, receive(server).getPort());
             assertEquals(VpnRelay.MAX_FLOWS + 1, binder.udp.size());
             assertEquals(0, failures.get());
         }

@@ -63,8 +63,9 @@ internal object Link {
     // from permission to edit A's consent or change the transport.
     var receiverRoutes: ((AppRouteSelection) -> Boolean)? = null
     var retryReceiverRoutes: (() -> Unit)? = null
-    val canEditReceiverRoutes get() = canEditAppRoutes ||
-        (!starting && provider == false && receiverRoutes != null)
+    var receiverChecking = false
+    val canEditReceiverRoutes get() = !receiverChecking &&
+        (canEditAppRoutes || (!starting && provider == false && receiverRoutes != null))
 
     fun clearReceiverRoutes() {
         receiverRoutes = null

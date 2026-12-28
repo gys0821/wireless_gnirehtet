@@ -66,6 +66,71 @@ class TunnelSessionTest {
         assertTrue(faults.isEmpty())
     }
 
+    @Test fun emptyIdleTunReattachesWithoutWaitingForTheReaderPoll() {
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val idle = object : TunDevice by device {
+            override fun poll(): Boolean {
+                waiting.countDown()
+                release.await()
+                return device.poll()
+            }
+            override fun emptyForAttach() = true
+        }
+        session.use {
+            it.attempt().use { first -> first.attach({ idle }, send) }
+            assertTrue(waiting.await(3, TimeUnit.SECONDS))
+            val next = it.attempt()
+            val attaching = FutureTask { next.attach({ error("duplicate VPN") }, send) }
+            thread { attaching.run() }
+            try {
+                attaching.get(3, TimeUnit.SECONDS)
+                next.write(byteArrayOf(5), 1)
+                device.enqueue(6)
+            } finally {
+                release.countDown()
+            }
+            assertEquals(6, sent.poll(3, TimeUnit.SECONDS))
+            assertEquals(listOf(5), device.inbound)
+            assertTrue(faults.isEmpty())
+        }
+    }
+
+    @Test fun readableTunRetainsTheDrainBarrierEvenWithAnIdleReader() {
+        val waiting = CountDownLatch(1)
+        val checked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val busy = object : TunDevice by device {
+            override fun poll(): Boolean {
+                waiting.countDown()
+                release.await()
+                return device.poll()
+            }
+            override fun emptyForAttach(): Boolean {
+                checked.countDown()
+                return false
+            }
+        }
+        session.use {
+            it.attempt().use { first -> first.attach({ busy }, send) }
+            assertTrue(waiting.await(3, TimeUnit.SECONDS))
+            device.enqueue(1)
+            val next = it.attempt()
+            val attaching = FutureTask { next.attach({ error("duplicate VPN") }, send) }
+            thread { attaching.run() }
+            try {
+                assertTrue(checked.await(3, TimeUnit.SECONDS))
+                assertFalse(attaching.isDone)
+            } finally {
+                release.countDown()
+            }
+            attaching.get(3, TimeUnit.SECONDS)
+            device.enqueue(2)
+            assertEquals(2, sent.poll(3, TimeUnit.SECONDS))
+            assertTrue(faults.isEmpty())
+        }
+    }
+
     @Test fun reusesOneVpnAndReaderWhileDroppingOfflineTraffic() {
         session.use {
             val first = it.attempt()

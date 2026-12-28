@@ -47,12 +47,13 @@ internal class CodedTunRetry(
     // resolvers. Reject ordinary UDP, fragments and unknown headers here too.
     fun retry(
         attempt: TunnelSession.Attempt, packet: ByteArray, size: Int,
-        dns: Boolean = false, current: () -> Boolean = { true }
+        dns: Boolean = false, vpnTcp: Boolean = false, current: () -> Boolean = { true }
     ): Boolean {
         if (size !in 40..packet.size || packet[0].toInt() != 0x45 ||
             packet[6].toInt() and 0xbf != 0 || packet[7].toInt() != 0 ||
             Frames.completeSize(packet, 0, size) != size) return false
         if (dns) {
+            if (vpnTcp) return false
             val udpLength = (packet[24].toInt() and 255) * 256 + (packet[25].toInt() and 255)
             if (packet[9].toInt() != 17 || packet[20].toInt() != 0 || packet[21].toInt() != 53 ||
                 packet[30] >= 0 || udpLength != size - 20) return false
@@ -64,7 +65,7 @@ internal class CodedTunRetry(
         for (offset in OFFSETS_MS) {
             if (ended() || !current()) return false
             val now = clock()
-            val wait = start + offset - now
+            val wait = if (vpnTcp) 1L else start + offset - now
             if (wait <= 0) continue // Skip missed slots after a late wakeup.
             if (!pause(now, wait)) break
             if (ended() || !current()) return false
@@ -74,6 +75,7 @@ internal class CodedTunRetry(
                 if (dns) synchronized(this) { dnsRecovered++ } else recovered++
                 return true
             }
+            if (vpnTcp) break // Leave subsequent recovery to the VPN relay.
         }
         if (!dns) exhausted++
         return false

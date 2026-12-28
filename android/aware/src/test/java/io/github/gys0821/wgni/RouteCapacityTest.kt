@@ -59,4 +59,78 @@ class RouteCapacityTest {
         assertNotNull(admit(22000, direct))
         assertNull(admit(23000, direct))
     }
+
+    private fun udp(port: Int) = key(port).copy(protocol = 17)
+
+    @Test fun fullUdpRouteLeavesOtherRouteSpaceAndReclaimsExpiredBindingsUnderPressure() {
+        var clock = 0L
+        val metrics = RouteMetrics()
+        val store = RouteFlows(table.grants.take(2), metrics) { clock }
+        store.routeChanged(vpn, true)
+        store.routeChanged(direct, true)
+        val data = ByteArray(29)
+        fun admit(port: Int, ref: RouteRef) = store.admit(udp(port), data, ref, 10001 + ref.id)
+        repeat(8192) { assertEquals(it < 7168, admit(10000 + it, vpn) != null) }
+        repeat(1024) { assertNotNull(admit(20000 + it, direct)) }
+        assertNull(admit(22000, direct))
+        assertEquals(1L, metrics.sample().sweeps.count)
+        clock = 119_999
+        repeat(100) { assertNull(admit(22000, direct)) }
+        assertEquals(2L, metrics.sample().sweeps.count)
+        clock = 120_000
+        assertNotNull(admit(22000, direct))
+        assertEquals(3L, metrics.sample().sweeps.count)
+        assertNull(admit(10000, direct))
+        assertNull(admit(10000, vpn))
+    }
+
+    @Test fun udpEpochReleasesCapacityButQuarantinesOldTuples() {
+        val data = ByteArray(29)
+        val store = RouteFlows(table.grants.take(2))
+        store.routeChanged(vpn, true)
+        store.routeChanged(direct, true)
+        repeat(7168) { assertNotNull(store.admit(udp(10000 + it), data, vpn, 10001)) }
+        assertNull(store.admit(udp(20000), data, vpn, 10001))
+        store.routeChanged(RouteRef(1, 3), false)
+        assertNull(store.current(udp(10000)))
+        store.routeChanged(next, true)
+        assertNull(store.admit(udp(10000), data, next, 10001))
+        assertNull(store.admit(udp(10000), data, direct, 10003))
+        repeat(7168) { assertNotNull(store.admit(udp(20000 + it), data, next, 10001)) }
+        assertNotNull(store.admit(udp(30000), data, direct, 10003))
+    }
+
+    @Test fun udpAndTcpIdleDeadlinesKeepActiveAndHalfClosedFlowsUntilProviderTimeout() {
+        var clock = 0L
+        val store = RouteFlows { clock }
+        val udpKey = udp(1111)
+        val data = ByteArray(29)
+        val datagram = checkNotNull(store.admit(udpKey, data, vpn, 10001))
+        val established = checkNotNull(store.admit(key(1111), packet(1, 2), vpn, 10001))
+        val half = checkNotNull(store.admit(key(2222), packet(1, 2), direct, 10003))
+        store.observe(key(2222), half, packet(2, 17), false)
+        clock = 119_999
+        assertSame(datagram, store.current(udpKey))
+        clock = 120_000
+        assertNull(store.current(udpKey))
+        clock = 7_200_000
+        assertSame(half, store.current(key(2222)))
+        assertSame(established, store.current(key(1111)))
+        store.observe(key(1111), established, packet(2, 16), true)
+        clock = 7_260_000
+        assertNull(store.current(key(2222)))
+        assertSame(established, store.current(key(1111)))
+        clock += 7_200_000
+        assertNull(store.current(key(1111)))
+    }
+
+    @Test fun queuedRetransmittedSynCannotRecreateAResetBinding() {
+        val syn = packet(1, 2)
+        val key = key(1111)
+        val original = checkNotNull(flows.admit(key, syn, vpn, 10001))
+        flows.observe(key, original, packet(2, 4), true)
+        assertNull(flows.admit(key, syn, vpn, 10001, original))
+        assertNull(flows.current(key))
+        assertNotNull(flows.admit(key, syn, vpn, 10001))
+    }
 }

@@ -13,6 +13,8 @@ import kotlin.concurrent.thread
 // poll() waits briefly. Both packet operations are nonblocking.
 internal interface TunDevice : Closeable {
     fun poll(): Boolean
+    // Nonblocking. False includes unknown readiness and requires a drain.
+    fun emptyForAttach(): Boolean = false
     fun read(packet: ByteArray): Int
     // False means EAGAIN. No part of the packet was written.
     fun write(packet: ByteArray, size: Int): Boolean
@@ -20,10 +22,19 @@ internal interface TunDevice : Closeable {
 
 internal class AndroidTun(private val tun: ParcelFileDescriptor) : TunDevice {
     private val fd = tun.fileDescriptor
-    private val pollSet = arrayOf(StructPollfd().apply {
+    private fun pollDescriptor() = StructPollfd().apply {
         this.fd = tun.fileDescriptor
         events = OsConstants.POLLIN.toShort()
-    })
+    }
+    private val pollSet = arrayOf(pollDescriptor())
+
+    // The reader may be asleep in its own poll. Use a separate revents
+    // field and timeout zero. Any input, error or hangup needs the reader.
+    override fun emptyForAttach() = try {
+        Os.poll(arrayOf(pollDescriptor()), 0) == 0
+    } catch (_: ErrnoException) {
+        false
+    }
 
     override fun poll() = try {
         Os.poll(pollSet, 500) > 0
@@ -69,6 +80,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
     private var current: Attempt? = null
     private var output: ((ByteArray, Int) -> Unit)? = null
     private var flush: CountDownLatch? = null
+    private var idle = true // Under state. No packet or old sender in flight.
 
     fun attempt() = synchronized(state) {
         check(!closed && current == null)
@@ -89,18 +101,22 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                 tun == null
             }
             val device = if (first) open() ?: throw IOException("VPN denied") else null
-            val ready = if (first) null else CountDownLatch(1)
-            synchronized(state) {
+            val ready = synchronized(state) {
                 if (current !== this) {
                     device?.close()
                     throw IOException("Detached VPN")
                 }
+                // No need to wait for the 500 ms poll timeout when the
+                // queue is provably empty. Packet reads and sender swaps
+                // use this same lock. On any doubt, keep the drain barrier.
+                val drain = device == null && !(idle && checkNotNull(tun).emptyForAttach())
                 output = send
-                flush = ready
+                flush = if (drain) CountDownLatch(1) else null
                 if (device != null) {
                     tun = device
                     thread(name = "WGNI TUN") { readPackets(device) }
                 }
+                flush
             }
             ready?.await()
             synchronized(state) { checkCurrent() }
@@ -134,6 +150,7 @@ internal class TunnelSession(private val failure: (Fault, Exception?) -> Unit) :
                     val ready = flush
                     size = if (readable || ready != null) device.read(packet) else 0
                     drain = size > 0
+                    idle = !drain
                     if (ready == null) {
                         dropped = 0
                         output

@@ -17,7 +17,8 @@ import static io.github.gys0821.wgni.relay.Ipv4.*;
 
 final class TcpFlow extends Flow {
     static final long CONNECT_MS = 15_000;
-    static final long IDLE_MS = 300_000;
+    // Expire before B's route binding so the client can receive the final RST.
+    static final long IDLE_MS = 2 * 60 * 60_000L;
     private static final int UPLOAD_WINDOW = 32_768;
     private static final int MAX_SEGMENTS = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -81,7 +82,15 @@ final class TcpFlow extends Flow {
         }
         if (!channel.isConnected() || (packet.flags & ACK) == 0) return;
         if (packet.seq != receiveNext + queuedUpload()) {
-            if (established) ack();
+            if (established) {
+                // An idle peer probes at SND.NXT - 1 without consuming sequence
+                // space. Other stray ACKs and retransmits must not extend the lease.
+                if (packet.flags == ACK && !packet.payload.hasRemaining() &&
+                        packet.seq == receiveNext - 1 && packet.ack == sendNext &&
+                        unacked.isEmpty() && queuedUpload() == 0 &&
+                        !pendingFin && !uploadEnded && !downloadEnded) activeAt = relay.now();
+                ack();
+            }
             return;
         }
         // Bounded windows keep signed differences unambiguous through 32-bit wrap.

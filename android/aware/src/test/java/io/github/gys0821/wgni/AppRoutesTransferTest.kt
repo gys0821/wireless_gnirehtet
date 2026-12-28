@@ -15,6 +15,7 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -153,6 +154,130 @@ class AppRoutesTransferTest {
         checkNotNull(vpn.change)(true)
         assertTrue(readiness.next())
         return vpn.opened.next()
+    }
+
+    private fun startGrant(socket: Socket): RouteFrameCodec {
+        socket.soTimeout = 3000
+        val input = DataInputStream(socket.getInputStream())
+        val output = DataOutputStream(socket.getOutputStream())
+        output.writeInt(0x57473031)
+        output.writeLong(42)
+        assertEquals(RouteHandshake.REQUEST, input.readUnsignedByte())
+        val grants = RouteHandshake.accept(input, output) {
+            listOf(RouteGrant(APP_DIRECT_KEY, 0, 3), vpn.grant)
+        }
+        output.writeInt(41)
+        return RouteFrameCodec(RouteTable(grants))
+    }
+
+    @Test fun directMustBeReadyBeforeActivationButNoVpnStateIsRequired() {
+        TunnelSession { fault, _ -> b.add(fault.name) }.use { tunnel ->
+            tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
+            guest(tunnel, receiver).use { peer ->
+                listener().use { server ->
+                    peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                    server.accept().use { host ->
+                        val codec = startGrant(host)
+                        assertNull(b.poll(100, MILLISECONDS))
+                        assertFalse(peer.hasRoutes)
+                        val output = DataOutputStream(host.getOutputStream())
+                        val direct = RouteRef(0, 1)
+                        assertTrue(codec.writeState(output, direct, true))
+                        assertEquals("active", b.next())
+                        // The selected datagram must never escape over Direct
+                        // or be retained for a future approval.
+                        tun.send(packet(32001))
+                        val first = packet(31001)
+                        tun.send(first)
+                        val input = DataInputStream(host.getInputStream())
+                        assertEquals(RouteFrameCodec.DATA, input.readUnsignedByte())
+                        assertEquals(direct, codec.readRef(input))
+                        assertArrayEquals(first, ByteArray(first.size).also(input::readFully))
+                        assertEquals(1L, peer.sample().filtered)
+                        assertTrue(readiness.isEmpty())
+                        assertTrue(codec.writeState(output, RouteRef(1, 1), true))
+                        assertTrue(readiness.next())
+                        val second = packet(32002)
+                        tun.send(second)
+                        assertEquals(RouteFrameCodec.DATA, input.readUnsignedByte())
+                        assertEquals(RouteRef(1, 1), codec.readRef(input))
+                        assertArrayEquals(second, ByteArray(second.size).also(input::readFully))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun missingOrInvalidInitialDirectStateNeverAttachesATun() {
+        for (first in listOf("stop", "data", "vpn", "blocked", "eof")) {
+            guest(null, receiver).use { peer ->
+                listener().use { server ->
+                    peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                    server.accept().use { host ->
+                        val codec = startGrant(host)
+                        val output = DataOutputStream(host.getOutputStream())
+                        when (first) {
+                            "stop" -> output.writeByte(3)
+                            "data" -> codec.writeData(output, packet(31001), 30, RouteRef(0, 1))
+                            "vpn" -> codec.writeState(output, RouteRef(1, 1), true)
+                            "blocked" -> codec.writeState(output, RouteRef(0, 1), false)
+                            else -> host.shutdownOutput()
+                        }
+                        val fault = if (first == "stop") Fault.REMOTE_STOP else Fault.ROUTE_HANDSHAKE
+                        assertEquals(first, fault.name, b.next())
+                        assertFalse(peer.hasRoutes)
+                        assertTrue(readiness.isEmpty())
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun changingSelectedUidsPreservesUnchangedDirectTcpOnTheSameStream() {
+        connected(routed = true) { peer, relay ->
+            assertFalse(readiness.next())
+            val path = enableVpn()
+            direct(relay, 31001, tcp = true)
+            selected(path, 32001, tcp = true)
+            assertTrue(peer.updateReceiverPolicy(RoutePolicy(mapOf(10103 to APP_VPN_KEY))))
+            assertFalse(receiver.policy.usable)
+            fun ack(port: Int) = packet(port, tcp = true).apply {
+                ByteBuffer.wrap(this).putInt(24, 101).putInt(28, 201).put(33, 0x10)
+            }
+            tun.send(ack(32001)) // The old selected flow cannot migrate.
+            val continued = ack(31001)
+            tun.send(continued)
+            val data = ByteArray(65535)
+            val size = Frames.read(DataInputStream(relay.getInputStream()), data)
+            assertArrayEquals(continued, data.copyOf(size))
+            direct(relay, 32002, tcp = true) // A new SYN follows the new policy.
+            assertTrue(path.incoming.isEmpty())
+            assertTrue(readiness.isEmpty())
+        }
+    }
+
+    @Test fun oneBusyTunWriteRecoversSelectedTcpButDropsSelectedUdp() {
+        connected(routed = true) { peer, relay ->
+            assertFalse(readiness.next())
+            val path = enableVpn()
+            tun.dropNext = 1
+            selected(path, 32001, tcp = true)
+            val first = checkNotNull(peer.sample().performance).vpn.fromPeer
+            assertEquals(1L, first.tunBusy)
+            assertEquals(0L, first.tunLost)
+            tun.dropNext = 1
+            tun.send(packet(32002))
+            assertArrayEquals(packet(32002), path.incoming.next())
+            path.reply(packet(32002, reply = true))
+            val deadline = System.nanoTime() + SECONDS.toNanos(2)
+            while (peer.sample().dropped == 0L && System.nanoTime() < deadline) Thread.sleep(2)
+            assertEquals(1L, peer.sample().dropped)
+            direct(relay, 31001)
+            assertTrue(tun.incoming.isEmpty())
+            val after = checkNotNull(peer.sample().performance).vpn.fromPeer
+            assertEquals(2L, after.tunBusy)
+            assertEquals(1L, after.tunLost)
+        }
     }
 
     @Test fun bothAppsRoundTripToTheSameEndpointAndOnlySelectedFlowsStopWhenRevoked() {

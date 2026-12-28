@@ -29,6 +29,15 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
         return RouteRef(id, epoch)
     }
 
+    // RelayMux always advertises Direct first, immediately after the relay
+    // ID. Nothing else may install a route before the receiver attaches.
+    fun readInitialDirect(input: DataInputStream) {
+        val ref = readRef(input)
+        if (ref.id != 0 || input.readUnsignedByte() != 1 || !routes.update(ref, true)) {
+            throw IOException("Expected initial Direct READY")
+        }
+    }
+
     fun readState(input: DataInputStream, changed: (RouteRef, Boolean) -> Unit) {
         val ref = readRef(input)
         val ready = when (input.readUnsignedByte()) {

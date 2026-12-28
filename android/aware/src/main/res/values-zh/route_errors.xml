@@ -6,4 +6,5 @@
     <string name="route_transport_error">要按应用使用 VPN，请在两台设备上都手动选择 Wi-Fi Aware。</string>
     <string name="route_handshake_error">无法协商按应用分流的路径。请检查两台设备上的 WGNI 版本是否都支持按应用使用 VPN。</string>
     <string name="route_denied_error">A 未批准所请求的路由。请检查 A 的分应用 VPN 权限。</string>
+    <string name="diag_owner_errors">套接字所有者查询错误 · %1$d 次</string>
 </resources>

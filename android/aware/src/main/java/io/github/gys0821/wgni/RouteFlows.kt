@@ -43,6 +43,25 @@ internal data class FlowKey(val protocol: Int, val localPort: Int, val remoteIp:
     fun tcpSequence(data: ByteArray) = if (protocol == 6) data.i32(24) else 0
 }
 
+// Reserve a quarter of each bounded resource across eligible routes.
+// One route can use all the shared capacity, never another route's floor.
+// Only the owning store mutates counters, under its existing monitor.
+internal class RouteBudget(total: Int, routes: Int, private val openingReserve: Int = 0) {
+    private val floor = if (routes > 1) total / (4 * routes) else 0
+    private var shared = total - floor * routes
+
+    private fun charge(count: Int) = (count - floor).coerceAtLeast(0)
+
+    fun fits(count: Int, extra: Int, opening: Boolean = false): Boolean {
+        val cost = charge(count + extra) - charge(count)
+        return cost == 0 || cost <= shared - (if (opening) 0 else openingReserve)
+    }
+
+    fun adjust(count: Int, next: Int) {
+        shared += charge(count) - charge(next)
+    }
+}
+
 // Each instance belongs to just one transfer attempt. The identity of a
 // Binding also protects queued work from a later use of the same tuple.
 internal class RouteFlows(
@@ -57,6 +76,9 @@ internal class RouteFlows(
     }
     private companion object {
         const val LIMIT = 8192
+        const val UDP_IDLE = 120_000L
+        // Allow the provider's 2-hour idle timeout to send a final reset.
+        const val TCP_IDLE = 7_260_000L
     }
 
     private val tcp = HashMap<FlowKey, Binding>()
@@ -67,6 +89,10 @@ internal class RouteFlows(
     private val active = HashMap<Int, RouteRef>()
     private val retiredTcp = LinkedHashMap<FlowKey, Binding>()
     private val udp = HashMap<FlowKey, Binding>()
+    private val udpBudget = RouteBudget(LIMIT, grants.count { it.supports(17) })
+    private val udpCounts = HashMap<Int, Int>()
+    private var earliestUdpExpiry = Long.MAX_VALUE
+    private var nextPressureSweep = 0L
     private val history = LinkedHashMap<FlowKey, Binding>()
     private var retired: RetiredUdp? = null
     private var nextSweep = 0L
@@ -74,19 +100,40 @@ internal class RouteFlows(
     // Called by RouteTable while publishing a new epoch. A writer that
     // raced the change must not be able to recreate a retired binding.
     @Synchronized fun routeChanged(ref: RouteRef, ready: Boolean) {
-        if (active.remove(ref.id) != null) {
-            tcp.entries.removeIf { (key, value) ->
-                if (value.ref.id != ref.id) return@removeIf false
-                // Old ACKs have no binding. Also reject retransmission of the
-                // old SYN, while allowing a fresh connection on the tuple.
-                retiredTcp[key] = value
-                if (retiredTcp.size > LIMIT) retiredTcp.remove(retiredTcp.keys.first())
-                true
-            }
-            tcpCounts.remove(ref.id)
-        }
+        if (active.remove(ref.id) != null) retire { it.ref.id == ref.id }
         if (ready) active[ref.id] = ref
-        // UDP ownership and cross-epoch isolation survive the transition.
+    }
+
+    // A selection change keeps the same wire epochs. Retain the bindings
+    // of unaffected UIDs, including their exact object identity for retries.
+    @Synchronized fun policyChanged(old: RoutePolicy, next: RoutePolicy) {
+        retire { it.uid >= 0 && old.keyFor(it.uid) != next.keyFor(it.uid) }
+    }
+
+    private inline fun retire(crossinline changed: (Binding) -> Boolean) {
+        tcp.entries.removeIf { (key, value) ->
+            if (!changed(value)) return@removeIf false
+            // An old ACK cannot open a flow. Remember the SYN sequence too.
+            retiredTcp[key] = value
+            if (retiredTcp.size > LIMIT) retiredTcp.remove(retiredTcp.keys.first())
+            releaseTcp(value.ref)
+            true
+        }
+        history.values.forEach { if (changed(it)) it.isolated = true }
+        udp.entries.removeIf { (key, value) ->
+            if (!changed(value)) return@removeIf false
+            value.isolated = true
+            releaseUdp(key, value)
+            true
+        }
+    }
+
+    private fun releaseUdp(key: FlowKey, value: Binding) {
+        val id = value.ref.id
+        val count = udpCounts.getValue(id)
+        udpBudget.adjust(count, count - 1)
+        if (count == 1) udpCounts.remove(id) else udpCounts[id] = count - 1
+        remember(key, value)
     }
 
     private fun releaseTcp(ref: RouteRef) {
@@ -99,8 +146,8 @@ internal class RouteFlows(
     private fun expired(key: FlowKey, value: Binding, time: Long): Boolean {
         val ttl = when {
             value.closes == 3 -> 5_000L
-            key.protocol == 17 -> 60_000L
-            else -> 600_000L
+            key.protocol == 17 -> UDP_IDLE
+            else -> TCP_IDLE
         }
         return time - value.seen >= ttl
     }
@@ -134,15 +181,27 @@ internal class RouteFlows(
     }
 
     @Synchronized fun quarantine(key: FlowKey) {
-        val old = udp.remove(key) ?: history[key] ?: return
+        val old = udp.remove(key)
+        if (old == null) {
+            history[key]?.isolated = true
+            return
+        }
         old.isolated = true
-        remember(key, old)
+        releaseUdp(key, old)
     }
 
-    @Synchronized fun admit(key: FlowKey, packet: ByteArray, ref: RouteRef, uid: Int): Binding? {
+    @JvmOverloads
+    @Synchronized fun admit(
+        key: FlowKey, packet: ByteArray, ref: RouteRef, uid: Int, retransmission: Binding? = null
+    ): Binding? {
         if (managed && active[ref.id] != ref) return null
         val time = now()
-        if (time >= nextSweep) {
+        // When full, an otherwise healthy route should not have to wait
+        // for the next ten-second sweep. Never rescan per rejected packet.
+        val pressure = time >= earliestUdpExpiry && time >= nextPressureSweep &&
+            key.protocol == 17 && !udpBudget.fits(udpCounts[ref.id] ?: 0, 1) && key !in udp
+        if (time >= nextSweep || pressure) {
+            if (pressure) nextPressureSweep = time + 500
             val started = System.nanoTime()
             tcp.entries.removeIf { (flow, value) ->
                 val idle = expired(flow, value, time)
@@ -150,9 +209,11 @@ internal class RouteFlows(
                 idle
             }
             retiredTcp.entries.removeIf { (flow, value) -> expired(flow, value, time) }
+            earliestUdpExpiry = Long.MAX_VALUE
             udp.entries.removeIf { (flow, value) ->
                 val idle = expired(flow, value, time)
-                if (idle) remember(flow, value)
+                if (idle) releaseUdp(flow, value)
+                else earliestUdpExpiry = minOf(earliestUdpExpiry, value.seen + UDP_IDLE)
                 idle
             }
             nextSweep = time + 10_000
@@ -160,6 +221,10 @@ internal class RouteFlows(
         }
         val entries = entries(key)
         val previous = entries[key]
+        // A matching SYN reused a live owner rather than doing a new lookup.
+        // It cannot recreate a connection after a reset or timeout.
+        if (retransmission != null &&
+            (previous !== retransmission || expired(key, retransmission, time))) return null
         if (key.protocol == 17) {
             val owner = previous ?: history[key]
             if (owner == null) {
@@ -180,10 +245,16 @@ internal class RouteFlows(
         }
         if (!open) return null
         if (key.protocol == 17) {
-            if (previous == null && udp.size >= LIMIT) {
-                metrics?.udpFull()
-                return null
+            if (previous == null) {
+                val count = udpCounts[ref.id] ?: 0
+                if (!udpBudget.fits(count, 1)) {
+                    metrics?.udpFull()
+                    return null
+                }
+                udpBudget.adjust(count, count + 1)
+                udpCounts[ref.id] = count + 1
             }
+            earliestUdpExpiry = minOf(earliestUdpExpiry, time + UDP_IDLE)
             history.remove(key)
         } else {
             val retired = retiredTcp[key]
@@ -223,7 +294,7 @@ internal class RouteFlows(
         val entries = entries(key)
         if (entries[key] !== binding) return
         entries.remove(key)
-        if (key.protocol == 17) remember(key, binding) else releaseTcp(binding.ref)
+        if (key.protocol == 17) releaseUdp(key, binding) else releaseTcp(binding.ref)
     }
 }
 

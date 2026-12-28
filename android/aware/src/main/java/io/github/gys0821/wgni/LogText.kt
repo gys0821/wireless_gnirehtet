@@ -381,6 +381,7 @@ internal class LogText(private val context: Context) {
                     Formatter.formatShortFileSize(context, route.received)))
             }
             if (!host && it.routes.isNotEmpty()) add(text(R.string.diag_app_unknown, it.unknownOwners))
+            if (!host && it.ownerLookupErrors > 0) add(text(R.string.diag_owner_errors, it.ownerLookupErrors))
             if (host && s.transport.isBluetooth && it.ackSavedBytes != null) {
                 add(text(R.string.diag_ack_savings, it.ackSavedBytes))
             }

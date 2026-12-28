@@ -35,7 +35,7 @@
     <string name="app_route_shared">공유 UID · 함께 선택됨</string>
     <string name="app_routes_enable">앱별 VPN 켜기</string>
     <string name="app_routes_off_saved">앱별 VPN 꺼짐 · 저장된 앱 %1$d개</string>
-    <string name="app_routes_live_note">경로를 바꾸면 B가 자동으로 다시 연결됩니다. 일부 앱은 연결을 다시 열어야 할 수 있습니다. A의 외부 VPN은 A에서 관리합니다.</string>
+    <string name="app_routes_live_note">앱별 VPN을 켜거나 끄면 B가 다시 연결됩니다. 목록을 수정하면 경로가 바뀐 앱에서 새 연결이 필요할 수 있습니다. A의 외부 VPN은 A에서 관리합니다.</string>
     <string name="app_routes_disable_live">현재 차단된 앱을 포함해 B의 모든 앱이 A의 Termux 경로를 사용하도록 다시 연결합니다. 선택 목록은 유지되며 A의 외부 VPN 설정은 바뀌지 않습니다.</string>
     <string name="app_routes_apply_failed">변경사항을 적용하지 못했습니다. 선택 앱을 확인한 뒤 다시 시도하세요.</string>
     <string name="app_route_enable_after_save">저장 후 앱별 VPN 켜기</string>

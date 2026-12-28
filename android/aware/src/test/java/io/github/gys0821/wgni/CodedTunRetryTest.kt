@@ -48,6 +48,44 @@ class CodedTunRetryTest {
         }
     }
 
+    @Test fun vpnTcpTriesOnceAndSharesTheReaderBudgetWithoutRetryingUdp() {
+        val policy = policy()
+        TunnelSession { _, _ -> fail() }.use { session ->
+            val attempt = session.attempt()
+            attempt.attach({ tun }) { _, _ -> }
+            val udp = codedDnsPacket(true)
+            assertFalse(policy.retry(attempt, udp, udp.size, vpnTcp = true))
+            assertFalse(policy.retry(attempt, udp, udp.size, dns = true, vpnTcp = true))
+            assertTrue(waits.isEmpty())
+            tun.dropNext = 1
+            assertFalse(policy.retry(attempt, packet, packet.size, vpnTcp = true))
+            assertEquals(listOf(1L), waits)
+            assertTrue(tun.incoming.isEmpty())
+            repeat(23) {
+                assertTrue(policy.retry(attempt, packet, packet.size, vpnTcp = true))
+                assertArrayEquals(packet, tun.incoming.poll())
+            }
+            assertFalse(policy.retry(attempt, packet, packet.size))
+            assertEquals(24L, now)
+            assertEquals(23L, policy.recovered)
+            assertEquals(2L, policy.exhausted)
+        }
+    }
+
+    @Test fun vpnTcpRechecksItsBindingAfterWaiting() {
+        var permitted = true
+        val policy = policy { permitted = false }
+        TunnelSession { _, _ -> fail() }.use { session ->
+            val attempt = session.attempt()
+            attempt.attach({ tun }) { _, _ -> }
+            repeat(2) {
+                assertFalse(policy.retry(attempt, packet, packet.size, vpnTcp = true) { permitted })
+            }
+            assertEquals(listOf(1L), waits)
+            assertTrue(tun.incoming.isEmpty())
+        }
+    }
+
     @Test fun dnsSharesTcpBudgetButHasIndependentRecoveryCounts() {
         val policy = policy()
         val reply = codedDnsPacket(true)

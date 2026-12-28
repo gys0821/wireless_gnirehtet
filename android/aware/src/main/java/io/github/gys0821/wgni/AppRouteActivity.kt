@@ -176,8 +176,8 @@ class AppRouteActivity : WgniActivity() {
         enable.isEnabled = enabled
         save.setText(when {
             !enable.isChecked -> R.string.app_route_save_only
-            Link.provider == false -> R.string.app_route_save_live
             original.saved?.enabled == true -> R.string.app_route_update
+            Link.provider == false -> R.string.app_route_save_live
             else -> R.string.app_route_save
         })
         message.text = when {
@@ -199,8 +199,9 @@ class AppRouteActivity : WgniActivity() {
         val request = ++submission
         saving = true
         refresh()
+        val serviceValidates = applyVpn && Link.receiverRoutes != null
         worker.execute {
-            val valid = try {
+            val valid = serviceValidates || try {
                 resolver.resolve(selection) != null
             } catch (_: IllegalStateException) {
                 false

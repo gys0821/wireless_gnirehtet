@@ -713,6 +713,15 @@ class AwareTest {
         }
     }
 
+    private fun awaitRouteCheck() {
+        repeat(300) {
+            main.idle()
+            if (!Link.receiverChecking) return
+            Thread.sleep(10)
+        }
+        fail("Package verification did not complete")
+    }
+
     @Test fun appRoutesStopWhenSelectedPackageChangesAndRequireFreshResolution() {
         enableReceiver()
         val store = AppRouteStore(app)
@@ -724,7 +733,7 @@ class AwareTest {
         val intent = start.putExtra("host", false)
         val controller = startWithSavedCode(intent)
         try {
-            main.idle()
+            awaitRouteCheck()
             val policy = ReflectionHelpers.getField<RoutePolicy?>(controller.get(), "receiverPolicy")
             assertEquals(false, Link.provider)
             assertEquals(if (BuildConfig.APP_ROUTES) APP_VPN_KEY else null, policy?.keyFor(10170))
@@ -747,7 +756,7 @@ class AwareTest {
         assertTrue(store.save(AppRouteSelection(true, listOf(invalid))))
         enableReceiver()
         val retry = startWithSavedCode(intent)
-        main.idle()
+        awaitRouteCheck()
         if (BuildConfig.APP_ROUTES) {
             assertTrue(shadowOf(retry.get()).isStoppedBySelf)
             assertEquals(Fault.ROUTE_POLICY, history.last().fault)
@@ -1015,7 +1024,7 @@ class AwareTest {
         try {
             ReflectionHelpers.setField(controller.get(), "codes", codes)
             controller.startCommand(0, 1)
-            main.idle()
+            awaitRouteCheck()
             block(controller.get())
         } finally {
             controller.destroy()
@@ -1467,7 +1476,7 @@ class AwareTest {
         return name
     }
 
-    @Test fun componentChangeKeepsVerifiedPolicyButUidChangeStopsSharing() {
+    @Test fun componentChangeKeepsVerifiedPolicyButUidChangeParksTheSameVpn() {
         if (!BuildConfig.APP_ROUTES) return
         val name = selectPlayerForRouting()
         withReceiver { service ->
@@ -1478,17 +1487,20 @@ class AwareTest {
             app.sendBroadcast(Intent(Intent.ACTION_PACKAGE_CHANGED, android.net.Uri.parse("package:$name"))
                 .putExtra(Intent.EXTRA_CHANGED_COMPONENT_NAME_LIST, arrayOf("$name.LocalReceiver"))
                 .putExtra(Intent.EXTRA_DONT_KILL_APP, true))
-            main.idle()
+            awaitRouteCheck()
             assertEquals(APP_VPN_KEY, checkNotNull(AppRouteResolver(app).resolve()).keyFor(10170))
             assertEquals(false, Link.provider)
             assertSame(session, ReflectionHelpers.getField<TunnelSession>(service, "tunnel"))
             assertEquals(R.string.active, Link.message)
             installRouteApp(name, 10171)
             app.sendBroadcast(Intent(Intent.ACTION_PACKAGE_CHANGED, android.net.Uri.parse("package:$name")))
-            main.idle()
+            awaitRouteCheck()
             assertEquals(Fault.ROUTE_POLICY, history.last().fault)
-            assertNull(Link.provider)
-            assertThrows(IllegalStateException::class.java) { session.attempt() }
+            assertEquals(false, Link.provider)
+            assertEquals(R.string.receiver_route_policy, Link.message)
+            assertNotNull(Link.retryReceiverRoutes)
+            assertSame(session, ReflectionHelpers.getField<TunnelSession>(service, "tunnel"))
+            assertFalse(ReflectionHelpers.getField<RoutePolicy>(service, "receiverPolicy").usable)
         }
     }
 

@@ -29,7 +29,8 @@ internal fun View.bindVpnShortcut() {
 }
 
 internal fun TextView.showReceiverVpn(selection: AppRouteSelection?) {
-    val label = context.appRouteSummary(selection)
+    val label = if (Link.receiverChecking) context.getString(R.string.app_route_verifying)
+        else context.appRouteSummary(selection)
     if (text.toString() != label) text = label
     setTextColor(context.getColor(when {
         selection == null -> R.color.status_warn
@@ -209,7 +210,8 @@ class VpnSettingsActivity : WgniActivity() {
             setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
         }
         text(R.id.vpn_mode_note).setText(when {
-            retry != null -> R.string.receiver_route_denied
+            Link.receiverChecking -> R.string.app_route_verifying
+            retry != null -> Link.message
             Link.provider == false && receiverEditable -> R.string.app_routes_live_note
             !aware -> R.string.bt_aware_unsupported
             method != Transport.AWARE -> R.string.app_routes_aware
