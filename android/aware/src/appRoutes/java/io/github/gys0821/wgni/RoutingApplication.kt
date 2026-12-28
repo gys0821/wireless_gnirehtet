@@ -480,7 +480,7 @@ private class AndroidVpnConnector(
         }
     }
 
-    private val relay = VpnRelay(binder, { if (binder.valid()) reply(it) }) {
+    private val relay = vpnRelay(binder, reply) {
         if (stopped.compareAndSet(false, true)) retired(this, true)
     }
     val capacityDrops get() = relay.capacityDrops()
@@ -512,3 +512,14 @@ private class AndroidVpnConnector(
         retired(this, false)
     }
 }
+
+// Keep the Classic writer's completion contract through the platform adapter.
+// The legacy route and non-Classic tests retain their existing callback.
+internal fun vpnRelay(binder: VpnRelay.Binder, reply: (ByteArray) -> Unit, failure: Runnable): VpnRelay =
+    if (reply is ClassicReplies) {
+        VpnRelay.classic(binder, { packet, ticket ->
+            val receipt = if (ticket == null) ClassicReplies.Receipt(binder::valid) {}
+                else ClassicReplies.Receipt(ticket::current, ticket::finish)
+            reply.offer(packet, receipt)
+        }, failure)
+    } else VpnRelay(binder, { if (binder.valid()) reply(it) }, failure)

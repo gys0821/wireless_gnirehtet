@@ -84,7 +84,8 @@ class BluetoothProtocolTest {
     private inner class Session(
         transport: Transport = Transport.CLASSIC, peerTransport: Transport = transport,
         peerCode: String = code, peerHost: Boolean = false, tamper: Boolean = false,
-        companion: Boolean = false, peerCompanion: Boolean = companion, alterGreeting: Int? = null
+        companion: Boolean = false, peerCompanion: Boolean = companion, alterGreeting: Int? = null,
+        routes: Boolean = false, peerRoutes: Boolean = routes
     ) {
         val toA = Channel(tamper, alterGreeting)
         val toB = Channel()
@@ -98,11 +99,11 @@ class BluetoothProtocolTest {
 
         init {
             val host = FutureTask {
-                runCatching { BluetoothProtocol.authenticate(rawA, true, transport, code, companion) }
+                runCatching { BluetoothProtocol.authenticate(rawA, true, transport, code, companion, routes) }
             }
             thread(isDaemon = true) { host.run() }
             resultB = runCatching {
-                BluetoothProtocol.authenticate(rawB, peerHost, peerTransport, peerCode, peerCompanion)
+                BluetoothProtocol.authenticate(rawB, peerHost, peerTransport, peerCode, peerCompanion, peerRoutes)
             }
             resultA = host.get(3, TimeUnit.SECONDS)
         }
@@ -138,6 +139,50 @@ class BluetoothProtocolTest {
             assertTrue(s.resultB.exceptionOrNull() is IOException)
         }
         assertTrue(Session(tamper = true).resultA.exceptionOrNull() is IOException)
+    }
+
+    @Test fun classicRoutesRequireMutualSupportAndCoexistWithTheCompanion() {
+        for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
+            for (a in listOf(false, true)) for (b in listOf(false, true)) {
+                val s = Session(method, companion = true, routes = a, peerRoutes = b)
+                for (stream in listOf(s.a, s.b)) {
+                    assertEquals(a && b && method == Transport.CLASSIC, stream.classicRoutes)
+                    assertNotNull(stream.companionCode)
+                    assertEquals(method == Transport.CODED, stream.codedHints)
+                }
+                s.b.output.write(message)
+                assertArrayEquals(message, ByteArray(message.size).also(s.a.input::readFully))
+            }
+        }
+        val altered = Session(routes = true, alterGreeting = 11)
+        assertTrue(altered.resultA.exceptionOrNull() is IOException)
+        assertTrue(altered.resultB.exceptionOrNull() is IOException)
+    }
+
+    @Test fun classicRoutesKeepEightAckEnvelopesInsideOneAuthenticatedRecord() {
+        val s = Session(routes = true)
+        val direct = RouteRef(0, 1)
+        val vpn = RouteRef(1, 1)
+        fun readyTable() = RouteTable(listOf(RouteGrant(APP_DIRECT_KEY, 0, 3),
+            RouteGrant(APP_VPN_KEY, 1, 3))).apply { update(direct, true); update(vpn, true) }
+        val items = List(8) { index ->
+            RoutedWrite(relayTcpPacket(40, flags = 0x10), if (index % 2 == 0) direct else vpn) { true }
+        }
+        PeerWire(s.a, {}, { throw it }, routes = readyTable(), host = true).use { writer ->
+            PeerWire(s.b, {}, { throw it }, routes = readyTable()).use { reader ->
+                writer.start()
+                reader.start()
+                writer.writeClassicBatch(items)
+                assertTrue(items.all { it.sent })
+                assertEquals(394, s.toB.pending.single().size)
+                val buf = ByteArray(40)
+                for (item in items) {
+                    assertEquals(40, reader.read(buf))
+                    assertEquals(item.ref, reader.readRoute)
+                    assertArrayEquals(item.bytes, buf)
+                }
+            }
+        }
     }
 
     @Test fun awareCompanionRequiresBothPeersAndPreservesLegacyRecordsAndCoding() {

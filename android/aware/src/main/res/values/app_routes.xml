@@ -1,6 +1,6 @@
 <resources>
     <string name="app_routes_title">Per-app VPN</string>
-    <string name="app_routes_aware">To use per-app VPN, select Wi-Fi Aware on both devices. Auto and Bluetooth do not support per-app VPN.</string>
+    <string name="app_routes_aware">Choose the same method on both devices, either Wi-Fi Aware or Bluetooth Classic. Auto and Bluetooth LE Long Range do not support per-app VPN.</string>
     <string name="app_routes_allow">Allow per-app VPN requests from B</string>
     <string name="app_routes_provider_note">In the VPN app on A, enable split tunneling. Include this WGNI app and exclude Termux.</string>
     <string name="app_routes_confirm">Allow B to use the current VPN? Check the VPN app and server on A before sharing.</string>

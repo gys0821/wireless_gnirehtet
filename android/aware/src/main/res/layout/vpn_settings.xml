@@ -21,6 +21,8 @@
                 <TextView android:id="@+id/vpn_mode_note" style="@style/Body" android:layout_marginTop="6dp"/>
                 <Button android:id="@+id/vpn_use_aware" style="@style/Control" android:layout_marginTop="12dp"
                     android:text="@string/vpn_use_aware" android:visibility="gone"/>
+                <Button android:id="@+id/vpn_use_classic" style="@style/Control" android:layout_marginTop="12dp"
+                    android:text="@string/vpn_use_classic" android:visibility="gone"/>
                 <Button android:id="@+id/vpn_open_diagnostics" style="@style/Control" android:layout_marginTop="12dp"
                     android:text="@string/vpn_view_status" android:drawableEnd="@drawable/ic_next" android:visibility="gone"/>
             </LinearLayout>

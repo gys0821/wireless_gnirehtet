@@ -1,6 +1,6 @@
 package io.github.gys0821.wgni
 
-// One per LE Coded or Wi-Fi Aware receiver. The relay has already advanced its TCP sequence
+// One per LE Coded, Wi-Fi Aware or routed Classic receiver. The relay has already advanced its TCP sequence
 // number, so discarding a packet here can leave a hole in B's receive window.
 // A DNS response can also come from B's cache on the TUN reader. Each
 // caller keeps its current packet in place and shares one wait budget.

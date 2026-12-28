@@ -15,6 +15,10 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
+// A's Auto policy and its handover candidates do not negotiate app routes.
+internal val Transport.supportsFixedAppRoutes: Boolean
+    get() = this == Transport.AWARE || this == Transport.CLASSIC
+
 internal fun transportKey(host: Boolean) = if (host) "provider_transport" else "transport"
 
 internal fun SharedPreferences.selectedTransport(host: Boolean): Transport {
@@ -148,6 +152,7 @@ class VpnSettingsActivity : WgniActivity() {
     private val store by lazy { AppRouteStore(this) }
     private val provider get() = Link.provider ?: choices.getBoolean("host", true)
     private val aware by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) }
+    private val classic by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
     private val receiverToggle = ReceiverVpnToggle(this, ::render)
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
@@ -156,12 +161,16 @@ class VpnSettingsActivity : WgniActivity() {
         super.onCreate(state)
         showScreen(R.layout.vpn_settings)
         view(R.id.back).setOnClickListener { finish() }
-        view(R.id.vpn_use_aware).setOnClickListener {
-            if (Link.canEditAppRoutes && aware) {
-                choices.edit().putString(transportKey(provider), Transport.AWARE.name).apply()
-                Link.show(R.string.idle)
+        fun select(id: Int, method: Transport, supported: Boolean) {
+            view(id).setOnClickListener {
+                if (Link.canEditAppRoutes && supported) {
+                    choices.edit().putString(transportKey(provider), method.name).apply()
+                    Link.show(R.string.idle)
+                }
             }
         }
+        select(R.id.vpn_use_aware, Transport.AWARE, aware)
+        select(R.id.vpn_use_classic, Transport.CLASSIC, classic)
         view(R.id.app_routes_allow).setOnClickListener {
             store.setProviderAllowed((it as CheckBox).isChecked)
             render()
@@ -213,12 +222,18 @@ class VpnSettingsActivity : WgniActivity() {
             Link.receiverChecking -> R.string.app_route_verifying
             retry != null -> Link.message
             Link.provider == false && receiverEditable -> R.string.app_routes_live_note
-            !aware -> R.string.bt_aware_unsupported
-            method != Transport.AWARE -> R.string.app_routes_aware
+            Link.provider == false && method == Transport.CLASSIC &&
+                (Link.message == R.string.active || Link.message == R.string.dns_delay) ->
+                R.string.vpn_classic_locked
+            !method.supportsFixedAppRoutes -> R.string.app_routes_aware
+            method == Transport.AWARE && !aware -> R.string.bt_aware_unsupported
+            method == Transport.CLASSIC && !classic -> R.string.bt_unsupported
             else -> R.string.vpn_how
         })
         view(R.id.vpn_use_aware).visibility =
             if (editable && aware && method != Transport.AWARE) View.VISIBLE else View.GONE
+        view(R.id.vpn_use_classic).visibility =
+            if (editable && classic && method != Transport.CLASSIC) View.VISIBLE else View.GONE
         view(R.id.vpn_open_diagnostics).visibility = if (Link.provider != null) View.VISIBLE else View.GONE
         view(R.id.app_routes_locked).visibility = if (receiverEditable) View.GONE else View.VISIBLE
         view(R.id.vpn_provider_panel).visibility = if (Link.provider == false) View.GONE else View.VISIBLE

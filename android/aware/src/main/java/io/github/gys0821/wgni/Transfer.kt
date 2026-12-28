@@ -374,7 +374,9 @@ internal class Transfer(
                 writingSince = Long.MIN_VALUE
             }
         }
-        when (bluetoothTransport) {
+        // Routed senders own the only pending queue per direction. Never
+        // put tagged data in the bare IPv4 batcher or charge it twice.
+        if (routeTable == null) when (bluetoothTransport) {
             Transport.CLASSIC -> batcher = ClassicBatcher(host, { buf, offset, size, saved ->
                 sendBatch(buf, offset, size, saved)
             }, { fail(Fault.PEER_WRITE, it) })
@@ -446,6 +448,35 @@ internal class Transfer(
                 it.count(ref, sent = count)
             }
             return true
+        } finally {
+            writingSince = Long.MIN_VALUE
+        }
+    }
+
+    private fun writeClassicBatch(batch: List<RoutedWrite>) {
+        if (ended) return
+        val start = System.nanoTime()
+        writingSince = start / 1_000_000L
+        try {
+            val source = classifier
+            val approval = source?.currentApproval
+            if (source != null && approval == null) return
+            checkNotNull(wire).writeClassicBatch(batch, dnsMonitor) {
+                !ended && source?.currentApproval === approval
+            }
+            val elapsed = System.nanoTime() - start
+            val table = checkNotNull(routeTable)
+            var previousAck = false
+            for (item in batch) {
+                if (!item.sent) continue
+                val data = item.bytes
+                sent += data.size
+                table.metrics.toPeer(item.ref).wrote(elapsed)
+                table.count(item.ref, sent = data.size)
+                val ack = data.size == BluetoothRelay.ACK_SIZE && BluetoothRelay.isAck(data, 0)
+                if (ack && previousAck && ackSavedBytes >= 0) ackSavedBytes += BluetoothProtocol.RECORD_OVERHEAD
+                previousAck = ack
+            }
         } finally {
             writingSince = Long.MIN_VALUE
         }
@@ -541,8 +572,13 @@ internal class Transfer(
         else if (transport == Transport.CODED) tunRetry = CodedTunRetry({ ended })
         track(peer.socket)
         runIo(Fault.BT_AUTH) {
+            // Capability only, never sharing permission. Neither WG03 nor
+            // standby probes can acquire route refresh on an ordinary link.
+            val fixedClassic = BuildConfig.APP_ROUTES && transport == Transport.CLASSIC &&
+                offers.isEmpty() && standby == null && beforeAttach == null && receiverGate == null &&
+                probeTarget == null && onProbe == null && (!host || onRouteRefresh != null)
             val encrypted = BluetoothProtocol.authenticate(peer, host, transport, code,
-                companion = allowCompanion && probeTarget == null)
+                companion = allowCompanion && probeTarget == null, classicRoutes = fixedClassic)
             companionCode = encrypted.companionCode
             if (host) serve(encrypted, relayPort) else receive(encrypted)
         }
@@ -573,7 +609,7 @@ internal class Transfer(
                 WINDOW_ACK -> Unit
                 RouteHandshake.REQUEST -> {
                     step = Fault.ROUTE_HANDSHAKE
-                    if (bluetoothTransport != null || standby != null || mask != 0)
+                    if ((bluetoothTransport != null && !peer.classicRoutes) || standby != null || mask != 0)
                         RouteHandshake.reject(peer.output, 3)
                     val registry = providerRoutes ?: RouteHandshake.reject(peer.output, 1)
                     routeTable = RouteTable(RouteHandshake.accept(peer.input, peer.output, registry::approve))
@@ -625,8 +661,8 @@ internal class Transfer(
             peer.readTimeout(0)
         }
         startWire(peer, true, offers, standby != null)
-        routeTable?.let { return serveRoutes(peer, direct, it) }
         if (bluetooth != null) ackSavedBytes = 0L
+        routeTable?.let { return serveRoutes(peer, direct, it) }
         activate()
         runIo(Fault.RELAY_READ) {
             val cache = bluetooth?.let { BluetoothRelay(source, it) }
@@ -661,7 +697,8 @@ internal class Transfer(
         step = Fault.PEER_WRITE
         val channel = checkNotNull(wire)
         val router = track(RelayMux(checkNotNull(providerRoutes), table,
-            { ref, ready -> channel.writeRouteState(ref, ready) }, ::writeRouted, ::fail))
+            { ref, ready -> channel.writeRouteState(ref, ready) }, ::writeRouted, failure = ::fail,
+            classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null))
         mux = router
         router.start(direct)
         activate()
@@ -700,7 +737,8 @@ internal class Transfer(
     private fun Io.receive(peer: PeerStream) {
         step = Fault.RECEIVE_ID
         if (receiverRoutes != null) {
-            if (!enhanced || receiverGate != null || bluetoothTransport != null || probeTarget != null)
+            if (!enhanced || receiverGate != null || (bluetoothTransport != null && !peer.classicRoutes) ||
+                probeTarget != null || beforeAttach != null)
                 return fail(Fault.ROUTE_TRANSPORT)
             step = Fault.ROUTE_HANDSHAKE
         }
@@ -759,9 +797,9 @@ internal class Transfer(
             track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
                 dnsMonitor?.observe(data, data.size, reply = false)
                 writeRouted(data, ref, current)
-            }, ::fail)).also { classifier = it }
+            }, ::fail, classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null)).also { classifier = it }
         }
-        if (bluetoothTransport == null) tunRetry = CodedTunRetry({ ended })
+        if (bluetoothTransport == null || routing != null) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(

@@ -27,10 +27,16 @@ class VpnPressureIntegrationTest {
         override fun bind(socket: DatagramSocket) = error("Unexpected UDP")
 
         override fun open(ref: RouteRef, reply: (ByteArray) -> Unit, failed: () -> Unit): RouteConnector {
-            relay = VpnRelay(this, {
-                ByteBuffer.wrap(it).putInt(12, 0xc0000201.toInt())
-                reply(it)
-            }, failed)
+            val restore: (ByteArray) -> Unit = if (reply is ClassicReplies) {
+                ClassicReplies { packet, receipt ->
+                    ByteBuffer.wrap(packet).putInt(12, 0xc0000201.toInt())
+                    reply.offer(packet, receipt)
+                }
+            } else { packet ->
+                ByteBuffer.wrap(packet).putInt(12, 0xc0000201.toInt())
+                reply(packet)
+            }
+            relay = vpnRelay(this, restore, failed)
             return object : RouteConnector, FlowControlledRoute {
                 override val ref = ref
                 override fun trySend(packet: OwnedPacket): Boolean {
@@ -75,7 +81,11 @@ class VpnPressureIntegrationTest {
         }
     }
 
-    @Test fun blockedWriterPausesAndResumesThreeDownloadsWithoutLosingTcpData() {
+    @Test fun blockedWriterPausesAndResumesThreeDownloadsWithoutLosingTcpData() = downloads(false)
+
+    @Test fun classicHoldsThreeDownloadsPastFirstTimeoutAndResumesWithoutDuplicatingData() = downloads(true)
+
+    private fun downloads(classic: Boolean) {
         val source = Source()
         val registry = RouteRegistry(listOf(source))
         val table = RouteTable(checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY))))
@@ -95,7 +105,13 @@ class VpnPressureIntegrationTest {
             check(ref.id == 1)
             if (bytes[33].toInt() == 0x18) check(barrier.await(5, SECONDS))
             current() && wire.offer(bytes)
-        }, { fault, _ -> faults.add(fault) })
+        }, { fault, _ -> faults.add(fault) }, classicBatch = if (!classic) null else { batch ->
+            if (batch.any { it.bytes[33].toInt() == 0x18 }) check(barrier.await(5, SECONDS))
+            for (frame in batch) {
+                check(frame.ref.id == 1)
+                frame.sent = frame.current() && wire.offer(frame.bytes)
+            }
+        })
         val sockets = mutableListOf<Socket>()
         try {
             mux.start(direct)
@@ -113,9 +129,14 @@ class VpnPressureIntegrationTest {
                     flow.next = syn.getInt(24) + 1
                     send(flow.request(server.localPort))
                 }
-                // Three 32 KiB windows can overrun the shared 64 packet queue.
+                // Stop the writer until the mux applies transport-specific pressure.
                 for (flow in downloads) sockets[flow.index].getOutputStream().write(flow.payload)
                 assertTrue(source.paused.await(3, SECONDS))
+                if (classic) {
+                    // The original timer would have enqueued three duplicate segments.
+                    assertNull(wire.poll(1200, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    assertEquals(0L, source.relay.retransmissions())
+                }
                 assertTrue(wire.isEmpty())
                 barrier.countDown()
                 assertTrue(source.resumed.await(3, SECONDS))

@@ -27,6 +27,8 @@ final class TcpFlow extends Flow {
     private static final class Sent {
         final int end;
         final byte[] packet;
+        VpnRelay.Handoff handoff;
+        boolean repeated;
 
         Sent(int end, byte[] packet) {
             this.end = end;
@@ -50,6 +52,9 @@ final class TcpFlow extends Flow {
     private boolean downloadEnded;
     private long retryAt;
     private int retries;
+    private long rto = 1_000;
+    private long smoothed;
+    private long variation;
 
     TcpFlow(VpnRelay relay, SelectionKey selection, Ipv4 first) {
         super(relay, selection, first.key);
@@ -77,7 +82,12 @@ final class TcpFlow extends Flow {
         if ((packet.flags & SYN) != 0) {
             // A different ISN cannot inherit an old destination socket.
             if (packet.seq != syn) aborted();
-            else if (!established && !unacked.isEmpty()) relay.retransmit(unacked.getFirst().packet);
+            else if (!established && !unacked.isEmpty()) {
+                Sent first = unacked.getFirst();
+                // A repeated SYN cannot pull a second copy into a stalled
+                // RFCOMM queue. Keep the pre-existing Aware fast response.
+                if (first.handoff == null || !first.handoff.pending()) transmit(first, true);
+            }
             return;
         }
         if (!channel.isConnected() || (packet.flags & ACK) == 0) return;
@@ -101,9 +111,15 @@ final class TcpFlow extends Flow {
         peerWindow = packet.window;
         if (packet.ack != acknowledged) {
             acknowledged = packet.ack;
-            while (!unacked.isEmpty() && acknowledged - unacked.getFirst().end >= 0) unacked.removeFirst();
+            Sent last = null;
+            while (!unacked.isEmpty() && acknowledged - unacked.getFirst().end >= 0) {
+                last = unacked.removeFirst();
+                if (last.handoff != null) last.handoff.cancel();
+            }
+            if (last != null && last.handoff != null && !last.repeated && retries == 0)
+                sampleRtt(last.handoff.writtenAt());
             retries = 0;
-            retryAt = activeAt + 1_000;
+            retryAt = activeAt + rto;
         }
 
         // The final handshake ACK can carry data. Never ACK queued bytes
@@ -183,9 +199,44 @@ final class TcpFlow extends Flow {
         int size = payload != null ? payload.remaining() : 1; // SYN and FIN each consume one
         byte[] packet = key.tcp(sendNext, receiveNext, flags, uploadWindow(), payload);
         sendNext += size;
-        if (unacked.isEmpty()) retryAt = relay.now() + 1_000;
-        unacked.addLast(new Sent(sendNext, packet));
-        relay.emit(packet.clone());
+        if (unacked.isEmpty()) retryAt = relay.now() + rto;
+        Sent segment = new Sent(sendNext, packet);
+        unacked.addLast(segment);
+        transmit(segment, false);
+    }
+
+    private void transmit(Sent segment, boolean repeat) {
+        segment.repeated |= repeat;
+        segment.handoff = relay.handoff(selection);
+        relay.emitTcp(segment.packet, segment.handoff, repeat);
+    }
+
+    // Sample only unambiguous acknowledgments after the local write.
+    // Keep the original one-second minimum and bounded retry backoff.
+    private void sampleRtt(long writtenAt) {
+        if (writtenAt == VpnRelay.PENDING || writtenAt == VpnRelay.DROPPED) return;
+        long sample = Math.max(1, activeAt - writtenAt);
+        if (smoothed == 0) {
+            smoothed = sample;
+            variation = sample / 2;
+        } else {
+            variation = (3 * variation + Math.abs(smoothed - sample)) / 4;
+            smoothed = (7 * smoothed + sample) / 8;
+        }
+        rto = Math.max(1_000, Math.min(4_000, smoothed + 4 * variation));
+    }
+
+    private long delay() {
+        return Math.min(8_000, rto << Math.min(3, retries));
+    }
+
+    private long nextRetry() {
+        VpnRelay.Handoff handoff = unacked.getFirst().handoff;
+        if (handoff == null) return retryAt;
+        long writtenAt = handoff.writtenAt();
+        if (writtenAt == VpnRelay.PENDING) return Math.min(handoff.expires(), retryAt);
+        if (writtenAt == VpnRelay.DROPPED) return retryAt;
+        return Math.max(retryAt, writtenAt + delay());
     }
 
     private int remainingWindow() {
@@ -211,19 +262,31 @@ final class TcpFlow extends Flow {
 
     @Override long deadline() {
         long expiry = activeAt + (established ? IDLE_MS : CONNECT_MS);
-        return unacked.isEmpty() ? expiry : Math.min(expiry, retryAt);
+        return unacked.isEmpty() ? expiry : Math.min(expiry, nextRetry());
     }
 
     @Override void maintain(long now) {
         if (now - activeAt >= (established ? IDLE_MS : CONNECT_MS)) {
             aborted();
-        } else if (!unacked.isEmpty() && now >= retryAt) {
+        } else if (!unacked.isEmpty() && now >= nextRetry()) {
+            Sent first = unacked.getFirst();
+            VpnRelay.Handoff handoff = first.handoff;
+            if (handoff != null && handoff.pending()) {
+                // Recheck at most once a second. A stuck writer cannot retain
+                // a socket indefinitely. Closing invalidates all its tickets.
+                if (now >= handoff.expires()) aborted();
+                else retryAt = now + 1_000;
+                return;
+            }
+            // A local completion racing this sweep can postpone a timeout.
+            if (now < nextRetry()) return;
             if (retries >= 5) {
                 aborted();
                 return;
             }
-            retryAt = now + (1_000L << Math.min(3, ++retries));
-            relay.retransmit(unacked.getFirst().packet);
+            retries++;
+            retryAt = now + delay();
+            transmit(first, true);
         }
     }
 }

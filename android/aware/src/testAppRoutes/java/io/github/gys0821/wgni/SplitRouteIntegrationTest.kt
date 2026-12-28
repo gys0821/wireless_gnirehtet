@@ -41,6 +41,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
     shadows = [VpnEgressMonitorTest.Networks::class, VpnEgressMonitorTest.Bindings::class])
 class SplitRouteIntegrationTest {
     private val tun = TestTun()
+    private var classic = false
     private val vpn = ShadowNetwork.newInstance(41)
     private val bound = Shadow.extract<VpnEgressMonitorTest.Bindings>(vpn)
     private val app = RuntimeEnvironment.getApplication() as RoutingApplication
@@ -134,8 +135,15 @@ class SplitRouteIntegrationTest {
     private fun exercise(host: Transfer, peer: Transfer, test: (Socket) -> Unit) {
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 3000
-            peer.connect(listener.localSocketAddress as InetSocketAddress) {}
-            host.bridge(listener.accept(), listener.localPort)
+            if (classic) {
+                val socket = Socket(listener.inetAddress, listener.localPort)
+                peer.bluetooth(PeerStream(socket), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
+                host.bluetooth(PeerStream(listener.accept()), true, Transport.CLASSIC,
+                    "ABCDEFGHIJKLMNOP", listener.localPort)
+            } else {
+                peer.connect(listener.localSocketAddress as InetSocketAddress) {}
+                host.bridge(listener.accept(), listener.localPort)
+            }
             listener.accept().use { relay ->
                 relay.soTimeout = 3000
                 DataOutputStream(relay.getOutputStream()).writeInt(42)
@@ -170,12 +178,76 @@ class SplitRouteIntegrationTest {
                 TunnelSession(failed).use { tunnel ->
                     tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
                     Transfer({ false }, { null }, {}, failed, enhanced = true, window = 42,
-                        providerRoutes = registry).use { host ->
+                        providerRoutes = registry, onRouteRefresh = {}).use { host ->
                         Transfer({ true }, { null }, {}, failed, enhanced = true,
                             tunnel = tunnel, receiverRoutes = receiver).use { peer ->
                             exercise(host, peer) { relay -> test(registry, host, peer, echo, relay) }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    @Test fun classicRejectsExcludedDestinationsAndCoverageChanges() {
+        classic = true
+        splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux()
+    }
+
+    @Test fun classicLossAndAutomaticReapprovalWithNewVpnKeepsTheSameStream() {
+        classic = true
+        reapprove(ShadowNetwork.newInstance(42), automatic = true)
+    }
+
+    @Test fun classicManualReapprovalBlocksUntilExplicitApproval() {
+        classic = true
+        reapprove(vpn)
+    }
+
+    @Test fun classicVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() {
+        classic = true
+        connected { _, _, _, echo, relay ->
+            ServerSocket(0, 1, echo.localAddress).use { service ->
+                service.soTimeout = 3000
+                fun tcp(seq: Int, ack: Int, flags: Int, payload: ByteArray = byteArrayOf()) =
+                    ByteBuffer.allocate(40 + payload.size).apply {
+                        put(0, 0x45)
+                        putShort(2, capacity().toShort())
+                        put(8, 64)
+                        put(9, 6)
+                        putInt(12, 0x0a000002)
+                        put(16, service.inetAddress.address)
+                        putShort(20, selected.toShort())
+                        putShort(22, service.localPort.toShort())
+                        putInt(24, seq)
+                        putInt(28, ack)
+                        put(32, 0x50)
+                        put(33, flags.toByte())
+                        putShort(34, 16384)
+                        put(40, payload)
+                    }.array()
+                fun response() = ByteBuffer.wrap(checkNotNull(tun.incoming.poll(3, SECONDS)) { "faults=$faults" })
+                tun.send(tcp(90, 0, 2))
+                service.accept().use { destination ->
+                    destination.soTimeout = 3000
+                    val syn = response()
+                    assertEquals(0x12, syn.get(33).toInt())
+                    assertEquals(91, syn.getInt(28))
+                    assertEquals(bound.tcp.single { !it.isClosed }.localSocketAddress, destination.remoteSocketAddress)
+                    val next = syn.getInt(24) + 1
+                    tun.send(tcp(91, next, 0x18, byteArrayOf(31)))
+                    assertEquals(31, destination.getInputStream().read())
+                    assertEquals(92, response().getInt(28))
+                    destination.getOutputStream().write(42)
+                    val reply = response()
+                    assertEquals(next, reply.getInt(24))
+                    assertEquals(42, reply.get(40).toInt())
+                    tun.send(tcp(92, next + 1, 0x10))
+                    callback.onLost(vpn)
+                    assertEquals(false, states.poll(3, SECONDS))
+                    assertEquals(-1, destination.getInputStream().read())
+                    tun.send(tcp(92, next + 1, 0x18, byteArrayOf(99)))
+                    ordinary(relay)
                 }
             }
         }

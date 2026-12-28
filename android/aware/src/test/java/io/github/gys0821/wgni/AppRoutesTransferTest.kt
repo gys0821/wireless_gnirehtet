@@ -26,6 +26,7 @@ import org.junit.Test
 // external VPN connector and, except in the Linux test, the relay are simulated.
 class AppRoutesTransferTest {
     private val tun = TestTun()
+    private var classic = false
     private val a = LinkedBlockingQueue<String>()
     private val b = LinkedBlockingQueue<String>()
     private val readiness = LinkedBlockingQueue<Boolean>()
@@ -93,7 +94,7 @@ class AppRoutesTransferTest {
 
     private fun provider(registry: RouteRegistry?) = Transfer(
         protect = { false }, establish = { null }, enhanced = true, window = 42,
-        providerRoutes = registry, admit = { a.add("admit"); true },
+        onRouteRefresh = { a.add("refresh") }, providerRoutes = registry, admit = { a.add("admit"); true },
         active = { a.add("active") }, failure = { fault, _ -> a.add(fault.name) })
 
     private fun guest(tunnel: TunnelSession?, routes: ReceiverRoutes?, enhanced: Boolean = true) = Transfer(
@@ -107,8 +108,16 @@ class AppRoutesTransferTest {
             provider(RouteRegistry(listOf(vpn))).use { host ->
                 guest(tunnel, if (routed) receiver else null).use { peer ->
                     listener().use { server ->
-                        peer.connect(server.localSocketAddress as InetSocketAddress) {}
-                        host.bridge(server.accept(), server.localPort)
+                        if (classic) {
+                            // Reverse RFCOMM can have A dial B. Roles stay fixed.
+                            val socket = Socket(server.inetAddress, server.localPort)
+                            host.bluetooth(PeerStream(socket), true, Transport.CLASSIC,
+                                "ABCDEFGHIJKLMNOP", server.localPort)
+                            peer.bluetooth(PeerStream(server.accept()), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
+                        } else {
+                            peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                            host.bridge(server.accept(), server.localPort)
+                        }
                         server.accept().use { relay ->
                             relay.soTimeout = 3000
                             DataOutputStream(relay.getOutputStream()).writeInt(0x10120301)
@@ -168,6 +177,54 @@ class AppRoutesTransferTest {
         }
         output.writeInt(41)
         return RouteFrameCodec(RouteTable(grants))
+    }
+
+    @Test fun fixedClassicKeepsBothProtocolsSeparateThroughLossAndReapproval() {
+        classic = true
+        bothAppsRoundTripToTheSameEndpointAndOnlySelectedFlowsStopWhenRevoked()
+    }
+
+    @Test fun fixedClassicEditingKeepsUnchangedBindings() {
+        classic = true
+        changingSelectedUidsPreservesUnchangedDirectTcpOnTheSameStream()
+    }
+
+    @Test fun fixedClassicRetiresAReassignedTuple() {
+        classic = true
+        reassignedUdpPortQuarantinesBothLateRepliesAndNewRequests()
+    }
+
+    @Test fun fixedClassicTransientTunCongestionRetriesOnlyTcp() {
+        classic = true
+        oneBusyTunWriteRecoversSelectedTcpButDropsSelectedUdp()
+    }
+
+    @Test fun classicDenialAndUnsupportedBluetoothNeverAttachOrOpenTheRelay() {
+        val code = "ABCDEFGHIJKLMNOP"
+        for (mode in listOf("denied", "old", "auto", "le")) {
+            val method = if (mode == "le") Transport.CODED else Transport.CLASSIC
+            val expected = if (mode == "denied") Fault.ROUTE_DENIED else Fault.ROUTE_TRANSPORT
+            listener().use { server ->
+                val refresh: (() -> Unit)? = if (mode == "old") null else ({ error("Unexpected refresh") })
+                Transfer({ false }, { null }, { a.add("activated") }, { f, _ -> a.add(f.name) },
+                    enhanced = true, window = 42, onRouteRefresh = refresh,
+                    offers = if (mode == "auto") setOf(Transport.CLASSIC) else emptySet(),
+                    admit = { a.add("admitted"); true }).use { host ->
+                    guest(null, receiver).use { peer ->
+                        peer.bluetooth(PeerStream(Socket(server.inetAddress, server.localPort)), false, method, code)
+                        host.bluetooth(PeerStream(server.accept()), true, method, code, server.localPort)
+                        assertEquals(expected.name, b.next())
+                        assertFalse(peer.hasRoutes)
+                        assertFalse(peer.canRefreshRoutes)
+                        assertEquals(0L, peer.sample().sent)
+                    }
+                }
+                assertFalse(a.contains("activated"))
+                assertFalse(a.contains("admitted"))
+                server.soTimeout = 60
+                assertThrows(SocketTimeoutException::class.java) { server.accept().close() }
+            }
+        }
     }
 
     @Test fun directMustBeReadyBeforeActivationButNoVpnStateIsRequired() {

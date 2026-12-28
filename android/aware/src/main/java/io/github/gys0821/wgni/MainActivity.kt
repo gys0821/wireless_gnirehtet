@@ -532,7 +532,8 @@ class MainActivity : WgniActivity() {
     }
 
     private fun startLink(intent: Intent) {
-        if (BuildConfig.APP_ROUTES && host && transport == Transport.AWARE && routes.providerAllowed()) {
+        val method = transport
+        if (BuildConfig.APP_ROUTES && host && method.supportsFixedAppRoutes && routes.providerAllowed()) {
             // Confirm this exact VPN before every sharing session. A replacement
             // Network cannot inherit consent while the dialog is on screen.
             val cm = getSystemService(ConnectivityManager::class.java)
@@ -560,7 +561,7 @@ class MainActivity : WgniActivity() {
             showChooser(prompt.setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.allow) { source, _ ->
                     if (chooser !== source || !resumed || !Link.canEditAppRoutes || !host ||
-                        transport != Transport.AWARE || !routes.providerAllowed()) return@setPositiveButton
+                        transport != method || !routes.providerAllowed()) return@setPositiveButton
                     if (handle != 0L && currentVpn() != handle) {
                         Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
                         return@setPositiveButton
@@ -670,20 +671,20 @@ class MainActivity : WgniActivity() {
             }
             val requested = if (host) {
                 summary.text = providerVpnSummary(routes)
-                summary.setTextColor(getColor(if (routes.providerAllowed() && transport == Transport.AWARE)
+                summary.setTextColor(getColor(if (routes.providerAllowed() && transport.supportsFixedAppRoutes)
                     R.color.focus else R.color.secondary))
                 routes.providerAllowed()
             } else {
                 val selection = routes.readForDisplay()
                 summary.showReceiverVpn(selection)
                 if (canEditB) receiverToggle.render(quick, selection)
-                if (!running && (selection == null || (selection.enabled && transport != Transport.AWARE))) {
+                if (!running && (selection == null || (selection.enabled && !transport.supportsFixedAppRoutes))) {
                     toggle.isEnabled = false
                 }
                 selection?.enabled == true
             }
             text(R.id.app_routes_warning).visibility =
-                if (!running && requested && transport != Transport.AWARE) View.VISIBLE else View.GONE
+                if (!running && requested && !transport.supportsFixedAppRoutes) View.VISIBLE else View.GONE
         }
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(

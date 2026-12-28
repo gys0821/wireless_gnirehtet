@@ -27,6 +27,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -74,6 +75,7 @@ public final class VpnRelay implements Closeable {
 
     private final Binder binder;
     private final Consumer<byte[]> reply;
+    private final BiConsumer<byte[], Handoff> classic;
     private final Runnable failure;
     private final LongSupplier clock;
     private final ArrayDeque<Ipv4> inbox = new ArrayDeque<>();
@@ -112,6 +114,25 @@ public final class VpnRelay implements Closeable {
     }
 
     VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure, LongSupplier clock) {
+        this(binder, reply, failure, clock, null);
+    }
+
+    /** Classic only. SYN, FIN and data carry one ticket per transmission. The
+     * writer checks current() at commit and calls finish() after write or drop.
+     * ACK-only, reset and UDP replies have no retransmission timer or ticket. */
+    public static VpnRelay classic(Binder binder, BiConsumer<byte[], Handoff> output, Runnable failure) {
+        return classic(binder, output, failure, () -> System.nanoTime() / 1_000_000);
+    }
+
+    static VpnRelay classic(Binder binder, BiConsumer<byte[], Handoff> output, Runnable failure,
+                            LongSupplier clock) {
+        Objects.requireNonNull(output);
+        return new VpnRelay(binder, bytes -> output.accept(bytes, null), failure, clock, output);
+    }
+
+    private VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure, LongSupplier clock,
+                     BiConsumer<byte[], Handoff> classic) {
+        this.classic = classic;
         this.binder = Objects.requireNonNull(binder);
         this.reply = Objects.requireNonNull(reply);
         this.failure = Objects.requireNonNull(failure);
@@ -139,9 +160,50 @@ public final class VpnRelay implements Closeable {
 
     void droppedDatagram() { udpDrops++; }
 
-    void retransmit(byte[] packet) {
-        retransmissions++;
-        emit(packet.clone());
+    // The selector alone changes flows and timers. Completion can only
+    // postpone the next ACK timer, so the writer need not wake the selector.
+    public final class Handoff {
+        private final SelectionKey selection;
+        final long queuedAt = now();
+        private volatile boolean canceled;
+        private volatile long result = PENDING;
+
+        private Handoff(SelectionKey selection) {
+            this.selection = selection;
+        }
+
+        /** Includes the lifetime of the original TCP socket, even if its
+         * address and port have since been reused by a different flow. */
+        public boolean current() {
+            return !stopped && !canceled && selection.isValid() && pending()
+                    && now() < expires() && binder.valid();
+        }
+
+        public void finish(boolean sent) {
+            if (pending()) result = sent ? now() : DROPPED;
+        }
+
+        void cancel() { canceled = true; }
+        boolean pending() { return result == PENDING; }
+        long expires() { return queuedAt + LOCAL_WRITE_MS; }
+        long writtenAt() { return result; }
+    }
+
+    static final long LOCAL_WRITE_MS = 12_000;
+    static final long PENDING = Long.MIN_VALUE;
+    static final long DROPPED = Long.MIN_VALUE + 1;
+
+    Handoff handoff(SelectionKey selection) {
+        return classic == null ? null : new Handoff(selection);
+    }
+
+    void emitTcp(byte[] packet, Handoff handoff, boolean retry) {
+        if (retry) retransmissions++;
+        if (handoff == null) emit(packet.clone());
+        else {
+            checkValid();
+            classic.accept(packet.clone(), handoff);
+        }
     }
 
     // The mux may call this on the selector itself, or on the response writer.
@@ -308,7 +370,11 @@ public final class VpnRelay implements Closeable {
     // One full 60 KiB window fits in the downstream queue. Two such bursts
     // do not. Never retract data in flight when a second TCP socket arrives.
     private void updateTcpReads() {
-        int window = readPaused() ? 0 : (tcpFlows.size() == 1 ? 60 : 32) * 1024;
+        int window = tcpFlows.size() == 1 ? 60 : 32;
+        // Keep enough room for RFCOMM bursts but limit data committed to
+        // a slow radio. The mux applies an additional shared byte limit.
+        if (classic != null) window = tcpFlows.size() == 1 ? 24 : 12;
+        window = readPaused() ? 0 : window * 1024;
         if (window == downloadWindow) return;
         downloadWindow = window;
         for (Flow flow : tcpFlows.values()) ((TcpFlow) flow).interests();

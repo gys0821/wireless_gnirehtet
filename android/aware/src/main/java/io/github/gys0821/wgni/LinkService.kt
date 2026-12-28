@@ -400,13 +400,14 @@ class LinkService : VpnService() {
         watchingPackages = true
     }
 
-    // This callback belongs to one transfer, including when the same Aware
-    // network carries several successive streams. Never restore a stale editor.
+    // A live editor is scoped to one authenticated stream. Retrying a denied
+    // request requires the pinned TUN but has no active stream to refresh.
     private fun offerReceiverControl(parked: Boolean = false) {
-        if (!BuildConfig.APP_ROUTES || !resumable || transport != Transport.AWARE ||
+        if (!BuildConfig.APP_ROUTES || !resumable || !transport.supportsFixedAppRoutes ||
             direct != null || switching != null || requested != null || pendingSwitch != null ||
-            receivedOffers.isNotEmpty() || (!parked && (awareStream == null ||
-                transfer?.canRefreshRoutes != true))) return
+            receivedOffers.isNotEmpty()) return
+        if (!parked && ((transport == Transport.AWARE && awareStream == null) ||
+                transfer?.canRefreshRoutes != true)) return
         val attempt = generation
         lateinit var change: (AppRouteSelection) -> Boolean
         change = { selection ->
@@ -489,14 +490,20 @@ class LinkService : VpnService() {
             val fence = ++generation
             main.removeCallbacks(poll)
             Link.show(R.string.receiver_route_changing, false)
-            main.postDelayed({ if (current(fence)) reopenAwareStream() }, 350L)
+            main.postDelayed({ if (current(fence)) reopenRouteStream() }, 350L)
         }
         return true
     }
 
-    // Keep the selected Aware peer, B's Android TUN and the pinned sharing
-    // window. A fresh TCP connection repeats the normal route negotiation.
-    private fun reopenAwareStream() {
+    // Preserve the sharing window, session approval, timer and B's TUN. On
+    // Classic, a new RFCOMM socket must authenticate before the WG01 exchange.
+    // Keep the same authenticated device hint even if discoverability expired.
+    private fun reopenRouteStream() {
+        if (transport == Transport.CLASSIC) {
+            closeAttempt()
+            startAttempt()
+            return
+        }
         val open = awareStream ?: return
         closeAttempt(keepRoute = true, keepAware = true)
         Link.show(R.string.receiver_route_changing, host)
@@ -529,7 +536,7 @@ class LinkService : VpnService() {
         val store = AppRouteStore(this)
         try {
             if (host) {
-                if (transport == Transport.AWARE && store.providerAllowed() &&
+                if (transport.supportsFixedAppRoutes && store.providerAllowed() &&
                     intent?.hasExtra("appRouteVpnHandle") == true) {
                     val platform = checkNotNull(application as? AppRoutePlatform)
                     val session = logSession
@@ -556,7 +563,7 @@ class LinkService : VpnService() {
             }
             val selection = store.read()
             if (!selection.enabled) return true
-            if (transport != Transport.AWARE) {
+            if (!transport.supportsFixedAppRoutes) {
                 finish(Fault.ROUTE_TRANSPORT.message, Fault.ROUTE_TRANSPORT)
                 return false
             }
@@ -1765,8 +1772,9 @@ class LinkService : VpnService() {
             tunnel = tunnel,
             receiverGate = if (host) null else (application as? BuildVariant)?.receiverGate(),
             providerRoutes = providerRoutes,
-            onRouteRefresh = if (host && enhanced && network != null && awareStream != null) ({
-                main.post { if (current(attempt) && active) reopenAwareStream() }
+            onRouteRefresh = if (host && enhanced && !auto && switching == null &&
+                (transport == Transport.CLASSIC || (network != null && awareStream != null))) ({
+                main.post { if (current(attempt) && active) reopenRouteStream() }
                 Unit
             }) else null,
             receiverRoutes = receiverPolicy?.let { policy ->
@@ -1995,13 +2003,22 @@ class LinkService : VpnService() {
             endAttempt(Fault.PEER_READ.message, Fault.PEER_READ, error)
             return
         }
+        if (resumable && receiverPolicy != null && transport == Transport.CLASSIC &&
+            fault == Fault.WINDOW_CHANGED) {
+            // A different sharing session has no authority over the old TUN.
+            // Keep draining it until B explicitly reconnects or the old A returns.
+            awaitReceiverDecision(fault, error, R.string.receiver_route_window_changed)
+            return
+        }
         if (resumable && receiverPolicy != null && fault == Fault.ROUTE_POLICY) {
             awaitReceiverDecision(fault, error, R.string.receiver_route_owner)
             return
         }
         if (!host && fault in setOf(Fault.ROUTE_DENIED, Fault.ROUTE_HANDSHAKE,
                 Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT)) {
-            if (changingRoutes && resumable && receiverPolicy != null) {
+            // A replacement RFCOMM socket must negotiate the same policy even
+            // after an unplanned radio loss. Never detach the TUN on denial.
+            if ((changingRoutes || transport == Transport.CLASSIC) && resumable && receiverPolicy != null) {
                 awaitReceiverDecision(fault, error)
                 return
             }

@@ -5,4 +5,5 @@
     <string name="receiver_route_policy">Traffic paused. Check the selected apps after an update or removal, then retry.</string>
     <string name="receiver_route_owner">Traffic paused. Android could not verify socket owners. Check VPN access and retry.</string>
     <string name="receiver_route_timeout">VPN setup failed repeatedly. Check the version and sharing status on A. Retry or turn off per-app VPN.</string>
+    <string name="receiver_route_window_changed">Traffic paused. A different sharing session answered. To join it, disconnect B and start a new connection. Retry only for the original session.</string>
 </resources>

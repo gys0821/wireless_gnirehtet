@@ -104,7 +104,7 @@ class LocalRelayIntegrationTest {
         return received.socketAddress as InetSocketAddress
     }
 
-    private fun exchange(rust: Process, relayPort: Int, echo: DatagramSocket) {
+    private fun exchange(rust: Process, relayPort: Int, echo: DatagramSocket, classic: Boolean) {
         val direct = Random.nextInt(49152, 65535)
         val selected = direct + 1
         val source = BoundRoute(echo.localAddress)
@@ -115,13 +115,20 @@ class LocalRelayIntegrationTest {
         TunnelSession(failed).use { tunnel ->
             tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
             Transfer({ false }, { null }, {}, failed, enhanced = true, window = 42,
-                providerRoutes = RouteRegistry(listOf(source))).use { host ->
+                providerRoutes = RouteRegistry(listOf(source)), onRouteRefresh = {}).use { host ->
                 Transfer({ true }, { null }, {}, failed, enhanced = true,
                     tunnel = tunnel, receiverRoutes = routes).use { peer ->
                     ServerSocket(0, 1, loopback).use { listener ->
                         listener.soTimeout = 3000
-                        peer.connect(listener.localSocketAddress as InetSocketAddress) {}
-                        host.bridge(listener.accept(), relayPort)
+                        if (classic) {
+                            val outbound = Socket(loopback, listener.localPort)
+                            peer.bluetooth(PeerStream(outbound), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
+                            host.bluetooth(PeerStream(listener.accept()), true, Transport.CLASSIC,
+                                "ABCDEFGHIJKLMNOP", relayPort)
+                        } else {
+                            peer.connect(listener.localSocketAddress as InetSocketAddress) {}
+                            host.bridge(listener.accept(), relayPort)
+                        }
                     }
                     assertTrue(ready.await(3, SECONDS))
                     val ordinary = roundTrip(echo, direct)
@@ -143,7 +150,11 @@ class LocalRelayIntegrationTest {
         await { source.bound.single().isClosed && rust.sockets("udp").isEmpty() }
     }
 
-    @Test fun twoAppsReachTheSameLocalEchoThroughDistinctRelays() {
+    @Test fun twoAppsReachTheSameLocalEchoThroughDistinctRelays() = runRelays(false)
+
+    @Test fun classicWgb2KeepsTheRustAndJavaSocketsDistinct() = runRelays(true)
+
+    private fun runRelays(classic: Boolean) {
         val dir = System.getenv("GNIREHTET_LINUX")
         assumeTrue("Set GNIREHTET_LINUX to the Rust Linux release directory", !dir.isNullOrBlank())
         val local = NetworkInterface.getNetworkInterfaces().asSequence()
@@ -161,7 +172,7 @@ class LocalRelayIntegrationTest {
             assertEquals("0100007F:%04X".format(port), rust.sockets("tcp").single())
             DatagramSocket(0, checkNotNull(local)).use { echo ->
                 echo.soTimeout = 3000
-                exchange(rust, port, echo)
+                exchange(rust, port, echo, classic)
             }
         } finally {
             rust.destroy()

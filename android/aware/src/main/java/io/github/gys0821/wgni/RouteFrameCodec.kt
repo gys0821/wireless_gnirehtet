@@ -58,7 +58,6 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
     }
 
     private fun header(type: Int, ref: RouteRef) {
-        outgoing.clear()
         outgoing.put(type.toByte()).putShort(ref.id.toShort()).putInt(ref.epoch.toInt())
     }
 
@@ -67,6 +66,7 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
     fun writeState(output: DataOutputStream, ref: RouteRef, ready: Boolean): Boolean {
         if (!routes.advances(ref, ready)) return false
         if (!ready) routes.update(ref, false)
+        outgoing.clear()
         header(STATE, ref)
         outgoing.put(if (ready) 1.toByte() else 0.toByte())
         val pending = if (ready) Publication(ref) else null
@@ -82,8 +82,38 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
     }
 
     fun writeData(output: DataOutputStream, packet: ByteArray, size: Int, ref: RouteRef) {
+        outgoing.clear()
         header(DATA, ref)
         outgoing.put(packet, 0, size)
         output.write(outgoing.array(), 0, outgoing.position())
+    }
+
+    // Only called under PeerWire's write lock. Preserve a separate route
+    // envelope for every IP, including each individual pure ACK. Reuse the
+    // full-size scratch buffer so a single 65535-byte IP also fits.
+    fun writeBatch(output: DataOutputStream, batch: List<RoutedWrite>, dns: DnsMonitor?, active: () -> Boolean) {
+        for (item in batch) {
+            item.included = item.current() && permits(item.ref, item.bytes)
+            // Replies can race the write. Observe outgoing queries before
+            // commit and keep potentially blocking diagnostics out of it.
+            if (item.included) dns?.observe(item.bytes, item.bytes.size, reply = false)
+        }
+        // A later member's validation can race a change to an earlier one.
+        // No owner lookup or I/O in this pass. Check the shared approval
+        // once more after packing and immediately before output.
+        outgoing.clear()
+        for (item in batch) {
+            if (!item.included) continue
+            if (!item.current() || !permits(item.ref, item.bytes)) {
+                item.included = false
+                continue
+            }
+            header(DATA, item.ref)
+            outgoing.put(item.bytes)
+        }
+        if (outgoing.position() == 0 || !active()) return
+        output.write(outgoing.array(), 0, outgoing.position())
+        // A failed or partial output must never acknowledge any member.
+        for (item in batch) item.sent = item.included
     }
 }

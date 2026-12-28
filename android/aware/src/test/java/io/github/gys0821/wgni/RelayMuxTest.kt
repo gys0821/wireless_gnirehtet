@@ -47,7 +47,7 @@ class RelayMuxTest {
             Connector(ref, reply, failed).also { beforeOpen(); opened.add(it) }
     }
 
-    private class Fixture : Closeable {
+    private class Fixture(classic: Boolean = false) : Closeable {
         val vpnSource = Source(RouteGrant(APP_VPN_KEY, 1, 3))
         val thirdSource = Source(RouteGrant("test.tcp", 257, 1))
         val registry = RouteRegistry(listOf(vpnSource, thirdSource))
@@ -56,6 +56,7 @@ class RelayMuxTest {
         val writes = LinkedBlockingQueue<Pair<RouteRef, ByteArray>>()
         val errors = LinkedBlockingQueue<Fault>()
         @Volatile var beforeWrite: () -> Unit = {}
+        @Volatile var beforeClassic: (List<RoutedWrite>) -> Unit = {}
         val mux = RelayMux(registry, table,
             state = { ref, ready ->
                 table.update(ref, ready)
@@ -65,7 +66,12 @@ class RelayMuxTest {
                 beforeWrite()
                 current() && writes.add(ref to packet)
             },
-            failure = { fault, _ -> errors.add(fault) })
+            failure = { fault, _ -> errors.add(fault) },
+            classicBatch = if (!classic) null else { batch ->
+                beforeClassic(batch)
+                beforeWrite()
+                for (frame in batch) frame.sent = frame.current() && writes.add(frame.ref to frame.bytes)
+            })
         val direct = Connector(RouteRef(0, 1), { mux.receive(RouteRef(0, 1), it) }, {})
         lateinit var vpn: Connector
         lateinit var third: Connector
@@ -79,8 +85,8 @@ class RelayMuxTest {
     private fun <T> LinkedBlockingQueue<T>.next(): T =
         poll(3, SECONDS) ?: throw AssertionError("No event before deadline")
 
-    private fun runMux(test: Fixture.() -> Unit) {
-        Fixture().use { f ->
+    private fun runMux(classic: Boolean = false, test: Fixture.() -> Unit) {
+        Fixture(classic).use { f ->
             f.mux.start(f.direct)
             val initial = List(5) { f.states.next() }
             f.vpn = f.vpnSource.opened.next()
@@ -192,6 +198,110 @@ class RelayMuxTest {
             resume.countDown()
         }
         assertEquals(direct.ref, writes.next().first)
+    }
+
+    @Test fun classicCommitsOneBatchOfAcksOnlyAfterWritingAndSkipsExpiredTickets() = runMux(classic = true) {
+        establish(vpn, 31501)
+        val results = LinkedBlockingQueue<Pair<Int, Boolean>>()
+        val sent = LinkedBlockingQueue<Int>()
+        val pending = vpn.reply as ClassicReplies
+        var expired = false
+        holdWire {
+            repeat(8) { index ->
+                val ack = packet(31501, reply = true).apply { this[33] = 0x10 }
+                pending.offer(ack, ClassicReplies.Receipt({ index != 3 || !expired }) {
+                    results.add(index to it)
+                })
+            }
+            assertTrue(results.isEmpty())
+            beforeClassic = { batch ->
+                check(results.isEmpty())
+                expired = true
+                sent.add(batch.size)
+            }
+        }
+        assertEquals(8, sent.next())
+        assertEquals(List(8) { it to (it != 3) }, List(8) { results.next() })
+        assertEquals(7, writes.size)
+        assertTrue(writes.all { it.first == vpn.ref && it.second[33].toInt() == 0x10 })
+        assertEquals(1L, mux.discarded)
+    }
+
+    @Test fun classicRevocationDropsInFlightAndQueuedVpnButCommitsDirectInSameBatch() = runMux(classic = true) {
+        establish(vpn, 31501)
+        establish(direct, 31502)
+        val receipts = LinkedBlockingQueue<Boolean>()
+        val pending = vpn.reply as ClassicReplies
+        val started = CountDownLatch(1)
+        holdWire {
+            repeat(10) { index ->
+                pending.offer(data(31501, index), ClassicReplies.Receipt({ true }) { receipts.add(it) })
+            }
+            direct.reply(data(31502, 0))
+            beforeClassic = { batch ->
+                check(batch.any { it.ref == direct.ref } && batch.any { it.ref == vpn.ref })
+                beforeClassic = {}
+                vpnSource.change(false)
+                started.countDown()
+            }
+        }
+        assertTrue(started.await(3, SECONDS))
+        repeat(10) { assertFalse(receipts.next()) }
+        assertArrayEquals(data(31502, 0), writes.next().second)
+        assertFalse(states.next().second)
+        assertTrue(writes.isEmpty())
+        assertTrue(vpn.pressure.isEmpty())
+    }
+
+    @Test fun classicPausesEarlyAndCountsQueuedPlusWritingBytesAgainstUdpRefill() = runMux(classic = true) {
+        establish(vpn, 31501)
+        exchange(vpn, 31502, tcp = false)
+        val records = LinkedBlockingQueue<Int>()
+        holdWire {
+            repeat(8) { vpn.reply(segment(31501, it, 1500)) }
+            assertTrue(vpn.pressure.isEmpty())
+            vpn.reply(segment(31501, 8, 1500))
+            assertTrue(vpn.pressure.next())
+            vpn.reply(packet(31502, tcp = false, reply = true))
+            assertEquals(1L, mux.discarded)
+            beforeClassic = { batch -> records.add(batch.size) }
+        }
+        assertFalse(vpn.pressure.next())
+        repeat(9) { assertArrayEquals(segment(31501, it, 1500), writes.next().second) }
+        assertEquals(2, records.next())
+        assertEquals(1L, table.metrics.sample().vpn.toPeer.limited)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun classicCommitsResetBeforeCheckingLaterPacketsOnTheSameFlow() = runMux(classic = true) {
+        establish(vpn, 31501)
+        val results = LinkedBlockingQueue<Boolean>()
+        val pending = vpn.reply as ClassicReplies
+        val reset = packet(31501, reply = true).apply { this[33] = 0x14 }
+        holdWire {
+            for (packet in listOf(reset, data(31501, 1))) {
+                pending.offer(packet, ClassicReplies.Receipt({ true }) { results.add(it) })
+            }
+        }
+        assertTrue(results.next())
+        assertFalse(results.next())
+        assertArrayEquals(reset, writes.next().second)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun classicLargeRustPacketAlwaysTravelsAloneAndPreservesFlowOrder() = runMux(classic = true) {
+        establish(direct, 31502)
+        val records = LinkedBlockingQueue<Int>()
+        holdWire {
+            direct.reply(data(31502, 0))
+            direct.reply(segment(31502, 1, 65535))
+            direct.reply(data(31502, 2))
+            beforeClassic = { batch -> records.add(batch.size) }
+        }
+        assertArrayEquals(data(31502, 0), writes.next().second)
+        assertArrayEquals(segment(31502, 1, 65535), writes.next().second)
+        assertArrayEquals(data(31502, 2), writes.next().second)
+        repeat(3) { assertEquals(1, records.next()) }
     }
 
     @Test fun replyPressurePausesOnceAndResumesOnlyAtLowWater() = runMux {

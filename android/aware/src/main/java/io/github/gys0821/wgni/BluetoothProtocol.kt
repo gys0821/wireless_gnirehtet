@@ -20,6 +20,9 @@ internal object BluetoothProtocol {
     private val random = SecureRandom()
     private val codingPrefix = "WGCOD1".toByteArray()
     private val companionMarker = "WGAWR1".toByteArray()
+    // Fixed Classic only. The first six bytes remain available to the
+    // optional Aware companion, even when that feature is turned off.
+    private val classicRoutesMarker = "WGRTE1".toByteArray()
     private const val MAX_RECORD = 16384
     private const val TAG_BYTES = 16
     const val RECORD_OVERHEAD = 2 + TAG_BYTES
@@ -61,7 +64,7 @@ internal object BluetoothProtocol {
 
     fun authenticate(
         peer: PeerStream, host: Boolean, transport: Transport, code: String,
-        companion: Boolean = false
+        companion: Boolean = false, classicRoutes: Boolean = false
     ): PeerStream {
         val context = domain(transport)
         val secret = code.toByteArray()
@@ -78,6 +81,8 @@ internal object BluetoothProtocol {
         if (coded) codingPrefix.copyInto(challenge)
         val companionOffset = if (coded) codingPrefix.size else 0
         if (companion) companionMarker.copyInto(challenge, companionOffset)
+        val routing = transport == Transport.CLASSIC && classicRoutes
+        if (routing) classicRoutesMarker.copyInto(challenge, companionMarker.size)
         val local = header(host) + challenge
         peer.output.write(local)
         peer.output.flush()
@@ -105,7 +110,8 @@ internal object BluetoothProtocol {
         } else null
         val records = Records(peer)
         return PeerStream(peer.socket, records.input(key(!host)), records.output(key(host)),
-            codedHints = coded && advertised(codingPrefix, 0), companionCode = companionCode, buffered = true)
+            codedHints = coded && advertised(codingPrefix, 0), companionCode = companionCode, buffered = true,
+            classicRoutes = routing && advertised(classicRoutesMarker, companionMarker.size))
     }
 
     // Each direction has its own implicit sequence number. Only the big-endian

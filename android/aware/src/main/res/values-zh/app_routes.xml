@@ -1,6 +1,6 @@
 <resources>
     <string name="app_routes_title">按应用使用 VPN</string>
-    <string name="app_routes_aware">要按应用使用 VPN，请在两台设备上都选择 Wi-Fi Aware。自动模式和蓝牙不支持此功能。</string>
+    <string name="app_routes_aware">请在两台设备上都手动选择 Wi-Fi Aware 或都选择经典蓝牙。自动模式和低功耗蓝牙长距离模式不支持按应用使用 VPN。</string>
     <string name="app_routes_allow">允许 B 请求按应用使用 VPN</string>
     <string name="app_routes_provider_note">在 A 的外部 VPN 应用中开启分流，将此 WGNI 应用纳入 VPN，并排除 Termux。</string>
     <string name="app_routes_confirm">允许 B 使用当前 VPN 吗？共享前请核对 A 上的 VPN 应用和服务器。</string>

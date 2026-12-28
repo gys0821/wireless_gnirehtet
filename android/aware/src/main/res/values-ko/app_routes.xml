@@ -1,6 +1,6 @@
 <resources>
     <string name="app_routes_title">앱별 VPN</string>
-    <string name="app_routes_aware">앱별 VPN을 사용하려면 두 기기 모두 Wi-Fi Aware를 선택하세요. 자동과 블루투스는 지원하지 않습니다.</string>
+    <string name="app_routes_aware">앱별 VPN을 사용하려면 두 기기에서 Wi-Fi Aware 또는 블루투스 클래식 중 같은 방식을 직접 선택하세요. 자동과 장거리 블루투스 LE는 지원하지 않습니다.</string>
     <string name="app_routes_allow">B의 앱별 VPN 요청 허용</string>
     <string name="app_routes_provider_note">A의 외부 VPN에서 분할 터널링을 켜세요. 이 WGNI 앱은 포함하고 Termux는 제외하세요.</string>
     <string name="app_routes_confirm">현재 VPN을 B에 공유할까요? A의 VPN 앱과 접속 서버를 확인하세요.</string>

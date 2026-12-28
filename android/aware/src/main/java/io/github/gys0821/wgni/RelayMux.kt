@@ -12,6 +12,13 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+// Only an RFCOMM mux offers completion tracking. Keep the source's existing
+// callback contract for Aware, test routes and the standalone probe build.
+internal class ClassicReplies(val offer: (ByteArray, Receipt?) -> Unit) : (ByteArray) -> Unit {
+    class Receipt(val current: () -> Boolean, val finish: (Boolean) -> Unit)
+    override fun invoke(bytes: ByteArray) = offer(bytes, null)
+}
+
 // A's per-attempt router. Neither a blocking Rust socket nor a full VPN
 // selector queue can occupy the peer reader or the other route's writer.
 internal class RelayMux(
@@ -19,7 +26,8 @@ internal class RelayMux(
     private val routes: RouteTable,
     private val state: (RouteRef, Boolean) -> Unit,
     private val write: (ByteArray, RouteRef, () -> Boolean) -> Boolean,
-    private val failure: (Fault, Exception) -> Unit
+    private val failure: (Fault, Exception) -> Unit,
+    private val classicBatch: ((List<RoutedWrite>) -> Unit)? = null
 ) : Closeable {
     private companion object {
         const val LIMIT = 64
@@ -33,11 +41,14 @@ internal class RelayMux(
         const val DRAIN_BATCH = 16
     }
 
-    private class Reply(val key: FlowKey, val binding: RouteFlows.Binding, val bytes: ByteArray) {
+    private class Reply(
+        val key: FlowKey, val binding: RouteFlows.Binding, val bytes: ByteArray,
+        val receipt: ClassicReplies.Receipt?
+    ) {
         val started = System.nanoTime()
     }
 
-    private class Slot(val grant: RouteGrant) {
+    private class Slot(val grant: RouteGrant, val classic: Boolean) {
         @Volatile var active: RouteConnector? = null
         var watch: Closeable? = null
         @Volatile var revision = 0L
@@ -54,12 +65,15 @@ internal class RelayMux(
         var tcpPackets = 0
         var tcpBytes = 0
         var paused = false
+        private var inFlight = 0
         var finish = 0L // Only used by the shared writer.
 
         fun detach() = lock.withLock {
             val old = active
             active = null
+            if (classic) replies.forEach { it.receipt?.finish?.invoke(false) }
             replies.clear()
+            inFlight = 0
             bytes = 0
             tcpPackets = 0
             tcpBytes = 0
@@ -68,23 +82,43 @@ internal class RelayMux(
             old
         }
 
-        fun take(): Reply? = lock.withLock {
-            val item = replies.removeFirstOrNull() ?: return null
-            bytes -= item.bytes.size
+        fun cost(item: Reply) = item.bytes.size + if (classic) RouteFrameCodec.HEADER else 0
+
+        fun take(room: Int = Int.MAX_VALUE): Reply? = lock.withLock {
+            val item = replies.firstOrNull() ?: return null
+            if (item.bytes.size + RouteFrameCodec.HEADER > room) return null
+            replies.removeFirst()
+            bytes -= cost(item)
             if (item.key.protocol == 6) {
                 tcpPackets--
                 tcpBytes -= item.bytes.size
             }
+            if (classic) inFlight += cost(item) else resume()
+            if (grant.id == 0) space.signal()
+            item
+        }
+
+        fun atLimit(high: Int) = if (classic) bytes + inFlight >= high else tcpBytes >= HIGH_BYTES
+        fun canRefill(item: Reply, high: Int) = replies.size < MIXED_LOW &&
+            (!classic || bytes + inFlight + cost(item) <= high / 2)
+
+        fun completed(item: Reply, high: Int) = lock.withLock {
+            if (active?.ref != item.binding.ref) return
+            inFlight -= cost(item)
+            if (bytes + inFlight <= high / 2) resume()
+        }
+
+        private fun resume() {
             if (paused && replies.size <= MIXED_LOW && tcpPackets <= LOW_PACKETS && tcpBytes <= LOW_BYTES) {
                 paused = false
                 (active as? FlowControlledRoute)?.setReadPaused(false)
             }
-            if (grant.id == 0) space.signal()
-            item
         }
     }
 
-    private val slots = routes.grants.associate { it.id to Slot(it) }
+    private var recordLimit = RoutedWrite.MAX_BYTES
+    @Volatile private var classicHigh = 12 * 1024
+    private val slots = routes.grants.associate { it.id to Slot(it, classicBatch != null) }
     private val order = slots.values.toList()
     private val flows = routes.flows
     private val drops = AtomicLong()
@@ -161,7 +195,9 @@ internal class RelayMux(
         synchronized(this) { if (closed || slot.revision != revision) return }
         val broken = AtomicBoolean()
         val connector = try {
-            source.open(ref, { reply -> receive(ref, reply) }, {
+            val respond: (ByteArray) -> Unit = if (classicBatch == null) { bytes -> receive(ref, bytes) }
+                else ClassicReplies { bytes, receipt -> offer(ref, bytes, receipt) }
+            source.open(ref, respond, {
                 broken.set(true)
                 disable(slot, ref)
             })
@@ -264,7 +300,9 @@ internal class RelayMux(
     }
 
     // Both relays transfer ownership of the exact-length array to the mux.
-    fun receive(ref: RouteRef, packet: ByteArray) {
+    fun receive(ref: RouteRef, packet: ByteArray) = offer(ref, packet, null)
+
+    private fun offer(ref: RouteRef, packet: ByteArray, receipt: ClassicReplies.Receipt?) {
         val slot = slots[ref.id]
         val key = FlowKey.parse(packet, packet.size, reply = true)
         val binding = key?.let(flows::current)
@@ -272,15 +310,17 @@ internal class RelayMux(
         if (closed || slot?.active?.ref != ref || key == null || binding == null ||
             binding.ref != ref || !routes.permits(ref, key.protocol)) {
             reject(meter)
+            receipt?.finish?.invoke(false)
             return
         }
-        if (enqueue(slot, Reply(key, binding, packet), meter)) drain()
+        if (enqueue(slot, Reply(key, binding, packet, receipt), meter)) drain()
+        else receipt?.finish?.invoke(false)
     }
 
     private fun current(slot: Slot, item: Reply): Boolean {
         val ref = item.binding.ref
         return !closed && slot.active?.ref == ref && flows.current(item.key) === item.binding &&
-            routes.permits(ref, item.key.protocol)
+            routes.permits(ref, item.key.protocol) && item.receipt?.current?.invoke() != false
     }
 
     private fun enqueue(slot: Slot, item: Reply, meter: PacketMetrics): Boolean = slot.lock.withLock {
@@ -305,7 +345,7 @@ internal class RelayMux(
         }
         // UDP sockets remain readable while TCP is paused. Leave room for
         // recovery instead of letting datagrams refill every drained slot.
-        if (slot.paused && item.key.protocol == 17 && slot.replies.size >= MIXED_LOW) {
+        if (slot.paused && item.key.protocol == 17 && !slot.canRefill(item, classicHigh)) {
             overflow(meter, slot.replies.size)
             return false
         }
@@ -314,10 +354,10 @@ internal class RelayMux(
             slot.tcpBytes += item.bytes.size
         }
         slot.replies.addLast(item)
-        slot.bytes += item.bytes.size
+        slot.bytes += slot.cost(item)
         meter.queued(slot.replies.size)
         if (slot.grant.id != 0 && !slot.paused &&
-            (slot.tcpPackets >= HIGH_PACKETS || slot.tcpBytes >= HIGH_BYTES || slot.replies.size >= MIXED_HIGH)) {
+            (slot.tcpPackets >= HIGH_PACKETS || slot.atLimit(classicHigh) || slot.replies.size >= MIXED_HIGH)) {
             (slot.active as? FlowControlledRoute)?.let {
                 slot.paused = true
                 meter.paused()
@@ -339,6 +379,54 @@ internal class RelayMux(
         return best
     }
 
+    // Gather only complete, already queued frames. Never wait for a second
+    // ACK or hold a slot lock during a Bluetooth write. Charge packet turns as
+    // we select them, but commit flow state and tickets only after the write.
+    private fun sendClassic(batch: (List<RoutedWrite>) -> Unit) {
+        val packets = ArrayList<RoutedWrite>(8)
+        val items = ArrayList<Reply>(8)
+        var room = recordLimit
+        do {
+            val slot = nextSlot() ?: break
+            val item = slot.take(if (items.isEmpty()) Int.MAX_VALUE else room) ?: break
+            val ref = item.binding.ref
+            routes.metrics.toPeer(ref).waited(System.nanoTime() - item.started)
+            items.add(item)
+            packets.add(RoutedWrite(item.bytes, ref) { current(slot, item) })
+            virtualTime = maxOf(virtualTime, slot.finish)
+            slot.finish = virtualTime + maxOf(1024, item.bytes.size)
+            room -= item.bytes.size + RouteFrameCodec.HEADER
+            // Commit a reset before checking any later reply against the
+            // same binding. The reset can retire it at the end of this write.
+            if (item.key.resets(item.bytes)) break
+        } while (room > 0 && items.size < 8 && writer.queue.isEmpty())
+        if (items.isEmpty()) return
+        try {
+            val start = System.nanoTime()
+            batch(packets)
+            val elapsed = (System.nanoTime() - start) / 1_000_000
+            var written = 0
+            for (frame in packets) if (frame.sent) written += frame.bytes.size + RouteFrameCodec.HEADER
+            // Use completed bulk writes as a pressure hint. Aim for a 32 ms
+            // record and at most about 250 ms queued behind a slow writer.
+            // Shrink immediately but recover gradually after buffered writes.
+            if (written >= 512) {
+                val rate = written / elapsed.coerceIn(1L, 60_000L).toInt()
+                recordLimit = (rate * 32).coerceIn(512, minOf(recordLimit + 512, RoutedWrite.MAX_BYTES))
+                classicHigh = (rate * 250).coerceIn(3072, minOf(classicHigh + 1024, 24 * 1024))
+            }
+        } finally {
+            for (i in items.indices) {
+                val item = items[i]
+                val frame = packets[i]
+                item.receipt?.finish?.invoke(frame.sent)
+                slots.getValue(frame.ref.id).completed(item, classicHigh)
+                if (frame.sent) flows.observe(item.key, item.binding, item.bytes, reply = true)
+                else reject(routes.metrics.toPeer(frame.ref))
+            }
+        }
+    }
+
     private fun drain() {
         if (!draining.compareAndSet(false, true)) return
         schedule {
@@ -347,6 +435,11 @@ internal class RelayMux(
                 // is a route transition, so let it run after the current frame.
                 repeat(DRAIN_BATCH) {
                     if (closed || writer.queue.isNotEmpty()) return@schedule
+                    if (classicBatch != null) {
+                        if (order.none { it.bytes != 0 }) return@schedule
+                        sendClassic(classicBatch)
+                        return@repeat
+                    }
                     val slot = nextSlot() ?: return@schedule
                     val item = slot.take() ?: return@repeat
                     val meter = routes.metrics.toPeer(item.binding.ref)

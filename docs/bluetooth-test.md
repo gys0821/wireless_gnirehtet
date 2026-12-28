@@ -4,7 +4,7 @@
 
 ## 준비
 
-1. Android 11 이상인 두 기기에 같은 WGNI Aware 0.7.0 APK(버전 코드 28)를 설치합니다. 자동 전환과 블루투스 시험은 B의 [앱별 VPN](per-app-vpn.ko.md)을 끈 상태로 진행합니다. [0.6.1 기준 빌드](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8)와 비교하려면 업데이트 전에 같은 두 기기에서 기준 빌드를 시험하거나, 앱 ID가 다른 빌드를 별도로 설치합니다. 시험마다 버전과 커밋을 기록합니다. 기본 화면에서 **로그**, **진단**, **설정**이 순서대로 표시되는지 확인합니다. **로그**에서는 지난 연결 기록을, **진단**에서는 실시간 상태와 인터넷 검사 기능을 확인합니다.
+1. Android 11 이상인 두 기기에 같은 WGNI Aware 0.7.0 APK(버전 코드 29)를 설치합니다. 일반 연결을 비교할 때는 B의 [앱별 VPN](per-app-vpn.ko.md)을 끕니다. 아래의 고정 클래식 경로 시험에서만 켭니다. [0.6.1 기준 빌드](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8)와 비교하려면 업데이트 전에 같은 두 기기에서 기준 빌드를 시험하거나, 앱 ID가 다른 빌드를 별도로 설치합니다. 시험마다 버전과 커밋을 기록합니다. 기본 화면에서 **로그**, **진단**, **설정**이 순서대로 표시되는지 확인합니다. **로그**에서는 지난 연결 기록을, **진단**에서는 실시간 상태와 인터넷 검사 기능을 확인합니다.
 2. **A · 제공 기기**에서 WGNI의 기본 네트워크로 인터넷 연결이 확인된 모바일 데이터나 인터넷을 지원하는 VPN을 사용합니다. Wi-Fi만으로는 공유할 수 없습니다. 기존 전체 VPN 공유를 시험할 때는 외부 VPN에 WGNI Aware와 Termux를 모두 포함합니다. 처음 설치할 때는 `wgni-aware-0.7.0.zip`을 Termux 홈 폴더에 풀고 `bash "$HOME/wgni-0.7.0/relay.sh"`를 실행합니다. 기존 0.5.0, 0.6.0, 0.6.1 또는 0.6.2 릴레이를 사용하면 경로에 해당 버전의 폴더명을 쓰세요. **B · 수신 기기**의 모바일 데이터와 다른 VPN을 끕니다. 세 방식을 모두 시험할 때에는 양쪽 기기에서 Wi-Fi와 블루투스를 켜고 B의 Wi-Fi 공유기 연결은 해제합니다.
 3. 두 기기를 가까이 두고 블루투스를 켭니다. Android 12 이상에서는 요청 시 근처 기기 권한을 허용합니다. Android 11의 B에서는 정확한 위치 권한과 위치 기능을 켭니다. A가 역방향 탐색을 하려면 A에도 같은 설정이 필요합니다. Wi-Fi Aware를 쓰는 Android 11·12 기기는 위치 권한과 위치 기능이 필요합니다. A에서 **자동 · B가 선택**을 유지하고 B에서 사용할 통신 방식을 고릅니다. 첫 시험에는 서로 페어링한 적이 없는 기기 두 대를 권장합니다.
 4. 이전 버전에 코드 방식 선택이 있으면 **고정 코드**를 고릅니다. 처음 설정할 때 A에서 **코드 설정 → 자동 생성 → 저장**을 누르고 **보기**로 16자리 코드를 확인합니다. B에서 **코드 설정**을 눌러 같은 코드를 입력하고 **저장**합니다. 이후에는 A에서 **연결 허용**, B에서 **연결**을 누릅니다.
@@ -12,6 +12,15 @@
 기존 앱을 업데이트하려면 앱 ID와 서명 키가 같아야 합니다. GitHub Actions에서 받은 **WGNI LR Test**는 빌드마다 앱 ID가 달라 별도로 설치됩니다. 두 기기에서 기존 앱의 공유와 연결을 종료하고 테스트 앱에 권한과 고정 코드를 다시 설정하세요.
 
 **A의 VPN을 공유할 때**는 WGNI와 Termux를 모두 VPN 적용 대상에 포함하세요. 분할 터널링 설정에 따라 릴레이가 VPN을 거치지 않을 수 있습니다. B에서 예상한 공인 IP가 보이는지 또는 접근 권한이 있는 내부 사이트가 열리는지 확인하세요. B는 Termux가 접근할 수 있는 내부망에도 접속할 수 있으므로 신뢰하는 기기에만 코드를 알려 주세요. Wi-Fi를 끄는 전환 시험에서는 A의 VPN이 모바일 데이터를 사용하도록 하세요.
+
+## 고정 클래식 앱별 VPN 확인
+
+1. 두 기기에 빌드 29를 설치하고 모두 **블루투스 클래식**을 직접 선택합니다. 먼저 Wi-Fi Aware 제어 연결을 끄고 B의 모바일 데이터와 다른 인터넷 경로를 해제합니다.
+2. A의 외부 VPN에 WGNI Aware를 포함하고 Termux를 제외합니다. [앱별 VPN 설정](per-app-vpn.ko.md)에 따라 공유를 허용하고 B에서 브라우저 X만 선택합니다.
+3. 같은 IPv4 확인 사이트에 X와 일반 브라우저 Y로 새로 접속합니다. 두 출구가 다른지, A에서 확인한 VPN 및 일반 출구와 각각 일치하는지 확인합니다.
+4. Y에서 전송을 계속하면서 A의 외부 VPN만 끕니다. X의 새 요청은 실패하고 Y는 유지되어야 합니다. VPN이 돌아오면 A의 자동 재승인과 X의 새 연결을 확인합니다. X가 일반 출구로 나가면 실패입니다.
+5. B에서 앱 목록을 바꾸고, 앱별 VPN을 끈 뒤 다시 켭니다. 목록만 바꾸면 기존 연결을 유지합니다. 켜고 끌 때는 B의 WGNI VPN을 유지한 채 클래식 소켓을 다시 인증합니다. A의 승인이 없으면 B가 임의로 일반망을 선택해서는 안 됩니다.
+6. 제어 연결 사용, 저장한 기기, 역방향 연결도 각각 반복합니다. 복구 중 상대 공유가 바뀌면 이전 TUN으로 새 공유에 자동 진입하지 않는지 확인합니다. 같은 거리에서 앱별 VPN을 끈 경우와 전송률, 첫 응답 시간, 만료·재전송 횟수를 비교합니다.
 
 ## B 앱의 오프라인 표시 확인
 
@@ -157,7 +166,7 @@ B는 약 5초마다 진단용 RSSI를 읽습니다. 전송이 막히면 측정�
 
 ## English checklist
 
-1. Install the same WGNI Aware 0.7.0 APK (version code 28) on both devices and [start the relay on A](../README.md#install-or-update). Turn off per-app VPN on B for Bluetooth and Auto. Use validated mobile data or an internet-capable default VPN on A. For VPN sharing, include WGNI and Termux and verify the route from B. Disable B’s mobile data and disconnect B from Wi-Fi access points. Enable both radios for switching tests. Save the [same fixed code](../README.md#fixed-code) on both devices.
+1. Install the same WGNI Aware 0.7.0 APK (version code 29) on both devices and [start the relay on A](../README.md#install-or-update). Turn off per-app VPN on B for the standard tests. Enable it for the fixed Classic checks below. Use validated mobile data or an internet-capable default VPN on A. For VPN sharing, include WGNI and Termux and verify the route from B. Disable B’s mobile data and disconnect B from Wi-Fi access points. Enable both radios for switching tests. Save the [same fixed code](../README.md#fixed-code) on both devices.
 2. Start with two unpaired devices on the same build. Set A to **Auto · B chooses** and tap **Allow connections**. On B, connect and use **Switch connection method** to move between the offered methods. Verify that the VPN remains open and a sharing timer continues to count down. Follow [Connect the devices](../README.md#connect-the-devices) for each method. Allow temporary Classic visibility on A. Verify that B discovers A without a device picker. After A’s visibility expires, allow B to be visible and check that a reverse connection works without touching A. See the [reverse test checklist](aware-test.md#10-test-classic-discovery-and-switching). Check RFCOMM for Classic and LE L2CAP CoC for Long Range in **Diagnostics**. B should show the initial bidirectional LE Coded check.
 3. Open a new HTTPS page on B. Compare traffic, DNS and peer activity. Optionally approve [Check internet](../README.md#connection-log) on each device. Verify that a mismatched code prevents access.
 4. Toggle Bluetooth on B and check reconnection to the same session. Test a deliberate stop and timer expiry separately. Compare **Log** on both devices and verify that the exported text includes the method and omits secrets, device addresses and aliases.
@@ -170,3 +179,8 @@ B는 약 5초마다 진단용 RSSI를 읽습니다. 전송이 막히면 측정�
 11. Follow the [saved device and automatic switching tests](aware-test.md#10-test-classic-discovery-and-switching). Verify that B can move between Wi-Fi Aware and Classic after a disconnect and that a manual cancellation takes priority.
 12. On Long Range, check A’s **TCP ACKs sent** during uploads and B’s during downloads. Then run both for at least 30 seconds on separate TCP connections. Record **Prioritized**, local P95/P99 and maximum delay on both phones in **Diagnostics** and **Log**. A zero priority count is normal if no ACKs passed older traffic. Compare file hashes, throughput, first-response times and stalls at the same distance before and after the change. Reconnect to check that counters reset. Classic and Wi-Fi Aware should omit Long Range ACK delay.
 13. On Long Range, send matching UDP DNS queries from different ports on B to the same configured resolver one second apart before the first reply. Check that both receive answers from one upstream request. Verify that the remaining TTL decreases, then check that a new request goes upstream after expiry, when using a different resolver and after switching away and back.
+
+
+### Classic per-app VPN
+
+Use build 29 and select **Bluetooth Classic** manually on both devices. Repeat the [exit, loss and recovery checks](aware-test.md#12-test-per-app-vpn) over Classic. Keep the Aware control link off first, then repeat with it enabled. Verify normal and reverse connections, saved devices, changes to the active list and switching per-app VPN on and off from B. Compare throughput and latency at the same distance. A lost VPN must block selected apps while ordinary apps can still use Termux.

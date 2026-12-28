@@ -19,6 +19,7 @@ import org.junit.Test
 
 class RouteRefreshTest {
     private val tun = TestTun()
+    private var classic = false
     private val events = LinkedBlockingQueue<String>()
     private val selected = LinkedBlockingQueue<ByteArray>()
     private val failures = LinkedBlockingQueue<Fault>()
@@ -60,17 +61,24 @@ class RouteRefreshTest {
         val receiver = if (!routed) null else ReceiverRoutes(RoutePolicy(mapOf(10001 to APP_VPN_KEY)),
             { _, _, _ -> 10001 }, nanoTime = { 0L }) { if (it) allowed.countDown() }
         val host = Transfer({ false }, { null }, ready::countDown, { fault, _ -> failures.add(fault) },
-            enhanced = true, window = 71, providerRoutes = registry, onRouteRefresh = { events.add("refresh") })
+            enhanced = true, allowCompanion = true, window = 71, providerRoutes = registry, onRouteRefresh = { events.add("refresh") })
         val peer = Transfer({ true }, { error("TUN was replaced") }, ready::countDown,
             { fault, _ -> failures.add(fault) }, enhanced = true, window = 71,
-            tunnel = tunnel, receiverRoutes = receiver)
+            allowCompanion = true, tunnel = tunnel, receiverRoutes = receiver)
         host.use {
             peer.use {
                 assertFalse(peer.canRefreshRoutes)
                 assertFalse(peer.requestRouteRefresh())
                 listener().use { server ->
-                    peer.connect(server.localSocketAddress as InetSocketAddress) {}
-                    host.bridge(server.accept(), server.localPort)
+                    if (classic) {
+                        val socket = Socket(server.inetAddress, server.localPort)
+                        peer.bluetooth(PeerStream(socket), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
+                        host.bluetooth(PeerStream(server.accept()), true, Transport.CLASSIC,
+                            "ABCDEFGHIJKLMNOP", server.localPort)
+                    } else {
+                        peer.connect(server.localSocketAddress as InetSocketAddress) {}
+                        host.bridge(server.accept(), server.localPort)
+                    }
                     server.accept().use { relay ->
                         relay.soTimeout = 3000
                         DataOutputStream(relay.getOutputStream()).writeInt(0)
@@ -78,6 +86,7 @@ class RouteRefreshTest {
                         if (routed) assertTrue(allowed.await(3, SECONDS))
                         assertFalse(host.canRefreshRoutes)
                         assertFalse(host.requestRouteRefresh())
+                        if (classic) assertNotNull(peer.companionCode)
                         assertTrue(peer.canRefreshRoutes)
                         assertEquals(routed, host.hasRoutes)
                         assertEquals(routed, peer.hasRoutes)
@@ -99,7 +108,14 @@ class RouteRefreshTest {
         assertTrue(failures.toString(), failures.isEmpty())
     }
 
-    @Test fun ordinaryToSelectedToOrdinaryReusesTheTunnelAndRetiresTheOldRelay() {
+    @Test fun ordinaryToSelectedToOrdinaryReusesTheTunnelAndRetiresTheOldRelay() = cycle()
+
+    @Test fun fixedClassicRefreshKeepsTunAndCompanionSupportAcrossFreshStreams() {
+        classic = true
+        cycle()
+    }
+
+    private fun cycle() {
         TunnelSession { fault, _ -> failures.add(fault) }.use { tunnel ->
             tunnel.attempt().use { it.attach({ tun }) { _, _ -> } }
             RouteRegistry(listOf(source)).use { registry ->

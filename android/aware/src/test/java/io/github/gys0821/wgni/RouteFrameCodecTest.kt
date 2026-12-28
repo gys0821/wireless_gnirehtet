@@ -43,6 +43,79 @@ class RouteFrameCodecTest {
         this[25] = (n - 20).toByte()
     }
 
+    @Test fun classicBatchSkipsOnlyInvalidEntriesAndRejectsOversizedGroups() {
+        val output = ByteArrayOutputStream()
+        val routes = table().apply { update(direct, true); update(vpn, true) }
+        val peer = PeerStream(Closeable {}, byteArrayOf().inputStream(), output, classicRoutes = true)
+        PeerWire(peer, {}, { throw it }, routes = routes).use { sender ->
+            sender.start()
+            val group = listOf(RoutedWrite(ip(), direct) { true }, RoutedWrite(ip(), vpn) { false },
+                RoutedWrite(ip(), RouteRef(0, 2)) { true }, RoutedWrite(ip(29), vpn) { true })
+            sender.writeClassicBatch(group)
+            assertEquals(listOf(true, false, false, true), group.map { it.sent })
+            val oversized = RoutedWrite(ip(65535), vpn) { true }
+            val tail = RoutedWrite(ip(), direct) { true }
+            assertThrows(IOException::class.java) { sender.writeClassicBatch(listOf(oversized, tail)) }
+            assertFalse(oversized.sent)
+            sender.writeClassicBatch(listOf(oversized))
+            assertTrue(oversized.sent)
+            routes.update(RouteRef(1, 2), false)
+            val retired = RoutedWrite(ip(), vpn) { true }
+            sender.writeClassicBatch(listOf(retired, tail))
+            assertFalse(retired.sent)
+            assertTrue(tail.sent)
+        }
+        val buffer = ByteArray(65535)
+        val live = table().apply { update(direct, true); update(vpn, true) }
+        wire(output.toByteArray() + stop, routes = live).use { reader ->
+            for ((ref, n) in listOf(direct to 28, vpn to 29, vpn to 65535, direct to 28)) {
+                assertEquals(n, reader.read(buffer))
+                assertEquals(ref, reader.readRoute)
+                assertArrayEquals(ip(n), buffer.copyOf(n))
+            }
+            assertEquals(-1, reader.read(buffer))
+        }
+    }
+
+    @Test fun classicRechecksEarlyMembersAndTheWholePolicyBeforeCommit() {
+        val output = ByteArrayOutputStream()
+        val routes = table().apply { update(direct, true); update(vpn, true) }
+        val peer = PeerStream(Closeable {}, byteArrayOf().inputStream(), output, classicRoutes = true)
+        PeerWire(peer, {}, { throw it }, routes = routes).use { sender ->
+            sender.start()
+            var allowed = true
+            val first = RoutedWrite(ip(), direct) { allowed }
+            val second = RoutedWrite(ip(), vpn) { allowed = false; true }
+            sender.writeClassicBatch(listOf(first, second))
+            assertFalse(first.sent)
+            assertTrue(second.sent)
+            assertArrayEquals(data + ip(), output.toByteArray())
+            output.reset()
+            var current = true
+            val pending = RoutedWrite(ip(), direct) { current = false; true }
+            sender.writeClassicBatch(listOf(pending)) { current }
+            assertFalse(pending.sent)
+            assertEquals(0, output.size())
+        }
+    }
+
+    @Test fun classicFailedWriteCannotAcknowledgeAnyMember() {
+        val broken = object : OutputStream() {
+            override fun write(b: Int) = throw IOException("RFCOMM disconnected")
+        }
+        val routes = table().apply { update(direct, true); update(vpn, true) }
+        val peer = PeerStream(Closeable {}, byteArrayOf().inputStream(), broken, classicRoutes = true)
+        PeerWire(peer, {}, { throw it }, routes = routes).use { sender ->
+            sender.start()
+            val writes = listOf(RoutedWrite(ip(), direct) { true }, RoutedWrite(ip(), vpn) { true })
+            assertThrows(IOException::class.java) { sender.writeClassicBatch(writes) }
+            assertTrue(writes.none { it.sent })
+        }
+        wire(routes = routes).use { aware ->
+            assertThrows(IOException::class.java) { aware.writeClassicBatch(listOf(RoutedWrite(ip(), vpn) { true })) }
+        }
+    }
+
     @Test fun maximumIpAndUnsignedFieldsSurviveBothDirections() {
         val extra = RouteRef(65534, 0xffff_ffffL)
         val packet = ip(65535).apply {

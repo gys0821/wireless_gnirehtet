@@ -17,7 +17,7 @@ import kotlin.concurrent.withLock
 // The service bounds Bluetooth setup by closing the socket on timeout.
 internal class PeerStream(
     val socket: Closeable, input: InputStream, output: OutputStream, val codedHints: Boolean = false,
-    val companionCode: String? = null, val buffered: Boolean = false
+    val companionCode: String? = null, val buffered: Boolean = false, val classicRoutes: Boolean = false
 ) {
     constructor(socket: Socket) : this(socket, socket.getInputStream(), socket.getOutputStream())
     val input = DataInputStream(input)
@@ -102,8 +102,8 @@ internal class PeerWire(
     private val input = if (peer.buffered) peer.input else DataInputStream(peer.input.buffered())
     private val output = peer.output
     private val codec = routes?.let(::RouteFrameCodec)
-    private val refreshable = fixedAware && !coded && offers.isEmpty() && !peer.codedHints &&
-        peer.companionCode == null
+    private val refreshable = !coded && offers.isEmpty() && !peer.codedHints &&
+        (peer.classicRoutes || (fixedAware && peer.companionCode == null))
     // Sole reader only. Copy this alongside the IP bytes before the next read.
     var readRoute: RouteRef? = null
         private set
@@ -384,6 +384,24 @@ internal class PeerWire(
             if (!stillCurrent() || !codec.permits(ref, buf)) return -1
             codec.writeData(output, buf, n, ref)
             return n
+        }
+    }
+
+    // One fair-lock turn per bounded Classic record. No untagged IP may be
+    // injected here, even when every packet happens to use the same route.
+    fun writeClassicBatch(
+        batch: List<RoutedWrite>, dns: DnsMonitor? = null, active: () -> Boolean = { true }
+    ) {
+        if (!peer.classicRoutes || codec == null) throw IOException("Unexpected Classic routes")
+        var total = 0
+        for (item in batch) {
+            validate(item.bytes, item.bytes.size)
+            total += RouteFrameCodec.HEADER + item.bytes.size
+            if (batch.size > 1 && total > RoutedWrite.MAX_BYTES) throw IOException("Oversized route batch")
+        }
+        writeLock.withLock {
+            if (state != State.OPEN || !active()) return
+            codec.writeBatch(output, batch, dns) { state == State.OPEN && active() }
         }
     }
 

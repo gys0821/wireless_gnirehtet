@@ -1,7 +1,9 @@
 package io.github.gys0821.wgni
 
 import java.io.Closeable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -12,7 +14,8 @@ internal class FlowClassifier(
     private val routes: RouteTable,
     private val write: (ByteArray, RouteRef, () -> Boolean) -> Boolean,
     private val failed: (Fault, Exception) -> Unit,
-    private val nanoTime: () -> Long = receiver.nanoTime
+    private val nanoTime: () -> Long = receiver.nanoTime,
+    classicBatch: ((List<RoutedWrite>) -> Unit)? = null
 ) : Closeable {
     private companion object {
         const val MAX_PACKETS = 256
@@ -21,6 +24,7 @@ internal class FlowClassifier(
         const val NORMAL = 16
         const val UDP_BURST = 32
         const val DEADLINE_NS = 100_000_000L
+        const val CLASSIC_MAX_AGE_NS = 2_000_000_000L
     }
 
     private class Lane(var packets: Int = 0, var bytes: Int = 0)
@@ -28,15 +32,22 @@ internal class FlowClassifier(
     private val packetBudget = RouteBudget(MAX_PACKETS, lanes.size, openingReserve = 8)
     private val byteBudget = RouteBudget(MAX_BYTES, lanes.size, openingReserve = 12 * 1024)
     @Volatile private var policy = receiver.policy
+    // One identity spans every packet selected for a Classic record. Taking
+    // it again at the commit point also catches suspend/resume of this policy.
+    val currentApproval get() = policy.approval
     private val lookupFailures = AtomicInteger()
     private class Pending(
         val key: FlowKey, val data: ByteArray, val policy: RoutePolicy,
         val start: Long, val uid: Int, val ref: RouteRef,
-        val retransmission: RouteFlows.Binding?
+        val retransmission: RouteFlows.Binding?, val approval: Any
     ) {
         val enqueued = System.nanoTime()
         var cancelled = false
+        var checked = start
+        var checks = 0
+        var staged: RouteFlows.Binding? = null
     }
+    private val classic = classicBatch?.let { Classic(it) }
     private val writer = Executors.newSingleThreadExecutor { Thread(it, "WGNI app packets") }
     private val queues = HashMap<FlowKey, ArrayDeque<Pending>>()
     private val turns = ArrayDeque<Pending>()
@@ -89,7 +100,7 @@ internal class FlowClassifier(
             queue.forEach {
                 // A successful handoff can race this change before the writer
                 // returns. Free its slot now but let advance report its result.
-                if (it !== inFlight) {
+                if (it !== inFlight && it.staged == null) {
                     routes.metrics.toPeer(it.ref).rejected()
                     rejected++
                 }
@@ -106,7 +117,8 @@ internal class FlowClassifier(
     fun submit(packet: ByteArray, size: Int) {
         if (closed) return
         val snapshot = policy
-        if (!snapshot.usable) {
+        val approval = snapshot.approval
+        if (approval == null) {
             routes.metrics.toPeer(null).rejected()
             drops.incrementAndGet()
             return
@@ -140,7 +152,7 @@ internal class FlowClassifier(
             }
             uid
         } else null
-        enqueue(key, packet, size, ready, start, owner, snapshot, existing)
+        enqueue(key, packet, size, ready, start, owner, snapshot, existing, approval)
     }
 
     // Retire an earlier connection before the lookup, even if this SYN
@@ -195,7 +207,7 @@ internal class FlowClassifier(
     @Synchronized private fun enqueue(
         key: FlowKey, packet: ByteArray, size: Int,
         ready: Map<String, RouteRef>, start: Long, owner: Int?, snapshot: RoutePolicy,
-        retransmission: RouteFlows.Binding?
+        retransmission: RouteFlows.Binding?, approval: Any
     ) {
         if (closed) return
         val queue = queues[key]
@@ -206,7 +218,7 @@ internal class FlowClassifier(
         val udp = key.protocol == 17
         // Observe owner changes even if the new UID's route is blocked.
         // A new UDP flow may have pending packets but no binding yet.
-        val valid = snapshot === policy && snapshot.usable
+        val valid = snapshot === policy && snapshot.approval === approval
         val conflict = valid && udp && uid != null &&
             (!flows.checkUdpOwner(key, uid) || (last != null && (last.uid != uid || last.ref != ref)))
         if (conflict) queue?.forEach { it.cancelled = true }
@@ -241,17 +253,22 @@ internal class FlowClassifier(
             discardReset(key, packet, queue)
             return
         }
-        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, retransmission)
+        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, retransmission, approval)
         account(entry, 1)
         routes.metrics.toPeer(ref).queued(depth + 1)
         if (queue == null) {
             queues[key] = ArrayDeque<Pending>(1).apply { addLast(entry) }
             turns.addLast(entry)
-            if (!draining) {
-                draining = true
-                writer.execute(drain)
-            }
+            wake()
         } else queue.addLast(entry)
+    }
+
+    // Called under the classifier lock, also by Classic ownership completions.
+    private fun wake() {
+        if (!closed && !draining) {
+            draining = true
+            writer.execute(drain)
+        }
     }
 
     // A reset that will not reach the writer must still retire the old flow.
@@ -265,9 +282,13 @@ internal class FlowClassifier(
         if (key.protocol == 6) flows.current(key)?.let { flows.remove(key, it) }
     }
 
-    @Synchronized private fun live(item: Pending) =
-        !closed && !item.cancelled && item.policy === policy && item.policy.usable &&
-            nanoTime() - item.start < DEADLINE_NS
+    private fun eligible(item: Pending) = !closed && !item.cancelled &&
+        item.policy === policy && item.policy.approval === item.approval
+
+    private fun expired(item: Pending, now: Long) =
+        now - item.checked >= DEADLINE_NS || (classic != null && now - item.start >= CLASSIC_MAX_AGE_NS)
+
+    @Synchronized private fun live(item: Pending) = eligible(item) && !expired(item, nanoTime())
 
     @Synchronized private fun advance(item: Pending, metrics: PacketMetrics, sent: Boolean) {
         inFlight = null
@@ -282,25 +303,33 @@ internal class FlowClassifier(
         val queue = queues[key] ?: return
         if (queue.first() !== item) return
         if (!sent) {
-            if (nanoTime() - item.start >= DEADLINE_NS) metrics.expired() else metrics.rejected()
+            if (expired(item, nanoTime())) metrics.expired() else metrics.rejected()
             drops.incrementAndGet()
             if (key.resets(item.data)) forgetTcp(key)
         }
         account(queue.removeFirst(), -1)
         // A replacement SYN may already be waiting behind the old run.
-        while (queue.firstOrNull()?.cancelled == true) {
+        while (queue.firstOrNull()?.let { it.cancelled && it.staged == null } == true) {
             metrics.rejected()
             drops.incrementAndGet()
             account(queue.removeFirst(), -1)
         }
         val next = queue.firstOrNull()
-        if (next == null) queues.remove(key) else turns.addLast(next)
+        if (next == null) queues.remove(key) else if (next.staged == null) turns.addLast(next)
     }
 
     // One runnable drains a busy period on the dedicated writer. Each active
     // flow gets one turn before a backlogged flow can take another. The empty
     // check and the handoff to a future enqueue share the same monitor.
     private val drain = Runnable {
+        if (classic != null) {
+            try {
+                classic.drain()
+            } catch (e: Exception) {
+                stop(Fault.PEER_WRITE, e)
+            }
+            return@Runnable
+        }
         while (true) {
             val item = synchronized(this) {
                 if (turns.isEmpty()) {
@@ -311,6 +340,205 @@ internal class FlowClassifier(
             }
             forward(item)
         }
+    }
+
+    // A slow RFCOMM write can outlive a queued packet's original 100 ms
+    // owner decision. Never extend that decision or change its route. Keep
+    // the original budgeted entry and require a fresh Android lookup for
+    // exactly the same UID. Only one such call can be pending per route.
+    private inner class Classic(private val send: (List<RoutedWrite>) -> Unit) {
+        private inner class Path {
+            val worker = Executors.newSingleThreadExecutor { Thread(it, "WGNI Classic UID") }
+            var checking: Pending? = null
+            var finish = 0L
+        }
+
+        private val paths = routes.grants.associate { it.id to Path() }
+        private var service = 0L
+        private var limit = RoutedWrite.MAX_BYTES
+        private val batch = ArrayList<Pending>()
+        private val frames = ArrayList<RoutedWrite>()
+
+        private fun refresh(path: Path, item: Pending, ready: CountDownLatch? = null) {
+            path.checking = item
+            item.checks++
+            path.worker.execute {
+                val key = item.key
+                val start = nanoTime()
+                val before = System.nanoTime()
+                val uid = owner(FlowKey.Endpoints(key))
+                routes.metrics.toPeer(item.ref).lookup(System.nanoTime() - before, key.protocol)
+                synchronized(this@FlowClassifier) {
+                    path.checking = null
+                    if (closed) return@synchronized
+                    if (uid >= 0 && key.protocol == 17) flows.checkUdpOwner(key, uid)
+                    // A late result can still reveal a changed owner. Do not
+                    // invalidate a replacement SYN or clear a new policy's queue.
+                    val queue = queues[key]
+                    if (queue?.firstOrNull() === item && eligible(item)) {
+                        when {
+                            uid < 0 -> {
+                                unknown.incrementAndGet()
+                                item.cancelled = true
+                            }
+                            uid != item.uid -> {
+                                // Later ACKs/data must not inherit a TCP binding
+                                // whose owner we have just seen change. Keep
+                                // any independently classified replacement SYN.
+                                forgetTcp(key)
+                                for (pending in queue) {
+                                    if (key.protocol == 6 && pending.uid != item.uid && key.opens(pending.data)) break
+                                    pending.cancelled = true
+                                }
+                            }
+                            nanoTime() - start >= DEADLINE_NS -> item.cancelled = true
+                            else -> item.checked = start
+                        }
+                    }
+                    wake()
+                }
+                ready?.countDown()
+            }
+        }
+
+        // If *all* heads lost their owner decisions behind one slow write,
+        // let a SYN start revalidation first, before another bulk record
+        // consumes its remaining queue budget. Give it at most the usual
+        // 1.5 ms Classic coalescing interval, once and outside every lock.
+        private fun opening(): CountDownLatch? {
+            if (turns.size < 2) return null
+            val now = nanoTime()
+            var syn: Pending? = null
+            for (item in turns) {
+                if (now - item.checked < DEADLINE_NS) return null
+                if (syn == null && item.checks == 0 && item.key.protocol == 6 && item.key.opens(item.data) &&
+                    eligible(item) && now - item.start < CLASSIC_MAX_AGE_NS &&
+                    paths.getValue(item.ref.id).checking == null && routes.permits(item.ref, 6)) syn = item
+            }
+            val item = syn ?: return null
+            return CountDownLatch(1).also { refresh(paths.getValue(item.ref.id), item, it) }
+        }
+
+        // Serve the least charged active route first, FIFO among its flow
+        // heads. A pending Android call never stalls other eligible flows.
+        private fun next(): Int {
+            val now = nanoTime()
+            var best = -1
+            var finish = Long.MAX_VALUE
+            for (i in turns.indices) {
+                val item = turns[i]
+                val path = paths.getValue(item.ref.id)
+                if (path.checking === item && eligible(item) && now - item.start < CLASSIC_MAX_AGE_NS) continue
+                if (eligible(item) && now - item.checked >= DEADLINE_NS &&
+                    now - item.start < CLASSIC_MAX_AGE_NS && item.checks < 2 &&
+                    routes.permits(item.ref, item.key.protocol)) {
+                    if (path.checking == null) refresh(path, item)
+                    continue
+                }
+                if (path.finish < finish) {
+                    best = i
+                    finish = path.finish
+                }
+            }
+            return best
+        }
+
+        private fun stage(item: Pending): Boolean {
+            val key = item.key
+            val ref = item.ref
+            if (!live(item) || !routes.permits(ref, key.protocol)) return false
+            val binding = flows.admit(key, item.data, ref, item.uid, item.retransmission) ?: return false
+            item.staged = binding
+            batch.add(item)
+            frames.add(RoutedWrite(item.data, ref) {
+                live(item) && flows.current(key) === binding && routes.permits(ref, key.protocol) &&
+                    item.policy.approval === item.approval
+            })
+            val path = paths.getValue(ref.id)
+            service = maxOf(service, path.finish)
+            path.finish = service + maxOf(512, item.data.size + RouteFrameCodec.HEADER)
+            return true
+        }
+
+        // No secondary queue. Items stay charged until their actual write
+        // result is known, including each individual entry in a mixed batch.
+        private fun collect(): Int {
+            var size = 0
+            while (size < limit && batch.size < 32) {
+                val index = next()
+                if (index < 0) break
+                val item = turns[index]
+                val cost = item.data.size + RouteFrameCodec.HEADER
+                if (size != 0 && size + cost > limit) break
+                turns.removeAt(index)
+                val meter = routes.metrics.toPeer(item.ref)
+                meter.waited(System.nanoTime() - item.enqueued)
+                if (!stage(item)) {
+                    advance(item, meter, false)
+                    continue
+                }
+                size += cost
+            }
+
+            // A lone established flow can also fill a record. Never stage
+            // past a SYN, FIN or reset, nor depend on a first handoff whose
+            // outcome is still unknown. Preserve tuple order on completion.
+            if (batch.size == 1 && turns.isEmpty()) {
+                val head = batch.first()
+                val key = head.key
+                val queue = queues.getValue(key)
+                if (queue.size > 1 && groupable(head) &&
+                    flows.canBorrow(key, head.uid, head.ref, requireSent = true)) {
+                    for (i in 1 until queue.size) {
+                        val item = queue[i]
+                        val cost = item.data.size + RouteFrameCodec.HEADER
+                        if (size + cost > limit || !groupable(item) || !stage(item)) break
+                        routes.metrics.toPeer(item.ref).waited(System.nanoTime() - item.enqueued)
+                        size += cost
+                    }
+                }
+            }
+            return size
+        }
+
+        private fun groupable(item: Pending) =
+            item.key.protocol == 17 || item.data[33].toInt() and 7 == 0
+
+        fun drain() {
+            while (true) {
+                synchronized(this@FlowClassifier) { opening() }?.await(1500, TimeUnit.MICROSECONDS)
+                val size = synchronized(this@FlowClassifier) {
+                    collect().also {
+                        if (it == 0) {
+                            draining = false
+                            return
+                        }
+                    }
+                }
+                val before = nanoTime()
+                send(frames)
+                // Keep at least one complete IP, but reduce the next burst
+                // when a whole record monopolizes the writer for >50 ms.
+                val duration = nanoTime() - before
+                if (duration > 50_000_000L) {
+                    limit = minOf(limit, maxOf(512, (size * 50_000_000L / duration).toInt()))
+                } else if (duration < 20_000_000L && size >= limit / 2) {
+                    limit = minOf(RoutedWrite.MAX_BYTES, limit + 512)
+                }
+                for (i in batch.indices) {
+                    val item = batch[i]
+                    val binding = checkNotNull(item.staged)
+                    val sent = frames[i].sent
+                    if (sent) flows.observe(item.key, binding, item.data, reply = false)
+                    else flows.rejected(item.key, binding, item.data)
+                    advance(item, routes.metrics.toPeer(item.ref), sent)
+                }
+                batch.clear()
+                frames.clear()
+            }
+        }
+
+        fun close() = paths.values.forEach { it.worker.shutdownNow() }
     }
 
     private fun forward(item: Pending) {
@@ -455,6 +683,7 @@ internal class FlowClassifier(
         turns.clear()
         packets = 0
         bytes = 0
+        classic?.close()
         writer.shutdownNow()
     }
 }
