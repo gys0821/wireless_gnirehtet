@@ -167,24 +167,6 @@ class VpnSettingsActivity : WgniActivity() {
         super.onCreate(state)
         showScreen(R.layout.vpn_settings)
         view(R.id.back).setOnClickListener { finish() }
-        fun select(id: Int, method: Transport, supported: Boolean) {
-            view(id).setOnClickListener {
-                if (Link.canEditAppRoutes && supported && (provider || method.supportsFixedAppRoutes)) {
-                    choices.edit().putString(transportKey(provider), method.name).apply()
-                    Link.show(R.string.idle)
-                }
-            }
-        }
-        select(R.id.vpn_use_aware, Transport.AWARE, aware)
-        select(R.id.vpn_use_classic, Transport.CLASSIC, classic)
-        select(R.id.vpn_use_coded, Transport.CODED, coded)
-        select(R.id.vpn_use_auto, Transport.AUTO, true)
-        view(R.id.receiver_auto_switch).setOnClickListener {
-            if (Link.canEditAppRoutes && !provider) {
-                choices.edit().putBoolean(RECEIVER_AUTO_SWITCH, (it as CheckBox).isChecked).apply()
-            }
-            render()
-        }
         view(R.id.app_routes_allow).setOnClickListener {
             store.setProviderAllowed((it as CheckBox).isChecked)
             render()
@@ -253,21 +235,6 @@ class VpnSettingsActivity : WgniActivity() {
             }
             visibility = if (note == null) View.GONE else View.VISIBLE
             if (note != null) setText(note)
-        }
-        view(R.id.vpn_transport_options).visibility = if (editable) View.VISIBLE else View.GONE
-        view(R.id.vpn_use_aware).visibility =
-            if (editable && aware && method != Transport.AWARE) View.VISIBLE else View.GONE
-        view(R.id.vpn_use_classic).visibility =
-            if (editable && classic && method != Transport.CLASSIC) View.VISIBLE else View.GONE
-        view(R.id.vpn_use_coded).visibility =
-            if (editable && coded && method != Transport.CODED) View.VISIBLE else View.GONE
-        view(R.id.vpn_use_auto).visibility =
-            if (editable && host && method != Transport.AUTO) View.VISIBLE else View.GONE
-        findViewById<CheckBox>(R.id.receiver_auto_switch).apply {
-            visibility = if (editable && !host) View.VISIBLE else View.GONE
-            isChecked = receiverAutoSwitch()
-            view(R.id.receiver_auto_help).visibility =
-                if (editable && !host && isChecked) View.VISIBLE else View.GONE
         }
         view(R.id.vpn_open_diagnostics).visibility = if (Link.provider != null) View.VISIBLE else View.GONE
         view(R.id.app_routes_locked).visibility =

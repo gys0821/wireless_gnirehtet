@@ -75,7 +75,7 @@ class VpnSettingsTest {
         activity.pause().stop().destroy()
     }
 
-    @Test fun oneShortcutOnHomeForEitherRoleAndAwareChangeAppliesOnlyToThisRole() {
+    @Test fun vpnShortcutForEitherRolePreservesTheMethodAndHasNoTransportControls() {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
         prefs.edit().putString("provider_transport", "AUTO").putString("transport", "CLASSIC").apply()
         store.setProviderAllowed(true)
@@ -95,13 +95,17 @@ class VpnSettingsTest {
             assertEquals(if (provider) R.id.vpn_provider_panel else R.id.vpn_receiver_panel, roles.getChildAt(0).id)
             assertEquals(if (provider) View.VISIBLE else View.GONE,
                 screen.findViewById<View>(R.id.vpn_android_settings).visibility)
-            val change = screen.findViewById<View>(R.id.vpn_use_aware)
-            assertEquals(View.VISIBLE, change.visibility)
-            change.performClick()
-            assertEquals(View.GONE, change.visibility)
-            assertEquals(Transport.AWARE, prefs.selectedTransport(provider))
-            if (provider) assertEquals(Transport.CLASSIC, prefs.selectedTransport(false))
-            assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains("Wi-Fi Aware"))
+            val headings = ArrayList<View>()
+            screen.window.decorView.findViewsWithText(headings, screen.getString(R.string.transport_method),
+                View.FIND_VIEWS_WITH_TEXT)
+            assertTrue(headings.isEmpty())
+            assertNull(screen.findViewById<View>(R.id.transport_picker))
+            assertNull(screen.findViewById<View>(R.id.receiver_auto_switch))
+            assertNull(screen.findViewById<View>(R.id.receiver_auto_help))
+            val method = if (provider) Transport.AUTO else Transport.CLASSIC
+            assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains(screen.getString(method.label)))
+            assertEquals(Transport.AUTO, prefs.selectedTransport(true))
+            assertEquals(Transport.CLASSIC, prefs.selectedTransport(false))
             assertTrue(store.providerAllowed())
             assertTrue(store.read().enabled)
             controller.pause().stop().destroy()
@@ -111,7 +115,7 @@ class VpnSettingsTest {
         home.pause().stop().destroy()
     }
 
-    @Test fun classicShortcutWorksWithoutAwareAndDoesNotAuthorizeSharing() {
+    @Test fun unsupportedSavedMethodIsReadOnlyAndLiveEditingRequiresPeerSupport() {
         shadowOf(app.packageManager).apply {
             setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
             setSystemFeature(PackageManager.FEATURE_BLUETOOTH, true)
@@ -122,14 +126,8 @@ class VpnSettingsTest {
         val screen = controller.get()
         val note = screen.findViewById<TextView>(R.id.vpn_mode_note)
         assertEquals(screen.getString(R.string.coded_unsupported), note.text)
-        assertEquals(View.GONE, screen.findViewById<View>(R.id.vpn_use_aware).visibility)
-        val change = screen.findViewById<View>(R.id.vpn_use_classic)
-        assertEquals(View.VISIBLE, change.visibility)
-        change.performClick()
-        assertEquals(View.GONE, change.visibility)
-        assertEquals(Transport.CLASSIC, prefs.selectedTransport(false))
+        assertEquals(Transport.CODED, prefs.selectedTransport(false))
         assertEquals(Transport.AUTO, prefs.selectedTransport(true))
-        assertEquals(screen.getString(R.string.vpn_how), note.text)
         assertFalse(store.providerAllowed())
         assertFalse(store.read().enabled)
         // An older Classic peer cannot consume the live route control.
@@ -144,44 +142,45 @@ class VpnSettingsTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun longRangeAndAutoShortcutsKeepRolesAndPermissionsSeparate() {
+    @Test fun homeOwnsMethodAndRecoveryWhileVpnSettingsPreserveBothRoles() {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        prefs.edit().putBoolean("host", true).putString("provider_transport", "CLASSIC").apply()
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val main = home.get()
+        fun select(method: Transport) {
+            assertTrue(main.findViewById<View>(R.id.transport_picker).performClick())
+            shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(method.ordinal)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        select(Transport.AUTO)
+        main.findViewById<View>(R.id.receiver).performClick()
+        select(Transport.CODED)
+        val recovery = main.findViewById<CheckBox>(R.id.receiver_auto_switch)
+        assertFalse(recovery.isChecked)
+        recovery.performClick()
+        assertTrue(app.receiverAutoSwitch())
+        assertEquals(View.VISIBLE, main.findViewById<View>(R.id.receiver_auto_help).visibility)
+        home.pause().stop()
+
         val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         try {
+            panel.recreate()
             val screen = panel.get()
-            fun control(id: Int) = screen.findViewById<View>(id)
-            val recovery = screen.findViewById<CheckBox>(R.id.receiver_auto_switch)
-            val mode = screen.findViewById<TextView>(R.id.vpn_transport_note)
-            assertEquals(screen.getString(R.string.vpn_auto_help), mode.text)
-            assertEquals(View.GONE, recovery.visibility)
-            control(R.id.vpn_use_coded).performClick()
-            assertEquals(Transport.CODED, prefs.selectedTransport(true))
-            assertEquals(screen.getString(R.string.vpn_coded_help), mode.text)
-            assertEquals(View.VISIBLE, control(R.id.vpn_use_auto).visibility)
-            control(R.id.vpn_use_auto).performClick()
-            assertEquals(Transport.AUTO, prefs.selectedTransport(true))
-            prefs.edit().putBoolean("host", false).apply()
-            Link.show(R.string.idle)
-            control(R.id.vpn_use_coded).performClick()
-            assertEquals(Transport.CODED, prefs.selectedTransport(false))
-            assertEquals(View.GONE, control(R.id.vpn_use_auto).visibility)
-            control(R.id.vpn_use_auto).performClick()
-            assertEquals(Transport.CODED, prefs.selectedTransport(false))
-            assertFalse(recovery.isChecked)
-            recovery.performClick()
-            assertTrue(app.receiverAutoSwitch())
-            assertEquals(View.VISIBLE, control(R.id.receiver_auto_help).visibility)
-            assertEquals(Transport.AUTO, prefs.selectedTransport(true))
-            Link.reserveAppRoutes()
-            assertEquals(View.GONE, control(R.id.vpn_transport_options).visibility)
-            recovery.performClick()
-            assertTrue(app.receiverAutoSwitch())
+            assertEquals(screen.getString(R.string.vpn_coded_help),
+                screen.findViewById<TextView>(R.id.vpn_transport_note).text)
+            assertNull(screen.findViewById<View>(R.id.receiver_auto_switch))
             assertFalse(store.providerAllowed())
             assertFalse(store.read().enabled)
             assertNull(shadowOf(app).nextStartedService)
         } finally {
             panel.pause().stop().destroy()
         }
+        home.restart().start().resume()
+        assertEquals(Transport.AUTO, prefs.selectedTransport(true))
+        assertEquals(Transport.CODED, prefs.selectedTransport(false))
+        assertTrue(recovery.isChecked)
+        assertTrue(app.receiverAutoSwitch())
+        home.pause().stop().destroy()
     }
 
     @Test fun longRangeReceiverCanConnectWithSavedPolicyAndRecovery() {

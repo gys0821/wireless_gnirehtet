@@ -109,11 +109,11 @@ Android can confirm LE Coded in both directions but cannot report the actual cod
 
 ### Per-app VPN
 
-Open **Per-app VPN** on the main screen or at the top of **Settings**. The controls for your current role appear first. Both roles start with VPN sharing off. The wireless method shortcuts change the current role only. Auto is available on A. On A, **Android VPN settings** opens the system settings. During a session, select **View connection diagnostics** to check both routes.
+Open **Per-app VPN** on the main screen or at the top of **Settings**. The controls for your current role appear first. Both roles start with VPN sharing off. On A, **Android VPN settings** opens the system settings. During a session, select **View connection diagnostics** to check both routes.
 
 Use this option only with a trusted receiver. A can see the requested route but cannot verify which app on B asked for it. B may be able to reach private services through A’s VPN.
 
-1. **Both phones** — Stop any active WGNI sessions. Save the [same fixed code](#fixed-code). In **Per-app VPN**, select the same wireless method on both phones or select **Auto · B chooses** on A. For Auto, choose the initial method on B. To let B try other methods on loss, also enable **Switch automatically on disconnect** on B before connecting.
+1. **Both phones** — Stop any active WGNI sessions. Save the [same fixed code](#fixed-code). Use **Connection method** on each phone’s main screen. Choose the same method on both phones or select **Auto · B chooses** on A and the initial method on B. To try other methods if the connection drops, enable **Switch automatically on disconnect** on B’s main screen before connecting.
 2. **A** — Keep mobile data and the Termux relay running. In the external VPN’s split tunneling settings, include **WGNI Aware** and exclude **Termux**. Connect the VPN and check the server. A policy that blocks Termux outside the VPN prevents the two routes from working together.
 3. **A** — In **Per-app VPN**, turn on **Allow per-app VPN requests from B**. Return to the main screen and tap **Allow connections**. With an active VPN, **Automatically reapprove during this session** starts checked by default. Clear it for manual recovery this time. Confirm the current VPN to start sharing.
 4. **B** — In **Per-app VPN → B · Receiver**, tap **Choose apps to use the VPN**. Search by name or package in **All apps**. Clear the search, review your choices in **Selected**, then tap **Save and enable**. Return to the main screen, tap **Connect** and grant Android VPN permission.

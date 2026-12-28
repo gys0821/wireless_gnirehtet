@@ -64,23 +64,6 @@
                     <TextView style="@style/Body" android:text="@string/app_routes_receiver_note" android:layout_marginTop="10dp"/>
                 </LinearLayout>
             </LinearLayout>
-            <LinearLayout android:id="@+id/vpn_transport_options" style="@style/Panel" android:visibility="gone">
-                <TextView style="@style/Section" android:text="@string/transport_method" android:layout_marginTop="0dp"/>
-                <TextView style="@style/Body" android:text="@string/vpn_transport_help"/>
-                <Button android:id="@+id/vpn_use_auto" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/vpn_use_auto" android:visibility="gone"/>
-                <Button android:id="@+id/vpn_use_aware" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/vpn_use_aware" android:visibility="gone"/>
-                <Button android:id="@+id/vpn_use_classic" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/vpn_use_classic" android:visibility="gone"/>
-                <Button android:id="@+id/vpn_use_coded" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/vpn_use_coded" android:visibility="gone"/>
-                <CheckBox android:id="@+id/receiver_auto_switch" style="@style/Option"
-                    android:text="@string/receiver_auto_switch" android:layout_marginTop="12dp"
-                    android:visibility="gone" android:saveEnabled="false"/>
-                <TextView android:id="@+id/receiver_auto_help" style="@style/Body" android:layout_marginTop="6dp"
-                    android:text="@string/receiver_auto_help" android:visibility="gone"/>
-            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

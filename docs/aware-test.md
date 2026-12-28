@@ -190,7 +190,7 @@ Use two trusted phones and non-sensitive requests. Keep B’s Wi-Fi radio on, di
 
 ### Check the controls before connecting
 
-1. Choose **Wi-Fi Aware** explicitly on both phones. Open **Per-app VPN** from the main screen, then from the top of **Settings**. Both shortcuts should show the same page with the current role first.
+1. Choose **Wi-Fi Aware** under **Connection method** on each phone’s main screen. Record B’s **Switch automatically on disconnect** setting. Open **Per-app VPN** from the main screen, then from the top of **Settings**. Both shortcuts should show the same page with the current role first. Confirm the method picker and automatic switching checkbox appear only on the main screen. After returning, verify that both phones still show Wi-Fi Aware and B’s automatic switching setting is unchanged.
 2. On a fresh installation or an upgrade from 0.6.2, confirm that **Allow per-app VPN requests from B** is off on A and that B’s app selection is off. A previous 0.7.0 installation may already have these enabled. Record the original choices.
 3. On A, allow per-app requests. **Automatic reapproval by default** should start on unless previously changed. With A’s external VPN connected, tap **Allow connections**. Confirm that **Automatically reapprove during this session** is checked, then cancel. No sharing session should start.
 4. Turn off **Automatic reapproval by default** on A. Leave and reopen the page, then start sharing again. The prompt should now start unchecked. Check it once, cancel and reopen the prompt. The choice should still start unchecked. Cancel and restore the default to on.

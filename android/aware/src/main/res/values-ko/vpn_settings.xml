@@ -6,12 +6,7 @@
     <string name="vpn_manual_detail">VPN이 다시 연결되면 A의 진단 화면에서 직접 허용하세요. 이번 공유에만 적용됩니다.</string>
     <string name="vpn_android_settings">Android VPN 설정</string>
     <string name="vpn_settings_missing">Android 설정 앱에서 VPN 설정을 여세요.</string>
-    <string name="vpn_use_aware">이 기기에서 Wi-Fi Aware 선택</string>
-    <string name="vpn_use_classic">이 기기에서 블루투스 클래식 사용</string>
-    <string name="vpn_use_auto">자동 · B가 선택</string>
-    <string name="vpn_use_coded">이 기기에서 장거리 블루투스 LE 사용</string>
     <string name="vpn_session_locked">현재 연결에서는 앱별 VPN을 변경할 수 없습니다. 두 기기의 WGNI를 업데이트한 뒤 다시 연결하세요.</string>
-    <string name="vpn_transport_help">두 기기에서 같은 방식을 선택하세요. 연결 중 방식을 바꾸려면 A를 자동으로 설정하고 B에서 처음 연결할 방식을 고르세요.</string>
     <string name="vpn_auto_help">B의 메인 화면에서 통신 방식을 바꿀 수 있습니다. 연결이 끊겼을 때 다른 방식을 시도하려면 연결 전에 B에서 자동 전환을 켜세요.</string>
     <string name="vpn_coded_help">장거리 LE는 소량의 데이터 전송에 적합합니다. 대용량 전송과 재연결은 오래 걸릴 수 있습니다.</string>
     <string name="vpn_switch_help">메인 화면에서 통신 방식을 전환하세요. 앱에서 새 연결이 필요할 수 있습니다. VPN 경로가 준비될 때까지 선택 앱은 차단됩니다.</string>

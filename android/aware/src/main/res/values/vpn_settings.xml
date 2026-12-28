@@ -6,12 +6,7 @@
     <string name="vpn_manual_detail">If the VPN reconnects, approve it in Diagnostics on A. This choice applies to this session only.</string>
     <string name="vpn_android_settings">Android VPN settings</string>
     <string name="vpn_settings_missing">Open VPN settings in the Android Settings app.</string>
-    <string name="vpn_use_aware">Use Wi-Fi Aware on this device</string>
-    <string name="vpn_use_classic">Use Bluetooth Classic on this device</string>
-    <string name="vpn_use_auto">Let B choose (Auto on A)</string>
-    <string name="vpn_use_coded">Use Bluetooth LE Long Range on this device</string>
     <string name="vpn_session_locked">This connection does not allow live VPN changes. Update WGNI on both devices and reconnect.</string>
-    <string name="vpn_transport_help">Choose the same method on A and B. To switch methods during a session, set A to Auto and select the first method on B.</string>
     <string name="vpn_auto_help">B can switch methods on its home screen. For automatic recovery, enable automatic switching on B before connecting.</string>
     <string name="vpn_coded_help">Long Range is best for small requests. Large transfers and reconnection can take longer.</string>
     <string name="vpn_switch_help">Switch methods from the home screen. Apps may need to reconnect. Selected apps stay blocked until the VPN route is ready.</string>
