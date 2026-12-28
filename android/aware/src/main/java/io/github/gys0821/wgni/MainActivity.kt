@@ -65,7 +65,8 @@ internal object Link {
     var retryReceiverRoutes: (() -> Unit)? = null
     var receiverChecking = false
     val canEditReceiverRoutes get() = !receiverChecking &&
-        (canEditAppRoutes || (!starting && provider == false && receiverRoutes != null))
+        (canEditAppRoutes || (!starting && provider == false && receiverRoutes != null &&
+            cancelSwitch == null && message != R.string.direct_switching && message != R.string.receiver_route_changing))
 
     fun clearReceiverRoutes() {
         receiverRoutes = null
@@ -241,7 +242,7 @@ class MainActivity : WgniActivity() {
         timer = TimerControls(this, { codes }, ::render)
         picker.setOnClickListener { if (Link.provider == null) chooseTransport() }
         findViewById<CheckBox>(R.id.receiver_auto_switch).setOnClickListener {
-            if (Link.provider == null && !host) {
+            if (Link.canEditAppRoutes && !host) {
                 options.edit().putBoolean(RECEIVER_AUTO_SWITCH, (it as CheckBox).isChecked).apply()
             }
             renderSelectors(Link.provider != null)
@@ -424,7 +425,8 @@ class MainActivity : WgniActivity() {
             .setNegativeButton(android.R.string.cancel, null).create())
     }
 
-    private fun canSwitch() = Link.provider == false && Link.cancelSwitch == null && Link.message != R.string.direct_switching &&
+    private fun canSwitch() = Link.provider == false && Link.cancelSwitch == null && !Link.receiverChecking &&
+        Link.message != R.string.direct_switching && Link.message != R.string.receiver_route_changing &&
         Link.switchTransport != null && Link.switchOptions.any { it != Transport.AUTO && it != Link.transport }
 
     // An older permission prompt must never move a new receiver session.
@@ -533,7 +535,7 @@ class MainActivity : WgniActivity() {
 
     private fun startLink(intent: Intent) {
         val method = transport
-        if (BuildConfig.APP_ROUTES && host && method.supportsFixedAppRoutes && routes.providerAllowed()) {
+        if (BuildConfig.APP_ROUTES && host && routes.providerAllowed()) {
             // Confirm this exact VPN before every sharing session. A replacement
             // Network cannot inherit consent while the dialog is on screen.
             val cm = getSystemService(ConnectivityManager::class.java)
@@ -669,11 +671,10 @@ class MainActivity : WgniActivity() {
                 visibility = if (canEditB && retry != null) View.VISIBLE else View.GONE
                 setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
             }
-            val requested = if (host) {
+            if (host) {
                 summary.text = providerVpnSummary(routes)
-                summary.setTextColor(getColor(if (routes.providerAllowed() && transport.supportsFixedAppRoutes)
-                    R.color.focus else R.color.secondary))
-                routes.providerAllowed()
+                val allowed = if (running) Link.vpnReapproval != null else routes.providerAllowed()
+                summary.setTextColor(getColor(if (allowed) R.color.focus else R.color.secondary))
             } else {
                 val selection = routes.readForDisplay()
                 summary.showReceiverVpn(selection)
@@ -681,10 +682,9 @@ class MainActivity : WgniActivity() {
                 if (!running && (selection == null || (selection.enabled && !transport.supportsFixedAppRoutes))) {
                     toggle.isEnabled = false
                 }
-                selection?.enabled == true
             }
             text(R.id.app_routes_warning).visibility =
-                if (!running && requested && !transport.supportsFixedAppRoutes) View.VISIBLE else View.GONE
+                if (Link.receiverRouteLocked) View.VISIBLE else View.GONE
         }
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(

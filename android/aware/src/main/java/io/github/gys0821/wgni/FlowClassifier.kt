@@ -15,7 +15,8 @@ internal class FlowClassifier(
     private val write: (ByteArray, RouteRef, () -> Boolean) -> Boolean,
     private val failed: (Fault, Exception) -> Unit,
     private val nanoTime: () -> Long = receiver.nanoTime,
-    classicBatch: ((List<RoutedWrite>) -> Unit)? = null
+    classicBatch: ((List<RoutedWrite>) -> Unit)? = null,
+    private val coded: CodedRouteWriter? = null
 ) : Closeable {
     private companion object {
         const val MAX_PACKETS = 256
@@ -39,7 +40,8 @@ internal class FlowClassifier(
     private class Pending(
         val key: FlowKey, val data: ByteArray, val policy: RoutePolicy,
         val start: Long, val uid: Int, val ref: RouteRef,
-        val retransmission: RouteFlows.Binding?, val approval: Any
+        val retransmission: RouteFlows.Binding?, val approval: Any,
+        val charge: CodedRouteWriter.Charge?
     ) {
         val enqueued = System.nanoTime()
         var cancelled = false
@@ -175,6 +177,7 @@ internal class FlowClassifier(
     private fun account(item: Pending, delta: Int) {
         val lane = lanes.getValue(item.ref.id)
         val size = delta * item.data.size
+        if (delta < 0 && item.charge != null) checkNotNull(coded).release(item.charge)
         packetBudget.adjust(lane.packets, lane.packets + delta)
         byteBudget.adjust(lane.bytes, lane.bytes + size)
         lane.packets += delta
@@ -253,7 +256,16 @@ internal class FlowClassifier(
             discardReset(key, packet, queue)
             return
         }
-        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, retransmission, approval)
+        val charge = coded?.let { sender ->
+            val kind = sender.kind(packet, size, udp && key.remotePort == 53 && sender.query(packet, size))
+            sender.reserve(kind, size) ?: run {
+                routes.metrics.toPeer(ref).limited()
+                drops.incrementAndGet()
+                discardReset(key, packet, queue)
+                return
+            }
+        }
+        val entry = Pending(key, packet.copyOf(size), snapshot, start, uid, ref, retransmission, approval, charge)
         account(entry, 1)
         routes.metrics.toPeer(ref).queued(depth + 1)
         if (queue == null) {
@@ -421,9 +433,16 @@ internal class FlowClassifier(
 
         // Serve the least charged active route first, FIFO among its flow
         // heads. A pending Android call never stalls other eligible flows.
+        // LE alternates priority and fair turns whenever expedited packets
+        // keep arriving. Only flow heads participate, never a later packet
+        // behind a delayed or revalidating packet of the same tuple.
+        private var promoted = false
+
         private fun next(): Int {
             val now = nanoTime()
             var best = -1
+            var priority = -1
+            var rank = 0
             var finish = Long.MAX_VALUE
             for (i in turns.indices) {
                 val item = turns[i]
@@ -435,10 +454,21 @@ internal class FlowClassifier(
                     if (path.checking == null) refresh(path, item)
                     continue
                 }
+                if (coded != null && !promoted) {
+                    val candidate = coded.rank(checkNotNull(item.charge))
+                    if (candidate > rank) {
+                        rank = candidate
+                        priority = i
+                    }
+                }
                 if (path.finish < finish) {
                     best = i
                     finish = path.finish
                 }
+            }
+            if (coded != null) {
+                promoted = priority >= 0 && best != priority
+                if (promoted) return priority
             }
             return best
         }
@@ -478,6 +508,9 @@ internal class FlowClassifier(
                     continue
                 }
                 size += cost
+                // One LE record per turn. Large uplink IPs (especially
+                // QUIC) always stay whole and get a fresh commit check.
+                if (coded != null) return size
             }
 
             // A lone established flow can also fill a record. Never stage
@@ -515,16 +548,8 @@ internal class FlowClassifier(
                         }
                     }
                 }
-                val before = nanoTime()
-                send(frames)
-                // Keep at least one complete IP, but reduce the next burst
-                // when a whole record monopolizes the writer for >50 ms.
-                val duration = nanoTime() - before
-                if (duration > 50_000_000L) {
-                    limit = minOf(limit, maxOf(512, (size * 50_000_000L / duration).toInt()))
-                } else if (duration < 20_000_000L && size >= limit / 2) {
-                    limit = minOf(RoutedWrite.MAX_BYTES, limit + 512)
-                }
+                if (coded != null) coded.record(frames, checkNotNull(batch.first().charge), promoted, send)
+                else sendClassic(size)
                 for (i in batch.indices) {
                     val item = batch[i]
                     val binding = checkNotNull(item.staged)
@@ -535,6 +560,19 @@ internal class FlowClassifier(
                 }
                 batch.clear()
                 frames.clear()
+            }
+        }
+
+        private fun sendClassic(size: Int) {
+            val before = nanoTime()
+            send(frames)
+            // Keep at least one complete IP, but reduce the next burst
+            // when a whole record monopolizes the writer for >50 ms.
+            val duration = nanoTime() - before
+            if (duration > 50_000_000L) {
+                limit = minOf(limit, maxOf(512, (size * 50_000_000L / duration).toInt()))
+            } else if (duration < 20_000_000L && size >= limit / 2) {
+                limit = minOf(RoutedWrite.MAX_BYTES, limit + 512)
             }
         }
 
@@ -599,20 +637,26 @@ internal class FlowClassifier(
         if (!matchesOwner(key, binding, metrics)) return reject(metrics)
         // Same order as updatePolicy and RouteTable.update. Only the single
         // nonblocking write and binding observation are inside the barrier.
-        val written = synchronized(snapshot) {
+        fun commit(): Boolean? = synchronized(snapshot) {
             synchronized(routes) {
                 synchronized(flows) {
-                    if (!valid()) return reject(metrics)
-                    if (nanoTime() - item.start >= DEADLINE_NS) return expire(metrics)
-                    val ok = item.sink.write(item.packet) ?: return reject(metrics)
+                    if (!valid() || nanoTime() - item.start >= DEADLINE_NS) return null
+                    val ok = item.sink.write(item.packet) ?: return null
                     flows.observe(key, binding, item.packet, reply = true)
                     ok
                 }
             }
         }
+        var written = commit() ?: return if (nanoTime() - item.start >= DEADLINE_NS) expire(metrics) else reject(metrics)
         if (!written) {
             metrics.tunBusy()
-            metrics.tunLost()
+            // A DNS response may wait only on its own route's UDP worker.
+            // Do not sleep in the admission barrier or reuse the first lookup.
+            written = coded?.retryDns(item.packet) {
+                if (!valid() || nanoTime() - item.start >= DEADLINE_NS ||
+                    !matchesOwner(key, binding, metrics)) null else commit()
+            } == true
+            if (!written) metrics.tunLost()
         }
         item.sink.completed(item.packet, written)
         return true
@@ -679,6 +723,9 @@ internal class FlowClassifier(
         synchronized(policy) { closed = true }
         replies.close()
         inFlight = null
+        if (coded != null) queues.values.forEach { queue ->
+            queue.forEach { coded.release(checkNotNull(it.charge)) }
+        }
         queues.clear()
         turns.clear()
         packets = 0

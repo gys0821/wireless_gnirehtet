@@ -141,12 +141,12 @@ class BluetoothProtocolTest {
         assertTrue(Session(tamper = true).resultA.exceptionOrNull() is IOException)
     }
 
-    @Test fun classicRoutesRequireMutualSupportAndCoexistWithTheCompanion() {
+    @Test fun bluetoothRoutesRequireMutualSupportAndCoexistWithTheCompanion() {
         for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
             for (a in listOf(false, true)) for (b in listOf(false, true)) {
                 val s = Session(method, companion = true, routes = a, peerRoutes = b)
                 for (stream in listOf(s.a, s.b)) {
-                    assertEquals(a && b && method == Transport.CLASSIC, stream.classicRoutes)
+                    assertEquals(a && b, stream.classicRoutes)
                     assertNotNull(stream.companionCode)
                     assertEquals(method == Transport.CODED, stream.codedHints)
                 }

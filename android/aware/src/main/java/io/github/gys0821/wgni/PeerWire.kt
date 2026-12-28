@@ -68,6 +68,7 @@ internal class PeerWire(
     private val coded: Boolean = false,
     routes: RouteTable? = null,
     fixedAware: Boolean = false,
+    standbyRoutes: Boolean = false,
     private val onRouteState: (RouteRef, Boolean) -> Unit = { _, _ -> }
 ) : Closeable {
     private companion object {
@@ -102,8 +103,8 @@ internal class PeerWire(
     private val input = if (peer.buffered) peer.input else DataInputStream(peer.input.buffered())
     private val output = peer.output
     private val codec = routes?.let(::RouteFrameCodec)
-    private val refreshable = !coded && offers.isEmpty() && !peer.codedHints &&
-        (peer.classicRoutes || (fixedAware && peer.companionCode == null))
+    private val refreshable = if (offers.isNotEmpty()) standbyRoutes
+        else peer.classicRoutes || (!coded && !peer.codedHints && fixedAware && peer.companionCode == null)
     // Sole reader only. Copy this alongside the IP bytes before the next read.
     var readRoute: RouteRef? = null
         private set
@@ -387,12 +388,12 @@ internal class PeerWire(
         }
     }
 
-    // One fair-lock turn per bounded Classic record. No untagged IP may be
+    // One fair-lock turn per bounded Bluetooth record. No untagged IP may be
     // injected here, even when every packet happens to use the same route.
     fun writeClassicBatch(
         batch: List<RoutedWrite>, dns: DnsMonitor? = null, active: () -> Boolean = { true }
     ) {
-        if (!peer.classicRoutes || codec == null) throw IOException("Unexpected Classic routes")
+        if (!peer.classicRoutes || codec == null) throw IOException("Unexpected Bluetooth routes")
         var total = 0
         for (item in batch) {
             validate(item.bytes, item.bytes.size)

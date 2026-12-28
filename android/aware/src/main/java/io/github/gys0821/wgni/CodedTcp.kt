@@ -5,6 +5,7 @@ package io.github.gys0821.wgni
 // data packets, before framing and encryption on the A-to-B path.
 internal class CodedTcp(
     maxTx: Int? = null,
+    private val routed: Boolean = false,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     companion object {
@@ -20,6 +21,7 @@ internal class CodedTcp(
     }
 
     // The LE CoC peer's maximum SDU size, independent of ATT and the link-layer PDU.
+    private val overhead = if (routed) CodedRouteWriter.OVERHEAD else BluetoothProtocol.RECORD_OVERHEAD
     private val transmitSize = maxTx?.takeIf { it in 23..0xffff }
 
     // One instance per provider sender. This limit includes the IP and TCP headers
@@ -60,19 +62,23 @@ internal class CodedTcp(
     }
 
     // Android can divide a single encrypted write into multiple CoC SDUs.
-    // Trim a small overflow only when the tail still fits in the same number
-    // of TCP packets and the whole remaining packet needs fewer socket writes.
+    // Bare IP keeps its original segment count. With routing a seven-byte
+    // header can otherwise double the SDU count. Allow an extra tail only
+    // when the full remaining payload needs strictly fewer socket writes.
     private fun payloadLimit(remaining: Int, cap: Int): Int {
         val normal = cap - HEADERS
         val tx = transmitSize ?: return normal
-        val trim = (cap + BluetoothProtocol.RECORD_OVERHEAD) % tx
+        val trim = (cap + overhead) % tx
         if (remaining <= normal || trim !in 1..MAX_TRIM || cap - trim < MIN_SEGMENT) return normal
         val aligned = normal - trim
         val full = (remaining - 1) / normal // All records except the last.
-        if (remaining > (full + 1) * aligned) return normal
+        if (!routed && remaining > (full + 1) * aligned) return normal
 
-        fun writes(payload: Int) = (payload + HEADERS + BluetoothProtocol.RECORD_OVERHEAD + tx - 1) / tx
-        fun total(payload: Int) = full * writes(payload) + writes(remaining - full * payload)
+        fun writes(payload: Int) = (payload + HEADERS + overhead + tx - 1) / tx
+        fun total(payload: Int): Int {
+            val count = (remaining - 1) / payload
+            return count * writes(payload) + writes(remaining - count * payload)
+        }
         return if (total(aligned) < total(normal)) aligned else normal
     }
 

@@ -19,7 +19,7 @@ import org.junit.Test
 
 class RouteRefreshTest {
     private val tun = TestTun()
-    private var classic = false
+    private var medium = Transport.AWARE
     private val events = LinkedBlockingQueue<String>()
     private val selected = LinkedBlockingQueue<ByteArray>()
     private val failures = LinkedBlockingQueue<Fault>()
@@ -70,10 +70,10 @@ class RouteRefreshTest {
                 assertFalse(peer.canRefreshRoutes)
                 assertFalse(peer.requestRouteRefresh())
                 listener().use { server ->
-                    if (classic) {
+                    if (medium.isBluetooth) {
                         val socket = Socket(server.inetAddress, server.localPort)
-                        peer.bluetooth(PeerStream(socket), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
-                        host.bluetooth(PeerStream(server.accept()), true, Transport.CLASSIC,
+                        peer.bluetooth(PeerStream(socket), false, medium, "ABCDEFGHIJKLMNOP")
+                        host.bluetooth(PeerStream(server.accept()), true, medium,
                             "ABCDEFGHIJKLMNOP", server.localPort)
                     } else {
                         peer.connect(server.localSocketAddress as InetSocketAddress) {}
@@ -86,7 +86,7 @@ class RouteRefreshTest {
                         if (routed) assertTrue(allowed.await(3, SECONDS))
                         assertFalse(host.canRefreshRoutes)
                         assertFalse(host.requestRouteRefresh())
-                        if (classic) assertNotNull(peer.companionCode)
+                        if (medium.isBluetooth) assertNotNull(peer.companionCode)
                         assertTrue(peer.canRefreshRoutes)
                         assertEquals(routed, host.hasRoutes)
                         assertEquals(routed, peer.hasRoutes)
@@ -111,7 +111,12 @@ class RouteRefreshTest {
     @Test fun ordinaryToSelectedToOrdinaryReusesTheTunnelAndRetiresTheOldRelay() = cycle()
 
     @Test fun fixedClassicRefreshKeepsTunAndCompanionSupportAcrossFreshStreams() {
-        classic = true
+        medium = Transport.CLASSIC
+        cycle()
+    }
+
+    @Test fun fixedCodedRefreshKeepsTunAndCompanionSupportAcrossFreshStreams() {
+        medium = Transport.CODED
         cycle()
     }
 

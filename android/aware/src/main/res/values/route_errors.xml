@@ -3,7 +3,7 @@
     <string name="diag_app_ready">Ready</string>
     <string name="diag_app_route">%1$s · %2$s · sent %3$s · received %4$s</string>
     <string name="diag_app_unknown">Unresolved socket owners · %1$d</string>
-    <string name="route_transport_error">Choose Wi-Fi Aware or Bluetooth Classic manually on both devices. Use a WGNI version that supports per-app VPN on the selected method.</string>
+    <string name="route_transport_error">The peer does not support per-app VPN on this connection. Update WGNI on both devices. Choose the same method on both or set A to Auto.</string>
     <string name="route_handshake_error">Could not negotiate per-app routes. Check that the WGNI versions on both devices support per-app VPN.</string>
     <string name="route_denied_error">A did not approve the requested routes. Check per-app VPN permission on A.</string>
     <string name="diag_owner_errors">Socket owner lookup errors · %1$d</string>

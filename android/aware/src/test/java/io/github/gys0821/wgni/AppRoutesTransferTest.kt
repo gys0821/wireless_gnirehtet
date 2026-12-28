@@ -26,7 +26,7 @@ import org.junit.Test
 // external VPN connector and, except in the Linux test, the relay are simulated.
 class AppRoutesTransferTest {
     private val tun = TestTun()
-    private var classic = false
+    private var medium = Transport.AWARE
     private val a = LinkedBlockingQueue<String>()
     private val b = LinkedBlockingQueue<String>()
     private val readiness = LinkedBlockingQueue<Boolean>()
@@ -108,12 +108,12 @@ class AppRoutesTransferTest {
             provider(RouteRegistry(listOf(vpn))).use { host ->
                 guest(tunnel, if (routed) receiver else null).use { peer ->
                     listener().use { server ->
-                        if (classic) {
+                        if (medium.isBluetooth) {
                             // Reverse RFCOMM can have A dial B. Roles stay fixed.
                             val socket = Socket(server.inetAddress, server.localPort)
-                            host.bluetooth(PeerStream(socket), true, Transport.CLASSIC,
+                            host.bluetooth(PeerStream(socket), true, medium,
                                 "ABCDEFGHIJKLMNOP", server.localPort)
-                            peer.bluetooth(PeerStream(server.accept()), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
+                            peer.bluetooth(PeerStream(server.accept()), false, medium, "ABCDEFGHIJKLMNOP")
                         } else {
                             peer.connect(server.localSocketAddress as InetSocketAddress) {}
                             host.bridge(server.accept(), server.localPort)
@@ -180,22 +180,42 @@ class AppRoutesTransferTest {
     }
 
     @Test fun fixedClassicKeepsBothProtocolsSeparateThroughLossAndReapproval() {
-        classic = true
+        medium = Transport.CLASSIC
         bothAppsRoundTripToTheSameEndpointAndOnlySelectedFlowsStopWhenRevoked()
     }
 
     @Test fun fixedClassicEditingKeepsUnchangedBindings() {
-        classic = true
+        medium = Transport.CLASSIC
         changingSelectedUidsPreservesUnchangedDirectTcpOnTheSameStream()
     }
 
     @Test fun fixedClassicRetiresAReassignedTuple() {
-        classic = true
+        medium = Transport.CLASSIC
         reassignedUdpPortQuarantinesBothLateRepliesAndNewRequests()
     }
 
     @Test fun fixedClassicTransientTunCongestionRetriesOnlyTcp() {
-        classic = true
+        medium = Transport.CLASSIC
+        oneBusyTunWriteRecoversSelectedTcpButDropsSelectedUdp()
+    }
+
+    @Test fun fixedCodedKeepsBothProtocolsSeparateThroughLossAndReapproval() {
+        medium = Transport.CODED
+        bothAppsRoundTripToTheSameEndpointAndOnlySelectedFlowsStopWhenRevoked()
+    }
+
+    @Test fun fixedCodedEditingKeepsUnchangedBindings() {
+        medium = Transport.CODED
+        changingSelectedUidsPreservesUnchangedDirectTcpOnTheSameStream()
+    }
+
+    @Test fun fixedCodedRetiresAReassignedTuple() {
+        medium = Transport.CODED
+        reassignedUdpPortQuarantinesBothLateRepliesAndNewRequests()
+    }
+
+    @Test fun fixedCodedTransientTunCongestionRetriesOnlyTcp() {
+        medium = Transport.CODED
         oneBusyTunWriteRecoversSelectedTcpButDropsSelectedUdp()
     }
 
@@ -203,7 +223,7 @@ class AppRoutesTransferTest {
         val code = "ABCDEFGHIJKLMNOP"
         for (mode in listOf("denied", "old", "auto", "le")) {
             val method = if (mode == "le") Transport.CODED else Transport.CLASSIC
-            val expected = if (mode == "denied") Fault.ROUTE_DENIED else Fault.ROUTE_TRANSPORT
+            val expected = if (mode == "denied" || mode == "le") Fault.ROUTE_DENIED else Fault.ROUTE_TRANSPORT
             listener().use { server ->
                 val refresh: (() -> Unit)? = if (mode == "old") null else ({ error("Unexpected refresh") })
                 Transfer({ false }, { null }, { a.add("activated") }, { f, _ -> a.add(f.name) },

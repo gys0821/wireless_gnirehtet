@@ -41,7 +41,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
     shadows = [VpnEgressMonitorTest.Networks::class, VpnEgressMonitorTest.Bindings::class])
 class SplitRouteIntegrationTest {
     private val tun = TestTun()
-    private var classic = false
+    private var medium = Transport.AWARE
     private val vpn = ShadowNetwork.newInstance(41)
     private val bound = Shadow.extract<VpnEgressMonitorTest.Bindings>(vpn)
     private val app = RuntimeEnvironment.getApplication() as RoutingApplication
@@ -135,10 +135,10 @@ class SplitRouteIntegrationTest {
     private fun exercise(host: Transfer, peer: Transfer, test: (Socket) -> Unit) {
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 3000
-            if (classic) {
+            if (medium.isBluetooth) {
                 val socket = Socket(listener.inetAddress, listener.localPort)
-                peer.bluetooth(PeerStream(socket), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
-                host.bluetooth(PeerStream(listener.accept()), true, Transport.CLASSIC,
+                peer.bluetooth(PeerStream(socket), false, medium, "ABCDEFGHIJKLMNOP")
+                host.bluetooth(PeerStream(listener.accept()), true, medium,
                     "ABCDEFGHIJKLMNOP", listener.localPort)
             } else {
                 peer.connect(listener.localSocketAddress as InetSocketAddress) {}
@@ -190,22 +190,41 @@ class SplitRouteIntegrationTest {
     }
 
     @Test fun classicRejectsExcludedDestinationsAndCoverageChanges() {
-        classic = true
+        medium = Transport.CLASSIC
         splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux()
     }
 
     @Test fun classicLossAndAutomaticReapprovalWithNewVpnKeepsTheSameStream() {
-        classic = true
+        medium = Transport.CLASSIC
         reapprove(ShadowNetwork.newInstance(42), automatic = true)
     }
 
     @Test fun classicManualReapprovalBlocksUntilExplicitApproval() {
-        classic = true
+        medium = Transport.CLASSIC
         reapprove(vpn)
     }
 
-    @Test fun classicVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() {
-        classic = true
+    @Test fun codedRejectsExcludedDestinationsAndCoverageChanges() {
+        medium = Transport.CODED
+        splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux()
+    }
+
+    @Test fun codedLossAndAutomaticReapprovalWithNewVpnKeepsTheSameStream() {
+        medium = Transport.CODED
+        reapprove(ShadowNetwork.newInstance(42), automatic = true)
+    }
+
+    @Test fun codedManualReapprovalBlocksUntilExplicitApproval() {
+        medium = Transport.CODED
+        reapprove(vpn)
+    }
+
+    @Test fun classicVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() = vpnTcp(Transport.CLASSIC)
+
+    @Test fun codedVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() = vpnTcp(Transport.CODED)
+
+    private fun vpnTcp(method: Transport) {
+        medium = method
         connected { _, _, _, echo, relay ->
             ServerSocket(0, 1, echo.localAddress).use { service ->
                 service.soTimeout = 3000

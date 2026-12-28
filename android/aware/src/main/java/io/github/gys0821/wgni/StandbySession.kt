@@ -13,15 +13,25 @@ internal class StandbySession(token: ByteArray) {
         const val SIZE = 32
         private val random = SecureRandom()
         private val probeMarker = "WGP1".toByteArray()
+        private val routeMarker = "WGR2".toByteArray()
     }
 
-    // A capability prefix keeps WG03 the same size for older peers. Received
-    // tokens remain byte-for-byte intact, including the 28 random suffix bytes.
-    constructor() : this(probeMarker + ByteArray(SIZE - probeMarker.size).also(random::nextBytes))
+    // Append a capability inside the fixed-size token, never to the method
+    // mask. Older peers still see WGP1 and use the original ACK/READY pair.
+    // At least 24 random bytes remain. Received tokens are never rewritten.
+    constructor(routes: Boolean = false) : this(ByteArray(SIZE).also {
+        random.nextBytes(it)
+        probeMarker.copyInto(it)
+        if (routes) routeMarker.copyInto(it, probeMarker.size)
+    })
 
     init { require(token.size == SIZE) }
     private val token = token.copyOf()
     val supportsProbe = this.token.copyOf(probeMarker.size).contentEquals(probeMarker)
+
+    val supportsRoutes = supportsProbe && routeMarker.indices.all {
+        this.token[probeMarker.size + it] == routeMarker[it]
+    }
 
     fun bytes() = token.copyOf()
     fun matches(other: StandbySession) = MessageDigest.isEqual(token, other.token)

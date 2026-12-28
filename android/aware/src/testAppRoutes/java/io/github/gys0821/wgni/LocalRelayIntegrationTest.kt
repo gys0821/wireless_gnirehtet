@@ -104,7 +104,7 @@ class LocalRelayIntegrationTest {
         return received.socketAddress as InetSocketAddress
     }
 
-    private fun exchange(rust: Process, relayPort: Int, echo: DatagramSocket, classic: Boolean) {
+    private fun exchange(rust: Process, relayPort: Int, echo: DatagramSocket, medium: Transport) {
         val direct = Random.nextInt(49152, 65535)
         val selected = direct + 1
         val source = BoundRoute(echo.localAddress)
@@ -120,10 +120,10 @@ class LocalRelayIntegrationTest {
                     tunnel = tunnel, receiverRoutes = routes).use { peer ->
                     ServerSocket(0, 1, loopback).use { listener ->
                         listener.soTimeout = 3000
-                        if (classic) {
+                        if (medium.isBluetooth) {
                             val outbound = Socket(loopback, listener.localPort)
-                            peer.bluetooth(PeerStream(outbound), false, Transport.CLASSIC, "ABCDEFGHIJKLMNOP")
-                            host.bluetooth(PeerStream(listener.accept()), true, Transport.CLASSIC,
+                            peer.bluetooth(PeerStream(outbound), false, medium, "ABCDEFGHIJKLMNOP")
+                            host.bluetooth(PeerStream(listener.accept()), true, medium,
                                 "ABCDEFGHIJKLMNOP", relayPort)
                         } else {
                             peer.connect(listener.localSocketAddress as InetSocketAddress) {}
@@ -150,11 +150,13 @@ class LocalRelayIntegrationTest {
         await { source.bound.single().isClosed && rust.sockets("udp").isEmpty() }
     }
 
-    @Test fun twoAppsReachTheSameLocalEchoThroughDistinctRelays() = runRelays(false)
+    @Test fun twoAppsReachTheSameLocalEchoThroughDistinctRelays() = runRelays(Transport.AWARE)
 
-    @Test fun classicWgb2KeepsTheRustAndJavaSocketsDistinct() = runRelays(true)
+    @Test fun classicWgb2KeepsTheRustAndJavaSocketsDistinct() = runRelays(Transport.CLASSIC)
 
-    private fun runRelays(classic: Boolean) {
+    @Test fun codedWgb2KeepsTheRustAndJavaSocketsDistinct() = runRelays(Transport.CODED)
+
+    private fun runRelays(medium: Transport) {
         val dir = System.getenv("GNIREHTET_LINUX")
         assumeTrue("Set GNIREHTET_LINUX to the Rust Linux release directory", !dir.isNullOrBlank())
         val local = NetworkInterface.getNetworkInterfaces().asSequence()
@@ -172,7 +174,7 @@ class LocalRelayIntegrationTest {
             assertEquals("0100007F:%04X".format(port), rust.sockets("tcp").single())
             DatagramSocket(0, checkNotNull(local)).use { echo ->
                 echo.soTimeout = 3000
-                exchange(rust, port, echo, classic)
+                exchange(rust, port, echo, medium)
             }
         } finally {
             rust.destroy()

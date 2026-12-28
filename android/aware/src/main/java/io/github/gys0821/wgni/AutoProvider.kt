@@ -25,6 +25,9 @@ internal class AutoProvider(
     private val standby: StandbySession? = null,
     private val direct: Boolean = false,
     private val issueSession: Boolean = false,
+    private val providerRoutes: RouteRegistry? = null,
+    private val routeRefresh: (() -> Unit)? = null,
+    private val retireActive: (() -> Boolean)? = null,
     private val boost: () -> Unit = {},
     private val companionRequested: () -> Unit = {},
     private val assisted: (Transport, Transport) -> Unit = { _, _ -> }
@@ -186,7 +189,7 @@ internal class AutoProvider(
             // never receive the token of the peer that wins admission.
             issued = when {
                 !enhanced -> null
-                issueSession -> StandbySession()
+                issueSession -> StandbySession(routes = BuildConfig.APP_ROUTES && routeRefresh != null)
                 else -> standby
             }
             methods = offers + candidates.keys
@@ -195,6 +198,9 @@ internal class AutoProvider(
                 allowCompanion = method.isBluetooth && context.companionAvailable(host = true),
                 onCompanion = { onWinner(companionRequested) },
                 offers = methods, admit = ::admit, standby = issued,
+                providerRoutes = providerRoutes,
+                onRouteRefresh = routeRefresh?.let { refresh -> { onWinner(refresh) } },
+                commitStandby = if (direct) retireActive else null,
                 active = { onWinner {
                     main.removeCallbacks(timeout)
                     connected()

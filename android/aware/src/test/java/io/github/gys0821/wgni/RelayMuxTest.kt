@@ -47,7 +47,7 @@ class RelayMuxTest {
             Connector(ref, reply, failed).also { beforeOpen(); opened.add(it) }
     }
 
-    private class Fixture(classic: Boolean = false) : Closeable {
+    private class Fixture(classic: Boolean = false, coded: CodedRouteWriter? = null) : Closeable {
         val vpnSource = Source(RouteGrant(APP_VPN_KEY, 1, 3))
         val thirdSource = Source(RouteGrant("test.tcp", 257, 1))
         val registry = RouteRegistry(listOf(vpnSource, thirdSource))
@@ -67,7 +67,7 @@ class RelayMuxTest {
                 current() && writes.add(ref to packet)
             },
             failure = { fault, _ -> errors.add(fault) },
-            classicBatch = if (!classic) null else { batch ->
+            coded = coded, classicBatch = if (!classic && coded == null) null else { batch ->
                 beforeClassic(batch)
                 beforeWrite()
                 for (frame in batch) frame.sent = frame.current() && writes.add(frame.ref to frame.bytes)
@@ -85,8 +85,8 @@ class RelayMuxTest {
     private fun <T> LinkedBlockingQueue<T>.next(): T =
         poll(3, SECONDS) ?: throw AssertionError("No event before deadline")
 
-    private fun runMux(classic: Boolean = false, test: Fixture.() -> Unit) {
-        Fixture(classic).use { f ->
+    private fun runMux(classic: Boolean = false, coded: CodedRouteWriter? = null, test: Fixture.() -> Unit) {
+        Fixture(classic, coded).use { f ->
             f.mux.start(f.direct)
             val initial = List(5) { f.states.next() }
             f.vpn = f.vpnSource.opened.next()
@@ -198,6 +198,142 @@ class RelayMuxTest {
             resume.countDown()
         }
         assertEquals(direct.ref, writes.next().first)
+    }
+
+    private fun largeCodedReply(port: Int): ByteArray {
+        val packet = relayTcpPacket(8192)
+        ByteBuffer.wrap(packet).putInt(12, 0x0a010203).putShort(22, port.toShort()).putInt(24, 322)
+        return sealRelayPacket(packet)
+    }
+
+    @Test fun codedAckGroupAndMaximumDnsCanPassASplitButSameTupleWaitsForItsTail() {
+        val le = CodedRouteWriter(true)
+        runMux(coded = le) {
+            establish(direct, 31501)
+            establish(vpn, 31502)
+            val query = codedDnsPacket(false)
+            mux.submit(vpn.ref, query, query.size)
+            assertArrayEquals(query, vpn.accepted.next())
+            val dns = codedDnsPacket(true, size = 540)
+            val sameFlow = packet(31501, reply = true).apply { this[33] = 0x10 }
+            val other = packet(31502, reply = true).apply { this[33] = 0x10 }
+            val groups = LinkedBlockingQueue<Int>()
+            beforeClassic = { batch ->
+                groups.add(batch.size)
+                if (groups.size == 1) {
+                    direct.reply(sameFlow)
+                    repeat(4) { vpn.reply(other.clone()) }
+                    vpn.reply(dns)
+                }
+            }
+            val large = largeCodedReply(31501)
+            direct.reply(large)
+            val replies = List(12) { writes.next() } // Six parts, five ACKs and one DNS.
+            assertEquals(listOf(1, 4, 1, 1, 1, 1, 1, 1, 1), groups.toList())
+            for (i in 1..4) {
+                assertEquals(vpn.ref, replies[i].first)
+                assertArrayEquals(other, replies[i].second)
+            }
+            assertEquals(vpn.ref, replies[6].first)
+            assertArrayEquals(dns, replies[6].second)
+            assertArrayEquals(sameFlow, replies.last().second)
+            val parts = replies.filter { it.first == direct.ref }.dropLast(1)
+            assertEquals(6, parts.size)
+            var start = 40
+            for ((_, data) in parts) {
+                val end = start + data.size - 40
+                assertArrayEquals(large.copyOfRange(start, end), data.copyOfRange(40, data.size))
+                start = end
+            }
+            assertEquals(large.size, start)
+            assertEquals(4L, checkNotNull(le.ackDelay()).prioritized)
+            assertEquals(1L, le.splitPackets)
+            assertEquals(0, le.pending())
+        }
+    }
+
+    @Test fun codedPublishesOtherRouteWithdrawalBeforeTheNextDirectPart() {
+        val le = CodedRouteWriter(true)
+        runMux(coded = le) {
+            establish(direct, 31501)
+            val stages = LinkedBlockingQueue<Boolean>()
+            val calls = AtomicInteger()
+            beforeClassic = {
+                when (calls.incrementAndGet()) {
+                    1 -> vpnSource.change(false)
+                    2 -> stages.add(!table.permits(vpn.ref, 6))
+                }
+            }
+            direct.reply(largeCodedReply(31501))
+            assertTrue(stages.next())
+            assertFalse(states.next().second)
+            repeat(6) { assertEquals(direct.ref, writes.next().first) }
+            assertEquals(0L, mux.discarded)
+        }
+    }
+
+    @Test fun codedWithdrawalBetweenPartsRejectsOnlyTheRetiredEpoch() {
+        val le = CodedRouteWriter(true)
+        runMux(coded = le) {
+            establish(vpn, 31501)
+            val outcomes = LinkedBlockingQueue<Boolean>()
+            val old = vpn.reply as ClassicReplies
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val calls = AtomicInteger()
+            beforeClassic = {
+                if (calls.incrementAndGet() == 2) {
+                    entered.countDown()
+                    check(release.await(3, SECONDS))
+                }
+            }
+            try {
+                old.offer(largeCodedReply(31501), ClassicReplies.Receipt({ true }, { outcomes.add(it) }))
+                assertTrue(entered.await(3, SECONDS))
+                assertEquals(1500, writes.next().second.size)
+                assertTrue(outcomes.isEmpty())
+                vpnSource.change(false)
+            } finally {
+                release.countDown()
+            }
+            assertEquals(false, outcomes.next())
+            assertFalse(states.next().second)
+            assertTrue(writes.isEmpty())
+            exchange(direct, 31502)
+            vpnSource.change(true)
+            val replacement = vpnSource.opened.next()
+            assertEquals(replacement.ref to true, states.next())
+            assertTrue(replacement.ref.epoch > vpn.ref.epoch)
+            old.offer(largeCodedReply(31501), ClassicReplies.Receipt({ true }, { outcomes.add(it) }))
+            assertEquals(false, outcomes.next())
+            exchange(replacement, 31503)
+            assertEquals(0L, le.splitPackets)
+            assertEquals(0, le.pending())
+        }
+    }
+
+    @Test fun codedReservationsSurviveAMixedBacklogAndAreReleasedOnRevocation() {
+        val le = CodedRouteWriter(true)
+        runMux(coded = le) {
+            establish(vpn, 31501)
+            val query = codedDnsPacket(false)
+            mux.submit(vpn.ref, query, query.size)
+            assertArrayEquals(query, vpn.accepted.next())
+            holdWire {
+                repeat(32) { vpn.reply(data(31501, it)) }
+                assertEquals(32, le.pending())
+                vpn.reply(data(31501, 33))
+                assertEquals(1L, mux.discarded)
+                vpn.reply(packet(31501, reply = true).apply { this[33] = 0x10 })
+                vpn.reply(codedDnsPacket(true, size = 540))
+                assertEquals(34, le.pending())
+                vpnSource.change(false)
+                assertEquals(0, le.pending())
+            }
+            assertFalse(states.next().second)
+            exchange(direct, 31502)
+            assertTrue(writes.isEmpty())
+        }
     }
 
     @Test fun classicCommitsOneBatchOfAcksOnlyAfterWritingAndSkipsExpiredTickets() = runMux(classic = true) {

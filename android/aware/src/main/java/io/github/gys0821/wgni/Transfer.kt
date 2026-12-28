@@ -95,6 +95,9 @@ private const val WINDOW_ACK = 1
 private const val WINDOW_READY = 2
 private const val PROBE = 8
 private const val PROBE_OK = 9
+// Only routed WG03. Relay ID + PREPARED confirms a new direct connector
+// and a closed VPN gate. After READY the first Direct STATE commits the move.
+private const val ROUTES_PREPARED = 0x0e
 private const val RELAY_PORT = 31416
 
 // One transfer attempt. Byte counts include only complete IPv4 frames on the
@@ -154,7 +157,8 @@ internal class Transfer(
     private val receiverGate: (() -> PacketGate)? = null,
     private val providerRoutes: RouteRegistry? = null,
     private val receiverRoutes: ReceiverRoutes? = null,
-    private val onRouteRefresh: (() -> Unit)? = null
+    private val onRouteRefresh: (() -> Unit)? = null,
+    private val commitStandby: (() -> Boolean)? = null
 ) : Closeable {
     private val offers = offers.toSet()
     private val workers = Executors.newFixedThreadPool(2)
@@ -177,14 +181,16 @@ internal class Transfer(
     @Volatile var companionCode: String? = null
         private set
     @Volatile private var codedSender: CodedSender? = null
+    @Volatile private var codedRoutes: CodedRouteWriter? = null
     private var codedTx: Int? = null
     private var tunRetry: CodedTunRetry? = null
     @Volatile private var udpDropped = 0L
     val codedStats get() = coded?.stats?.copy(
-        split = codedSender?.splitPackets ?: 0L, tcpLimit = codedSender?.tcpLimit,
+        split = codedSender?.splitPackets ?: codedRoutes?.splitPackets ?: 0L,
+        tcpLimit = codedSender?.tcpLimit ?: codedRoutes?.tcpLimit,
         tcpRecovered = tunRetry?.recovered ?: 0L, tcpDropped = tunRetry?.exhausted ?: 0L, udpDropped = udpDropped,
         dnsRecovered = tunRetry?.dnsRecovered ?: 0L)
-    internal fun pendingCodedPackets() = codedSender?.pending() ?: 0
+    internal fun pendingCodedPackets() = codedSender?.pending() ?: codedRoutes?.pending() ?: 0
 
     fun activateCoded(event: (LogEvent) -> Unit) {
         if (!ended) coded?.activate(codingHints, { wire?.requestCoding(it) == true }, event)
@@ -226,7 +232,7 @@ internal class Transfer(
             sent, received, filtered.get() + (classifier?.discarded ?: 0L) + (mux?.discarded ?: 0L),
             dropped, peer?.lastResponseMs(), age(lastData),
             peer?.pings ?: 0, peer?.pongs ?: 0, tcpAttempts, age(writingSince) ?: 0L,
-            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay(),
+            ackSavedBytes.takeIf { it >= 0 }, codedSender?.ackDelay() ?: codedRoutes?.ackDelay(),
             routeTable?.sample().orEmpty(), classifier?.unresolved ?: 0L,
             routeTable?.metrics?.sample(mux?.relayStats()), classifier?.lookupErrors ?: 0L
         )
@@ -340,7 +346,9 @@ internal class Transfer(
 
     // The relay ID and window handshake are unbuffered. Only after both are
     // complete may heartbeat/control bytes appear between whole IPv4 packets.
-    @Synchronized private fun startWire(stream: PeerStream, host: Boolean, methods: Set<Transport>, wg03: Boolean) {
+    @Synchronized private fun startWire(stream: PeerStream, host: Boolean, methods: Set<Transport>, session: StandbySession?,
+                                        deferStart: Boolean = false) {
+        val wg03 = session != null
         if (ended) throw IOException("Closed")
         if (!enhanced) return
         val peer = PeerWire(stream, { fail(Fault.HEARTBEAT) }, { fail(Fault.PEER_WRITE, it) },
@@ -350,6 +358,9 @@ internal class Transfer(
             onCompanion = if (host && stream.companionCode != null) onCompanion else null,
             onCoding = if (host && stream.codedHints) { value -> coded?.peerCoding(value) } else null,
             coded = bluetoothTransport == Transport.CODED, routes = routeTable,
+            standbyRoutes = BuildConfig.APP_ROUTES && session?.supportsRoutes == true &&
+                (bluetoothTransport == null || stream.classicRoutes) && receiverGate == null &&
+                (if (host) onRouteRefresh != null else tunnel != null),
             fixedAware = bluetoothTransport == null && !wg03 && methods.isEmpty() &&
                 receiverGate == null && beforeAttach == null &&
                 (if (host) onRouteRefresh != null else tunnel != null),
@@ -358,6 +369,8 @@ internal class Transfer(
                 if (!ended && ref.id == 1) receiverRoutes?.status?.invoke(ready)
             })
         codingHints = stream.codedHints
+        if (routeTable != null && bluetoothTransport == Transport.CODED)
+            codedRoutes = CodedRouteWriter(host, codedTx, dnsCache, tunRetry)
         // Publish the queue before the wire. A WG03 TUN reader can begin
         // producing as soon as it sees a non-null wire after READY.
         fun sendBatch(buf: ByteArray, offset: Int, size: Int, saved: Int): Int {
@@ -395,7 +408,7 @@ internal class Transfer(
         wire = peer
         // PeerWire owns closure, including a pending STOP.
         resources.remove(stream.socket)
-        peer.start()
+        if (!deferStart) peer.start()
     }
 
     private fun tcp(socket: Socket): PeerStream {
@@ -470,6 +483,8 @@ internal class Transfer(
             for (item in batch) {
                 if (!item.sent) continue
                 val data = item.bytes
+                if (codedRoutes != null && source != null && data[9].toInt() == 17)
+                    dnsMonitor?.sent(data, data.size)
                 sent += data.size
                 table.metrics.toPeer(item.ref).wrote(elapsed)
                 table.count(item.ref, sent = data.size)
@@ -572,13 +587,12 @@ internal class Transfer(
         else if (transport == Transport.CODED) tunRetry = CodedTunRetry({ ended })
         track(peer.socket)
         runIo(Fault.BT_AUTH) {
-            // Capability only, never sharing permission. Neither WG03 nor
-            // standby probes can acquire route refresh on an ordinary link.
-            val fixedClassic = BuildConfig.APP_ROUTES && transport == Transport.CLASSIC &&
-                offers.isEmpty() && standby == null && beforeAttach == null && receiverGate == null &&
-                probeTarget == null && onProbe == null && (!host || onRouteRefresh != null)
+            // Discovery helpers never take a data path. A WG03 provider may
+            // accept both a probe and an authenticated standby candidate.
+            val allowRoutes = BuildConfig.APP_ROUTES && receiverGate == null && probeTarget == null &&
+                (!host || (onRouteRefresh != null && offers.isEmpty()) || standby?.supportsRoutes == true)
             val encrypted = BluetoothProtocol.authenticate(peer, host, transport, code,
-                companion = allowCompanion && probeTarget == null, classicRoutes = fixedClassic)
+                companion = allowCompanion && probeTarget == null, classicRoutes = allowRoutes)
             companionCode = encrypted.companionCode
             if (host) serve(encrypted, relayPort) else receive(encrypted)
         }
@@ -609,7 +623,8 @@ internal class Transfer(
                 WINDOW_ACK -> Unit
                 RouteHandshake.REQUEST -> {
                     step = Fault.ROUTE_HANDSHAKE
-                    if ((bluetoothTransport != null && !peer.classicRoutes) || standby != null || mask != 0)
+                    if ((bluetoothTransport != null && !peer.classicRoutes) ||
+                        (mask != 0 && standby?.supportsRoutes != true))
                         RouteHandshake.reject(peer.output, 3)
                     val registry = providerRoutes ?: RouteHandshake.reject(peer.output, 1)
                     routeTable = RouteTable(RouteHandshake.accept(peer.input, peer.output, registry::approve))
@@ -650,17 +665,22 @@ internal class Transfer(
         val id = direct.clientId
         relay.soTimeout = 0
         step = Fault.SEND_ID
-        peer.output.write(byteArrayOf(
-            (id ushr 24).toByte(), (id ushr 16).toByte(), (id ushr 8).toByte(), id.toByte()
-        ))
+        val preparing = standby != null && routeTable != null
+        val response = ByteBuffer.allocate(if (preparing) 5 else 4).putInt(id)
+        if (preparing) response.put(ROUTES_PREPARED.toByte())
+        peer.output.write(response.array())
         if (standby != null) {
             // Keep the old transfer alive until B has actually attached its VPN.
             step = Fault.PEER_READ
             peer.readTimeout(8000)
             if (peer.input.readUnsignedByte() != WINDOW_READY) throw IOException("Receiver not ready")
+            // Never replace a live path on a probe, grant, relay ID or an
+            // abandoned candidate. Retire the previous writer before READY
+            // is published on the new one. No mux exists on a losing attempt.
+            if (preparing && commitStandby?.invoke() == false) throw IOException("Standby retired")
             peer.readTimeout(0)
         }
-        startWire(peer, true, offers, standby != null)
+        startWire(peer, true, offers, standby)
         if (bluetooth != null) ackSavedBytes = 0L
         routeTable?.let { return serveRoutes(peer, direct, it) }
         activate()
@@ -698,7 +718,7 @@ internal class Transfer(
         val channel = checkNotNull(wire)
         val router = track(RelayMux(checkNotNull(providerRoutes), table,
             { ref, ready -> channel.writeRouteState(ref, ready) }, ::writeRouted, failure = ::fail,
-            classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null))
+            classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes))
         mux = router
         router.start(direct)
         activate()
@@ -738,10 +758,12 @@ internal class Transfer(
         step = Fault.RECEIVE_ID
         if (receiverRoutes != null) {
             if (!enhanced || receiverGate != null || (bluetoothTransport != null && !peer.classicRoutes) ||
-                probeTarget != null || beforeAttach != null)
+                probeTarget != null || (beforeAttach != null && standby?.supportsRoutes != true))
                 return fail(Fault.ROUTE_TRANSPORT)
             step = Fault.ROUTE_HANDSHAKE
         }
+        val approval = receiverRoutes?.policy?.approval
+        if (receiverRoutes != null && approval == null) return fail(Fault.ROUTE_POLICY)
         if (probeTarget != null && (window == null || standby?.supportsProbe != true)) return rejectWindow(peer)
         if (!enhanced && standby != null) return rejectWindow(peer)
         peer.readTimeout(8000)
@@ -769,7 +791,9 @@ internal class Transfer(
             if (receiverRoutes == null) {
                 peer.output.writeByte(WINDOW_ACK)
             } else {
-                if (methods.isNotEmpty() || session != null) return fail(Fault.ROUTE_TRANSPORT)
+                if (methods.isNotEmpty() && (session?.supportsRoutes != true ||
+                        (bluetoothTransport ?: Transport.AWARE) !in methods))
+                    return fail(Fault.ROUTE_TRANSPORT)
                 routeTable = RouteTable(RouteHandshake.request(peer.input, peer.output,
                     receiverRoutes.policy.requiredKeys))
             }
@@ -779,27 +803,39 @@ internal class Transfer(
         // Treat a missing client ID like any other transient relay loss.
         step = Fault.RECEIVE_ID
         peer.input.readInt()
+        val routedMove = session != null && receiverRoutes != null
         if (receiverRoutes == null) peer.readTimeout(0)
+        if (routedMove) {
+            step = Fault.ROUTE_HANDSHAKE
+            if (peer.input.readUnsignedByte() != ROUTES_PREPARED) throw IOException("Routes not prepared")
+            if (receiverRoutes?.policy?.approval !== approval) return fail(Fault.ROUTE_POLICY)
+        }
         step = Fault.VPN_START
         val attempt = claimTunnel() ?: return
         val gate = receiverGate?.let { track(it()) }
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
-        if (ready == null) startWire(peer, false, methods, false)
+        if (ready == null) startWire(peer, false, methods, null)
         val routing = receiverRoutes?.let { config ->
             // Retain the handshake read timeout through the first Direct
             // advertisement. Do not publish a sender with an empty route
             // table and never hold Direct traffic for the optional VPN.
-            step = Fault.ROUTE_HANDSHAKE
-            if (!checkNotNull(wire).readInitialDirect()) return fail(Fault.REMOTE_STOP)
-            peer.readTimeout(0)
-            step = Fault.VPN_START
+            if (!routedMove) {
+                step = Fault.ROUTE_HANDSHAKE
+                if (!checkNotNull(wire).readInitialDirect()) return fail(Fault.REMOTE_STOP)
+                peer.readTimeout(0)
+                step = Fault.VPN_START
+            } else {
+                // The classifier exists before attach, but the TUN cannot
+                // submit data until A confirms ownership of this attempt.
+                startWire(peer, false, methods, session, deferStart = true)
+            }
             track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
                 dnsMonitor?.observe(data, data.size, reply = false)
                 writeRouted(data, ref, current)
-            }, ::fail, classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null)).also { classifier = it }
+            }, ::fail, classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes)).also { classifier = it }
         }
-        if (bluetoothTransport == null || routing != null) tunRetry = CodedTunRetry({ ended })
+        if (tunRetry == null && (bluetoothTransport == null || routing != null)) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(
@@ -853,6 +889,7 @@ internal class Transfer(
             attempt.attach({ establish()?.let(::AndroidTun) }) { packet, size ->
                 // The TUN reader can run as soon as attach installs this sender.
                 // READY must precede every packet, heartbeat and control on WG03.
+                if (routedMove && ready?.count != 0L) return@attach
                 if (ready != null && wire == null) {
                     ready.await()
                     if (wire == null) return@attach
@@ -867,18 +904,33 @@ internal class Transfer(
             if (ready != null) {
                 if (ended) return
                 step = Fault.PEER_WRITE
+                if (routedMove && receiverRoutes?.policy?.approval !== approval) return fail(Fault.ROUTE_POLICY)
                 peer.output.writeByte(WINDOW_READY)
-                startWire(peer, false, methods, true)
+                if (routedMove) {
+                    step = Fault.ROUTE_HANDSHAKE
+                    val channel = checkNotNull(wire)
+                    if (!channel.readInitialDirect()) return fail(Fault.REMOTE_STOP)
+                    if (receiverRoutes?.policy?.approval !== approval) return fail(Fault.ROUTE_POLICY)
+                    peer.readTimeout(0)
+                    channel.start()
+                    ready.countDown()
+                } else startWire(peer, false, methods, session)
             }
         } finally {
-            ready?.countDown()
+            // Only the legacy sender waits on this latch. Routed senders
+            // must keep discarding packets on every aborted commit.
+            if (!routedMove) ready?.countDown()
         }
         val udp = if (routing == null) null else object : UdpReplySink {
             override fun write(packet: ByteArray) = if (ended) null else attempt.writeReply(packet)
             override fun completed(packet: ByteArray, written: Boolean) {
                 if (ended) return
                 if (written) dnsMonitor?.observe(packet, packet.size, reply = true)
-                else recordDrop(packet)
+                else {
+                    if (codedRoutes != null && dnsCache?.isReply(packet, packet.size) == true)
+                        dnsMonitor?.deliveryFailed(packet, packet.size)
+                    recordDrop(packet)
+                }
             }
         }
         activate(id, session)

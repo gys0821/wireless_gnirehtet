@@ -77,7 +77,7 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
                 <include layout="@layout/vpn_shortcut"/>
                 <TextView android:id="@+id/app_routes_warning" style="@style/Body" android:visibility="gone"
-                    android:text="@string/vpn_aware_required" android:textColor="@color/status_warn" android:layout_marginTop="6dp"/>
+                    android:text="@string/vpn_session_locked" android:textColor="@color/status_warn" android:layout_marginTop="6dp"/>
                 <Button android:id="@+id/receiver_vpn_toggle" style="@style/Control" android:layout_marginTop="6dp"
                     android:visibility="gone"/>
                 <Button android:id="@+id/receiver_route_retry" style="@style/Control" android:layout_marginTop="6dp"

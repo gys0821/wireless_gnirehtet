@@ -20,9 +20,10 @@ internal object BluetoothProtocol {
     private val random = SecureRandom()
     private val codingPrefix = "WGCOD1".toByteArray()
     private val companionMarker = "WGAWR1".toByteArray()
-    // Fixed Classic only. The first six bytes remain available to the
-    // optional Aware companion, even when that feature is turned off.
+    // Keep Classic's existing offset and LE's coding and companion slots.
+    // Only a mutually advertised marker permits tagged packets.
     private val classicRoutesMarker = "WGRTE1".toByteArray()
+    private val codedRoutesMarker = "WGR2".toByteArray()
     private const val MAX_RECORD = 16384
     private const val TAG_BYTES = 16
     const val RECORD_OVERHEAD = 2 + TAG_BYTES
@@ -75,14 +76,15 @@ internal object BluetoothProtocol {
         // Sender first in each proof prevents reflection. Read exactly the
         // handshake because the first encrypted record may already be queued.
         // Older WGB2 peers accept any 32-byte challenge. Capabilities are
-        // covered by both proofs and leave at least 20 fresh random bytes.
+        // covered by both proofs and leave at least 16 fresh random bytes.
         val challenge = ByteArray(32).also(random::nextBytes)
         val coded = transport == Transport.CODED
         if (coded) codingPrefix.copyInto(challenge)
         val companionOffset = if (coded) codingPrefix.size else 0
         if (companion) companionMarker.copyInto(challenge, companionOffset)
-        val routing = transport == Transport.CLASSIC && classicRoutes
-        if (routing) classicRoutesMarker.copyInto(challenge, companionMarker.size)
+        val routeOffset = companionOffset + companionMarker.size
+        val routeMarker = if (coded) codedRoutesMarker else classicRoutesMarker
+        if (classicRoutes) routeMarker.copyInto(challenge, routeOffset)
         val local = header(host) + challenge
         peer.output.write(local)
         peer.output.flush()
@@ -111,7 +113,7 @@ internal object BluetoothProtocol {
         val records = Records(peer)
         return PeerStream(peer.socket, records.input(key(!host)), records.output(key(host)),
             codedHints = coded && advertised(codingPrefix, 0), companionCode = companionCode, buffered = true,
-            classicRoutes = routing && advertised(classicRoutesMarker, companionMarker.size))
+            classicRoutes = classicRoutes && advertised(routeMarker, routeOffset))
     }
 
     // Each direction has its own implicit sequence number. Only the big-endian

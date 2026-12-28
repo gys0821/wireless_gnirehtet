@@ -61,7 +61,7 @@ internal class CodedSender(
     private var queuedPackets = 0
     private var queuedBytes = 0
     @Volatile private var closed = false
-    private val download = if (host) CodedTcp(maxTx, clock) else null
+    private val download = if (host) CodedTcp(maxTx, clock = clock) else null
     private val queries = if (host) CodedDnsQueries(clock) else null
     // One shared budget for DNS and SYN-ACK, with the original SYN-ACK
     // burst limit. Only the writer spends credit, in encrypted stream bytes.

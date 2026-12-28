@@ -15,9 +15,13 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
-// A's Auto policy and its handover candidates do not negotiate app routes.
+// Auto is A's offer policy. B always chooses a physical transport.
 internal val Transport.supportsFixedAppRoutes: Boolean
-    get() = this == Transport.AWARE || this == Transport.CLASSIC
+    get() = this != Transport.AUTO
+
+internal val Link.receiverRouteLocked: Boolean
+    get() = provider == false && !receiverChecking && receiverRoutes == null && cancelSwitch == null &&
+        (message == R.string.active || message == R.string.dns_delay)
 
 internal fun transportKey(host: Boolean) = if (host) "provider_transport" else "transport"
 
@@ -63,8 +67,9 @@ internal fun Context.providerVpnSummary(store: AppRouteStore): String {
 internal class ReceiverEdit(val saved: AppRouteSelection?) {
     private val session = Link.sessionVersion
     private val receiver = Link.receiverRoutes
+    private val method = Link.transport.takeIf { Link.provider == false }
     val current get() = Link.canEditReceiverRoutes && session == Link.sessionVersion &&
-        receiver === Link.receiverRoutes
+        receiver === Link.receiverRoutes && (method == null || method == Link.transport)
 
     fun save(store: AppRouteStore, selection: AppRouteSelection) =
         current && store.readForDisplay() == saved && store.save(selection)
@@ -153,6 +158,7 @@ class VpnSettingsActivity : WgniActivity() {
     private val provider get() = Link.provider ?: choices.getBoolean("host", true)
     private val aware by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) }
     private val classic by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
+    private val coded by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
     private val receiverToggle = ReceiverVpnToggle(this, ::render)
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
@@ -163,7 +169,7 @@ class VpnSettingsActivity : WgniActivity() {
         view(R.id.back).setOnClickListener { finish() }
         fun select(id: Int, method: Transport, supported: Boolean) {
             view(id).setOnClickListener {
-                if (Link.canEditAppRoutes && supported) {
+                if (Link.canEditAppRoutes && supported && (provider || method.supportsFixedAppRoutes)) {
                     choices.edit().putString(transportKey(provider), method.name).apply()
                     Link.show(R.string.idle)
                 }
@@ -171,6 +177,14 @@ class VpnSettingsActivity : WgniActivity() {
         }
         select(R.id.vpn_use_aware, Transport.AWARE, aware)
         select(R.id.vpn_use_classic, Transport.CLASSIC, classic)
+        select(R.id.vpn_use_coded, Transport.CODED, coded)
+        select(R.id.vpn_use_auto, Transport.AUTO, true)
+        view(R.id.receiver_auto_switch).setOnClickListener {
+            if (Link.canEditAppRoutes && !provider) {
+                choices.edit().putBoolean(RECEIVER_AUTO_SWITCH, (it as CheckBox).isChecked).apply()
+            }
+            render()
+        }
         view(R.id.app_routes_allow).setOnClickListener {
             store.setProviderAllowed((it as CheckBox).isChecked)
             render()
@@ -222,20 +236,42 @@ class VpnSettingsActivity : WgniActivity() {
             Link.receiverChecking -> R.string.app_route_verifying
             retry != null -> Link.message
             Link.provider == false && receiverEditable -> R.string.app_routes_live_note
-            Link.provider == false && method == Transport.CLASSIC &&
-                (Link.message == R.string.active || Link.message == R.string.dns_delay) ->
-                R.string.vpn_classic_locked
-            !method.supportsFixedAppRoutes -> R.string.app_routes_aware
+            Link.receiverRouteLocked -> R.string.vpn_session_locked
+            Link.provider == false -> Link.message
             method == Transport.AWARE && !aware -> R.string.bt_aware_unsupported
             method == Transport.CLASSIC && !classic -> R.string.bt_unsupported
+            method == Transport.CODED && !coded -> R.string.coded_unsupported
             else -> R.string.vpn_how
         })
+        text(R.id.vpn_transport_note).apply {
+            val note = when {
+                Link.provider == false && receiverEditable && retry == null &&
+                    Link.switchOptions.any { it != method } -> R.string.vpn_switch_help
+                editable && method == Transport.AUTO -> R.string.vpn_auto_help
+                editable && method == Transport.CODED && coded -> R.string.vpn_coded_help
+                else -> null
+            }
+            visibility = if (note == null) View.GONE else View.VISIBLE
+            if (note != null) setText(note)
+        }
+        view(R.id.vpn_transport_options).visibility = if (editable) View.VISIBLE else View.GONE
         view(R.id.vpn_use_aware).visibility =
             if (editable && aware && method != Transport.AWARE) View.VISIBLE else View.GONE
         view(R.id.vpn_use_classic).visibility =
             if (editable && classic && method != Transport.CLASSIC) View.VISIBLE else View.GONE
+        view(R.id.vpn_use_coded).visibility =
+            if (editable && coded && method != Transport.CODED) View.VISIBLE else View.GONE
+        view(R.id.vpn_use_auto).visibility =
+            if (editable && host && method != Transport.AUTO) View.VISIBLE else View.GONE
+        findViewById<CheckBox>(R.id.receiver_auto_switch).apply {
+            visibility = if (editable && !host) View.VISIBLE else View.GONE
+            isChecked = receiverAutoSwitch()
+            view(R.id.receiver_auto_help).visibility =
+                if (editable && !host && isChecked) View.VISIBLE else View.GONE
+        }
         view(R.id.vpn_open_diagnostics).visibility = if (Link.provider != null) View.VISIBLE else View.GONE
-        view(R.id.app_routes_locked).visibility = if (receiverEditable) View.GONE else View.VISIBLE
+        view(R.id.app_routes_locked).visibility =
+            if (!receiverEditable && host) View.VISIBLE else View.GONE
         view(R.id.vpn_provider_panel).visibility = if (Link.provider == false) View.GONE else View.VISIBLE
         // The external client belongs on A. Opening Android VPN settings on B
         // could lead the user to replace WGNI's receiver VPN.

@@ -8,7 +8,13 @@
     <string name="vpn_settings_missing">Open VPN settings in the Android Settings app.</string>
     <string name="vpn_use_aware">Use Wi-Fi Aware on this device</string>
     <string name="vpn_use_classic">Use Bluetooth Classic on this device</string>
-    <string name="vpn_classic_locked">This session does not support changing per-app VPN. Update WGNI on both devices and select Bluetooth Classic manually on both.</string>
+    <string name="vpn_use_auto">Let B choose (Auto on A)</string>
+    <string name="vpn_use_coded">Use Bluetooth LE Long Range on this device</string>
+    <string name="vpn_session_locked">This connection does not allow live VPN changes. Update WGNI on both devices and reconnect.</string>
+    <string name="vpn_transport_help">Choose the same method on A and B. To switch methods during a session, set A to Auto and select the first method on B.</string>
+    <string name="vpn_auto_help">B can switch methods on its home screen. For automatic recovery, enable automatic switching on B before connecting.</string>
+    <string name="vpn_coded_help">Long Range is best for small requests. Large transfers and reconnection can take longer.</string>
+    <string name="vpn_switch_help">Switch methods from the home screen. Apps may need to reconnect. Selected apps stay blocked until the VPN route is ready.</string>
     <string name="vpn_view_status">View connection diagnostics</string>
     <string name="vpn_active_transport">%1$s · %2$s</string>
     <string name="vpn_how">Selected apps → VPN on A\nOther apps → Termux on A</string>
@@ -18,7 +24,6 @@
     <string name="vpn_not_used">Off for this session</string>
     <string name="vpn_session_auto">This session · Automatic reapproval</string>
     <string name="vpn_session_manual">This session · Manual reapproval</string>
-    <string name="vpn_aware_required">Select Wi-Fi Aware or Bluetooth Classic for per-app VPN.</string>
     <string name="vpn_trust_note">Only allow a trusted B. It can access private networks over the VPN. A cannot verify the requesting app.</string>
     <string name="vpn_receiver_summary">B · %1$s</string>
 </resources>

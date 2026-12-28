@@ -300,7 +300,8 @@ class LinkService : VpnService() {
                 }
                 if (current.usable) {
                     if (waitingFor == R.string.mobile_wait) startAttempt()
-                } else if (active && transfer?.hasRoutes == true) {
+                } else if ((active && transfer?.hasRoutes == true) ||
+                    (auto && direct != null && providerRoutes != null && !active)) {
                     // The default callback describes WGNI's VPN. A transient
                     // loss says nothing about Termux's independent sockets.
                     if (lastRoute != current.route) record(LogEvent.ROUTE_CHANGED, snapshot = snapshot())
@@ -404,15 +405,16 @@ class LinkService : VpnService() {
     // request requires the pinned TUN but has no active stream to refresh.
     private fun offerReceiverControl(parked: Boolean = false) {
         if (!BuildConfig.APP_ROUTES || !resumable || !transport.supportsFixedAppRoutes ||
-            direct != null || switching != null || requested != null || pendingSwitch != null ||
-            receivedOffers.isNotEmpty()) return
-        if (!parked && ((transport == Transport.AWARE && awareStream == null) ||
+            switching != null || requested != null || receiverMove != null || pendingSwitch != null ||
+            (receivedOffers.isNotEmpty() && direct?.supportsRoutes != true)) return
+        if (!parked && ((direct == null && transport == Transport.AWARE && awareStream == null) ||
                 transfer?.canRefreshRoutes != true)) return
         val attempt = generation
         lateinit var change: (AppRouteSelection) -> Boolean
         change = { selection ->
             Looper.myLooper() == Looper.getMainLooper() && current(attempt) &&
                 Link.receiverRoutes === change && Link.provider == false && !Link.receiverChecking &&
+                requested == null && receiverMove == null &&
                 (if (parked) !active && link == null else active && transfer?.canRefreshRoutes == true) &&
                 changeReceiverRoutes(selection, parked)
         }
@@ -451,6 +453,7 @@ class LinkService : VpnService() {
     }
 
     private fun resumeReceiver(next: RoutePolicy?) {
+        val explicitRetry = !awaitingReplacement
         Link.clearReceiverRoutes()
         awaitingReplacement = false
         receiverPolicy = next
@@ -460,7 +463,19 @@ class LinkService : VpnService() {
         lastIssue = null
         Link.updateAppVpn(null)
         updateNotification(recovering = true)
-        startAttempt()
+        // A stops listening with this token after its recovery window.
+        // Only an explicit retry may rediscover A using the original code.
+        // The existing TUN and window ID remain pinned through admission.
+        if (explicitRetry && direct != null && recoveryEndsAt > 0L && SystemClock.uptimeMillis() >= recoveryEndsAt) {
+            clearDirect()
+            receivedOffers = emptySet()
+        }
+        if (direct == null) startAttempt() else {
+            armRecoveryDeadline()
+            scheduleAlternates()
+            Link.show(R.string.receiver_route_changing, false)
+            tryDirect()
+        }
     }
 
     private fun applyRoutes(next: RoutePolicy?, parked: Boolean, commit: () -> Unit): Boolean {
@@ -472,7 +487,8 @@ class LinkService : VpnService() {
             commit()
             return true
         }
-        if (!parked && transfer?.requestRouteRefresh() != true) return false
+        if (!parked && (receiverMove != null || requested != null || transfer?.requestRouteRefresh() != true)) return false
+        Link.switchTransport = null
         // The old sender is detached before any new choice is visible. No
         // transfer may reuse an owner, grant, delayed reply or queued packet.
         Link.clearReceiverRoutes()
@@ -499,7 +515,17 @@ class LinkService : VpnService() {
     // Classic, a new RFCOMM socket must authenticate before the WG01 exchange.
     // Keep the same authenticated device hint even if discoverability expired.
     private fun reopenRouteStream() {
-        if (transport == Transport.CLASSIC) {
+        if (direct != null) {
+            // Reopen with the pinned session credential rather than the public
+            // discovery code. The TUN drains until the replacement is committed.
+            closeAttempt(keepDirect = true)
+            armRecoveryDeadline()
+            scheduleAlternates()
+            Link.show(R.string.receiver_route_changing, false)
+            tryDirect()
+            return
+        }
+        if (bluetooth) {
             closeAttempt()
             startAttempt()
             return
@@ -524,7 +550,18 @@ class LinkService : VpnService() {
         awaitingReplacement = false
         pausedMessage = message
         record(LogEvent.PAUSED, fault.message, fault, snapshot = snapshot(error))
-        closeAttempt()
+        // A denied WG03 attempt must retain both the authenticated token
+        // and B's TUN. Neither the retry timer nor an old candidate may send.
+        if (direct != null) {
+            stopAutoSwitch()
+            stopAssistance()
+            discardMove()
+            requested = null
+            Link.cancelSwitch = null
+            main.removeCallbacks(directDeadline)
+            main.removeCallbacks(directRollback)
+        }
+        closeAttempt(keepDirect = direct != null)
         runCatching { setUnderlyingNetworks(emptyArray()) }
         offerReceiverControl(parked = true)
         updateNotification(recovering = true)
@@ -536,7 +573,7 @@ class LinkService : VpnService() {
         val store = AppRouteStore(this)
         try {
             if (host) {
-                if (transport.supportsFixedAppRoutes && store.providerAllowed() &&
+                if ((auto || transport.supportsFixedAppRoutes) && store.providerAllowed() &&
                     intent?.hasExtra("appRouteVpnHandle") == true) {
                     val platform = checkNotNull(application as? AppRoutePlatform)
                     val session = logSession
@@ -891,7 +928,7 @@ class LinkService : VpnService() {
                     if (current(attempt)) {
                         if (resumable && !enhanced) {
                             // Never silently drop the pinned allowance on a retry.
-                            finish(Fault.WINDOW_CHANGED.message, Fault.WINDOW_CHANGED)
+                            disconnected(Fault.WINDOW_CHANGED)
                         } else {
                             val open = {
                                 stage = Stage.TRANSFER
@@ -938,6 +975,8 @@ class LinkService : VpnService() {
         val all = availableMethods()
         lateinit var provider: AutoProvider
         provider = AutoProvider(this, main, code, requireNotNull(window), eligibleMethods(),
+            providerRoutes = providerRoutes,
+            routeRefresh = { if (current(attempt) && active) directLoss(R.string.receiver_route_changing, null) },
             issueSession = true, boost = { if (current(attempt) && active) boostStandby() },
             companionRequested = { if (current(attempt)) startControlLink() },
             listening = { methods ->
@@ -1040,7 +1079,24 @@ class LinkService : VpnService() {
         fun live() = running && !stopping && link === provider
         fun pending() = running && !stopping && standbyProvider === provider
         provider = AutoProvider(this, main, requireNotNull(secret), requireNotNull(window), all,
-            standby = session, direct = true,
+            standby = session, direct = true, providerRoutes = providerRoutes,
+            routeRefresh = { if (live() && active) directLoss(R.string.receiver_route_changing, null) },
+            retireActive = {
+                // A candidate may reach this point only after B has parked its
+                // TUN on that candidate. Serialize retirement with stop, radio
+                // loss and selection. The candidate cannot write data yet.
+                val retire = FutureTask<Boolean> {
+                    if (!pending() || direct !== session || provider.chosen == null || task == null)
+                        return@FutureTask false
+                    if (active) {
+                        closeAttempt(keepDirect = true)
+                        armRecoveryDeadline()
+                    }
+                    pending()
+                }
+                if (!main.post(retire)) false
+                else try { retire.get(8, TimeUnit.SECONDS) } finally { retire.cancel(false) }
+            },
             assisted = { helper, target ->
                 if (pending()) {
                     record(LogEvent.ASSIST_FOUND, method = helper, snapshot = snapshot().copy(
@@ -1074,7 +1130,7 @@ class LinkService : VpnService() {
                     val from = transport
                     standbyProvider = null
                     main.removeCallbacks(standbyRetry)
-                    closeAttempt(keepDirect = true)
+                    if (active) closeAttempt(keepDirect = true)
                     link = provider
                     transfer = requireNotNull(task)
                     transport = requireNotNull(provider.chosen)
@@ -1127,22 +1183,24 @@ class LinkService : VpnService() {
             enableDirect()
             startAssistance()
             if (receiverMove == null) scheduleDirectRetry(1_000)
-            // A pending manual switch always owns the search, even across loss.
-            if (requested == null && receiverAutoSwitch()) {
-                Transport.autoOrder
-                    .filterTo(alternates) { it != transport && it in receivedOffers }
-                if (alternates.isNotEmpty()) {
-                    main.postDelayed(autoSwitch, if (usable(transport)) 8_000L else 0L)
-                }
-            }
+            scheduleAlternates()
         }
         Link.show(if (requested == null) R.string.direct_recovery else R.string.direct_switching,
             host)
     }
 
+    private fun scheduleAlternates() {
+        // A pending manual switch always owns the search, even across loss.
+        if (requested != null || !receiverAutoSwitch()) return
+        stopAutoSwitch()
+        Transport.autoOrder.filterTo(alternates) { it != transport && it in receivedOffers }
+        if (alternates.isNotEmpty()) main.postDelayed(autoSwitch, if (usable(transport)) 8_000L else 0L)
+    }
+
     private var recoveryEndsAt = 0L
 
     private fun armRecoveryDeadline() {
+        main.removeCallbacks(directDeadline)
         recoveryEndsAt = SystemClock.uptimeMillis() + 90_000L
         main.postAtTime(directDeadline, recoveryEndsAt)
     }
@@ -1150,8 +1208,12 @@ class LinkService : VpnService() {
     private val directDeadline = Runnable {
         if (running && !stopping && direct != null && !active) {
             record(LogEvent.SWITCH_FAILED, R.string.switch_failed, method = requested ?: transport)
-            clearDirect()
-            endAttempt(R.string.switch_failed)
+            if (!host && receiverPolicy != null && resumable) {
+                awaitReceiverDecision(Fault.ROUTE_HANDSHAKE, null, R.string.receiver_route_timeout)
+            } else {
+                clearDirect()
+                endAttempt(R.string.switch_failed)
+            }
         }
     }
 
@@ -1267,7 +1329,8 @@ class LinkService : VpnService() {
         lateinit var action: (Transport) -> Unit
         action = choose@{ target ->
             if (Link.switchTransport !== action || !current(attempt) || direct !== session || target == transport ||
-                target !in receivedOffers || requested != null || !usable(target)) return@choose
+                target !in receivedOffers || requested != null || changingRoutes || Link.receiverChecking ||
+                Link.retryReceiverRoutes != null || !usable(target)) return@choose
             stopAutoSwitch()
             switchDirect(target, automatic = false)
         }
@@ -1302,6 +1365,7 @@ class LinkService : VpnService() {
     }
 
     private fun switchDirect(target: Transport, automatic: Boolean) {
+        Link.clearReceiverRoutes()
         lastMoveClassic = null
         requested = target
         // Give a real handover (including its Aware discovery helper)
@@ -1346,6 +1410,7 @@ class LinkService : VpnService() {
         if (cancelled) record(LogEvent.SWITCH_CANCELLED, method = target, snapshot = details)
         else record(LogEvent.SWITCH_FAILED, R.string.switch_failed, method = target, snapshot = details)
         enableDirect()
+        if (active) offerReceiverControl()
         // If the original path has dropped, retain the existing recovery
         // deadline. Cancelling a search must never restart the sharing timer.
         Link.show(if (active) R.string.active else R.string.direct_recovery, false,
@@ -1384,7 +1449,8 @@ class LinkService : VpnService() {
 
     private fun tryDirect() {
         val session = direct ?: return
-        if (!running || stopping || host || receiverMove != null || (active && requested == null)) return
+        if (!running || stopping || host || receiverMove != null || Link.retryReceiverRoutes != null ||
+            (active && requested == null)) return
         val target = requested ?: transport
         if (!usable(target)) {
             if (requested != null) directRollback.run() else scheduleDirectRetry(5_000)
@@ -1415,6 +1481,8 @@ class LinkService : VpnService() {
     private inner class ReceiverMove(val method: Transport, val session: StandbySession) : Closeable {
         private var channels = emptyList<Int>()
         private var offers = emptySet<Transport>()
+        private val policy = receiverPolicy
+        private val approval = policy?.approval
         private var task: Transfer? = null
         var claiming = false
             private set
@@ -1494,6 +1562,18 @@ class LinkService : VpnService() {
                 }
                 discardMove()
                 record(LogEvent.METHOD_FAILED, reason, issue, method = method, snapshot = details)
+                if (policy != null && (issue == Fault.ROUTE_DENIED || issue == Fault.ROUTE_TRANSPORT ||
+                        issue == Fault.WINDOW_CHANGED || issue == Fault.ROUTE_POLICY)) {
+                    if (active && requested != null) return rollbackDirect()
+                    if (changingRoutes || issue == Fault.ROUTE_POLICY) {
+                        awaitReceiverDecision(issue, error)
+                        return
+                    }
+                }
+                if (changingRoutes && policy != null && ++routeFailures >= 3) {
+                    awaitReceiverDecision(issue ?: Fault.ROUTE_HANDSHAKE, error, R.string.receiver_route_timeout)
+                    return
+                }
                 if (claiming) {
                     runCatching { setUnderlyingNetworks(emptyArray()) }
                     if (requested != null) {
@@ -1514,7 +1594,11 @@ class LinkService : VpnService() {
         // relay ID verification. Closing a stale candidate cannot free a newer VPN.
         private fun takeTunnel(network: Network?): Boolean {
             val claim = FutureTask<Boolean> {
-                if (!pending()) return@FutureTask false
+                if (!pending() || direct !== session) return@FutureTask false
+                if (policy !== receiverPolicy || (policy != null && (approval == null || approval !== policy.approval))) {
+                    fail(Fault.ROUTE_POLICY.message, Fault.ROUTE_POLICY, null)
+                    return@FutureTask false
+                }
                 if (!setUnderlyingNetworks(network?.let { arrayOf(it) })) {
                     fail(Fault.VPN_ROUTE.message, Fault.VPN_ROUTE, null)
                     return@FutureTask false
@@ -1549,6 +1633,12 @@ class LinkService : VpnService() {
                 protect = { protect(it) }, establish = { vpnBuilder(network, servers).establish() },
                 tunnel = requireNotNull(tunnel), enhanced = true, window = requireNotNull(window),
                 standby = session, beforeAttach = { takeTunnel(network) },
+                receiverRoutes = policy?.let {
+                    val lookup = checkNotNull(application as? AppRoutePlatform).ownerLookup()
+                    ReceiverRoutes(it, lookup) { ready ->
+                        main.post { if (live() && transfer === task) Link.updateAppVpn(ready) }
+                    }
+                },
                 receiverGate = (application as? BuildVariant)?.receiverGate(),
                 allowCompanion = method.isBluetooth && companionAvailable(host = false),
                 onOffers = { offers = it }, dnsMonitor = monitor,
@@ -1773,7 +1863,7 @@ class LinkService : VpnService() {
             receiverGate = if (host) null else (application as? BuildVariant)?.receiverGate(),
             providerRoutes = providerRoutes,
             onRouteRefresh = if (host && enhanced && !auto && switching == null &&
-                (transport == Transport.CLASSIC || (network != null && awareStream != null))) ({
+                (bluetooth || (network != null && awareStream != null))) ({
                 main.post { if (current(attempt) && active) reopenRouteStream() }
                 Unit
             }) else null,
@@ -1842,6 +1932,7 @@ class LinkService : VpnService() {
         val cancelled = move != null && cancelledLegacy
         val switched = directFrom != null && directFrom != transport
         if (directFrom != null && !switched && !host) recoveries++
+        recoveryEndsAt = 0L
         main.removeCallbacks(directDeadline)
         main.removeCallbacks(directRollback)
         main.removeCallbacks(directRetry)
@@ -2003,7 +2094,7 @@ class LinkService : VpnService() {
             endAttempt(Fault.PEER_READ.message, Fault.PEER_READ, error)
             return
         }
-        if (resumable && receiverPolicy != null && transport == Transport.CLASSIC &&
+        if (resumable && receiverPolicy != null && (bluetooth || direct != null || changingRoutes) &&
             fault == Fault.WINDOW_CHANGED) {
             // A different sharing session has no authority over the old TUN.
             // Keep draining it until B explicitly reconnects or the old A returns.
@@ -2018,7 +2109,7 @@ class LinkService : VpnService() {
                 Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT)) {
             // A replacement RFCOMM socket must negotiate the same policy even
             // after an unplanned radio loss. Never detach the TUN on denial.
-            if ((changingRoutes || transport == Transport.CLASSIC) && resumable && receiverPolicy != null) {
+            if ((changingRoutes || bluetooth || direct != null) && resumable && receiverPolicy != null) {
                 awaitReceiverDecision(fault, error)
                 return
             }

@@ -29,6 +29,8 @@ class ReceiverVpnUiTest {
     @After fun reset() {
         Link.listener = null
         Link.receiverRoutes = null
+        Link.receiverChecking = false
+        Link.transport = Transport.AWARE
         Link.show(R.string.idle)
         prefs.edit().clear().apply()
     }
@@ -135,6 +137,71 @@ class ReceiverVpnUiTest {
             ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             main.idle()
             assertEquals(listOf(before.copy(enabled = false)), changes)
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun oldDisableDialogCannotFollowTheReceiverAcrossRadioChanges() {
+        val before = saved(true)
+        val changes = mutableListOf<AppRouteSelection>()
+        Link.transport = Transport.CODED
+        Link.show(R.string.active, false)
+        Link.receiverRoutes = { changes.add(it) }
+        Link.switchOptions = Transport.autoOrder.toSet()
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            val note = screen.findViewById<TextView>(R.id.vpn_transport_note)
+            assertEquals(screen.getString(R.string.vpn_switch_help), note.text)
+            val toggle = screen.findViewById<Button>(R.id.app_routes_disable)
+            toggle.performClick()
+            val old = ShadowAlertDialog.getLatestAlertDialog()
+            Link.transport = Transport.AWARE
+            Link.show(R.string.active, false)
+            old.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            main.idle()
+            assertTrue(changes.isEmpty())
+            assertEquals(before, store.read())
+            Link.cancelSwitch = {}
+            Link.show(R.string.direct_switching, false)
+            assertFalse(toggle.isEnabled)
+            assertFalse(screen.findViewById<View>(R.id.app_routes_edit).isEnabled)
+            Link.cancelSwitch = null
+            Link.transport = Transport.CLASSIC
+            Link.show(R.string.active, false)
+            assertTrue(toggle.isEnabled)
+            assertTrue(screen.findViewById<View>(R.id.app_routes_edit).isEnabled)
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun switchingWaitsForPolicyVerificationAndRouteRefresh() {
+        val policy = saved(true)
+        Link.transport = Transport.CODED
+        Link.show(R.string.active, false)
+        Link.switchOptions = Transport.autoOrder.toSet()
+        Link.switchTransport = { fail("A disabled switch must not run") }
+        val panel = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            val move = screen.findViewById<Button>(R.id.switch_transport)
+            val warning = screen.findViewById<View>(R.id.app_routes_warning)
+            assertEquals(View.VISIBLE, warning.visibility)
+            Link.receiverRoutes = { true }
+            Link.listener?.invoke()
+            assertEquals(View.GONE, warning.visibility)
+            assertEquals(View.VISIBLE, move.visibility)
+            Link.receiverChecking = true
+            Link.listener?.invoke()
+            assertEquals(View.GONE, move.visibility)
+            Link.receiverChecking = false
+            Link.show(R.string.receiver_route_changing, false)
+            assertEquals(View.GONE, move.visibility)
+            Link.show(R.string.active, false)
+            assertEquals(View.VISIBLE, move.visibility)
+            assertEquals(policy, store.read())
         } finally {
             panel.pause().stop().destroy()
         }

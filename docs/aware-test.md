@@ -1,6 +1,6 @@
 # WGNI Aware 0.7.0 · Device test checklist
 
-**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 29) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
+**A** shares internet access. **B** receives it. **C** is a third device used only to scan for Wi-Fi networks. [Install the same WGNI Aware 0.7.0 APK](../README.md#install-or-update) (version code 30) on A and B. Keep the working Termux relay on A, including one installed from 0.6.2. Stop any WGNI Routes preview first. Record the version and commit for each run.
 
 For a baseline, run [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2) before upgrading. Use a matching signer for an in-place update. A local or CI build with a different test key needs a separate application ID for side-by-side testing. For the older Bluetooth comparison in section 11, see the [0.6.1 base build](https://github.com/gys0821/wireless_gnirehtet/tree/87e113e122270b458ee792d9b67fa60cccf1f7d8).
 
@@ -218,6 +218,8 @@ Use two trusted phones and non-sensitive requests. Keep B’s Wi-Fi radio on, di
 | Start ordinary fixed Wi-Fi Aware sharing with A’s permission disabled and B’s feature off. Enable the saved list on B. | B pauses forwarding and offers **Retry VPN request**. Neither browser can start a new request. Confirming **Turn off per-app VPN** restores D for both and preserves the list. |
 | Keep A’s mobile data active and start a new session without an external VPN. Connect B, then restore the VPN on A. | A’s initial prompt has no automatic reapproval checkbox. Selected apps stay blocked until A approves the VPN manually. After approval, disconnect and restore the VPN again. A must approve again in this session. |
 | Start another session with permission for per-app requests disabled on A and B’s selection still enabled. Also test Auto on A. | B cannot establish the requested routes. No automatic downgrade to ordinary forwarding occurs. |
+
+Repeat with [fixed Bluetooth and Auto](bluetooth-test.md#long-range-and-auto-per-app-vpn). Include a switch during VPN loss and a loss during refresh. If a routed Auto attempt times out, keep the TUN, explicitly retry in the same sharing window and check that a different window is rejected.
 
 Record request start and finish times and compare the logs on both devices. A selected app reporting D during a confirmed block is a failure. If both apps stall, check for relay, mobile data or wireless loss before judging isolation. A cached page, an in-flight reply, a peer heartbeat or **Check internet** alone cannot prove the exit. Use new sockets after recovery, especially for UDP.
 

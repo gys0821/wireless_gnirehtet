@@ -84,8 +84,7 @@ class VpnSettingsTest {
         for (provider in listOf(true, false)) {
             val main = home.get()
             main.findViewById<View>(if (provider) R.id.provider else R.id.receiver).performClick()
-            assertEquals(if (provider) View.VISIBLE else View.GONE,
-                main.findViewById<View>(R.id.app_routes_warning).visibility)
+            assertEquals(View.GONE, main.findViewById<View>(R.id.app_routes_warning).visibility)
             assertTrue(main.findViewById<View>(R.id.app_route_settings).performClick())
             val target = shadowOf(main).nextStartedActivity
             assertEquals(VpnSettingsActivity::class.java.name, target.component?.className)
@@ -116,12 +115,13 @@ class VpnSettingsTest {
         shadowOf(app.packageManager).apply {
             setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
             setSystemFeature(PackageManager.FEATURE_BLUETOOTH, true)
+            setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, false)
         }
         prefs.edit().putBoolean("host", false).putString("transport", "CODED").apply()
         val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         val screen = controller.get()
         val note = screen.findViewById<TextView>(R.id.vpn_mode_note)
-        assertEquals(screen.getString(R.string.app_routes_aware), note.text)
+        assertEquals(screen.getString(R.string.coded_unsupported), note.text)
         assertEquals(View.GONE, screen.findViewById<View>(R.id.vpn_use_aware).visibility)
         val change = screen.findViewById<View>(R.id.vpn_use_classic)
         assertEquals(View.VISIBLE, change.visibility)
@@ -135,7 +135,7 @@ class VpnSettingsTest {
         // An older Classic peer cannot consume the live route control.
         Link.transport = Transport.CLASSIC
         Link.show(R.string.active, false)
-        assertEquals(screen.getString(R.string.vpn_classic_locked), note.text)
+        assertEquals(screen.getString(R.string.vpn_session_locked), note.text)
         assertFalse(screen.findViewById<View>(R.id.app_routes_edit).isEnabled)
         Link.receiverRoutes = { true }
         Link.show(R.string.active, false)
@@ -144,16 +144,91 @@ class VpnSettingsTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun classicProviderConfirmsCurrentVpnBeforeStartingAndCanCancel() {
+    @Test fun longRangeAndAutoShortcutsKeepRolesAndPermissionsSeparate() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            fun control(id: Int) = screen.findViewById<View>(id)
+            val recovery = screen.findViewById<CheckBox>(R.id.receiver_auto_switch)
+            val mode = screen.findViewById<TextView>(R.id.vpn_transport_note)
+            assertEquals(screen.getString(R.string.vpn_auto_help), mode.text)
+            assertEquals(View.GONE, recovery.visibility)
+            control(R.id.vpn_use_coded).performClick()
+            assertEquals(Transport.CODED, prefs.selectedTransport(true))
+            assertEquals(screen.getString(R.string.vpn_coded_help), mode.text)
+            assertEquals(View.VISIBLE, control(R.id.vpn_use_auto).visibility)
+            control(R.id.vpn_use_auto).performClick()
+            assertEquals(Transport.AUTO, prefs.selectedTransport(true))
+            prefs.edit().putBoolean("host", false).apply()
+            Link.show(R.string.idle)
+            control(R.id.vpn_use_coded).performClick()
+            assertEquals(Transport.CODED, prefs.selectedTransport(false))
+            assertEquals(View.GONE, control(R.id.vpn_use_auto).visibility)
+            control(R.id.vpn_use_auto).performClick()
+            assertEquals(Transport.CODED, prefs.selectedTransport(false))
+            assertFalse(recovery.isChecked)
+            recovery.performClick()
+            assertTrue(app.receiverAutoSwitch())
+            assertEquals(View.VISIBLE, control(R.id.receiver_auto_help).visibility)
+            assertEquals(Transport.AUTO, prefs.selectedTransport(true))
+            Link.reserveAppRoutes()
+            assertEquals(View.GONE, control(R.id.vpn_transport_options).visibility)
+            recovery.performClick()
+            assertTrue(app.receiverAutoSwitch())
+            assertFalse(store.providerAllowed())
+            assertFalse(store.read().enabled)
+            assertNull(shadowOf(app).nextStartedService)
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun longRangeReceiverCanConnectWithSavedPolicyAndRecovery() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        shadowOf(checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)).apply {
+            setState(BluetoothAdapter.STATE_ON)
+            setIsLeCodedPhySupported(true)
+            setIsLeExtendedAdvertisingSupported(true)
+        }
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        FixedCodes(app) { key }.save(false, PairCode.generate())
+        prefs.edit().putBoolean("host", false).putString("transport", "CODED")
+            .putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
+        val selection = AppRouteSelection(true, listOf(AppRouteRule("net.test.mail", setOf("b".repeat(64)))))
+        assertTrue(store.save(selection))
+        val panel = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val home = panel.get()
+            assertTrue(home.findViewById<View>(R.id.toggle).isEnabled)
+            assertTrue(home.findViewById<CheckBox>(R.id.receiver_auto_switch).isChecked)
+            assertEquals(View.GONE, home.findViewById<View>(R.id.app_routes_warning).visibility)
+            assertEquals(View.VISIBLE, home.findViewById<View>(R.id.receiver_vpn_toggle).visibility)
+            assertEquals(selection, store.read())
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun classicProviderConfirmsCurrentVpnBeforeStartingAndCanCancel() = confirmProvider(Transport.CLASSIC)
+    @Test fun longRangeProviderConfirmsCurrentVpnBeforeStartingAndCanCancel() = confirmProvider(Transport.CODED)
+    @Test fun autoProviderConfirmsCurrentVpnBeforeStartingAndCanCancel() = confirmProvider(Transport.AUTO)
+
+    private fun confirmProvider(method: Transport) {
         shadowOf(app.packageManager).apply {
             setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
             setSystemFeature(PackageManager.FEATURE_BLUETOOTH, true)
         }
         val adapter = checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)
-        shadowOf(adapter).setState(BluetoothAdapter.STATE_ON)
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        shadowOf(adapter).apply {
+            setState(BluetoothAdapter.STATE_ON)
+            setIsLeCodedPhySupported(true)
+            setIsLeExtendedAdvertisingSupported(true)
+        }
         shadowOf(app).grantPermissions(BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE, BLUETOOTH_SCAN)
         prefs.edit().putBoolean("host", true).putBoolean("classic_skip_visibility", true)
-            .putString("provider_transport", "CLASSIC").apply()
+            .putString("provider_transport", method.name).apply()
         val key = KeyGenerator.getInstance("AES").generateKey()
         FixedCodes(app) { key }.save(true, PairCode.generate())
         store.setProviderAllowed(true)
@@ -184,7 +259,7 @@ class VpnSettingsTest {
         assertNull(shadowOf(app).nextStartedService)
         confirm(AlertDialog.BUTTON_POSITIVE)
         val startIntent = shadowOf(app).nextStartedService
-        assertEquals("CLASSIC", startIntent.getStringExtra("transport"))
+        assertEquals(method.name, startIntent.getStringExtra("transport"))
         assertEquals(path.networkHandle, startIntent.getLongExtra("appRouteVpnHandle", -1))
         assertTrue(startIntent.getBooleanExtra("appRouteAutoReapprove", false))
         home.pause().stop().destroy()

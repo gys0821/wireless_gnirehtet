@@ -43,6 +43,24 @@ internal class CodedTunRetry(
         return true
     }
 
+    // Routed DNS shares the existing wait budget. The reply worker must
+    // re-check the current socket owner and perform the nonblocking write
+    // inside its original policy / route / binding barrier after each wait.
+    fun retryRoutedDns(write: () -> Boolean?): Boolean {
+        val start = clock()
+        for (offset in OFFSETS_MS) {
+            val now = clock()
+            val wait = start + offset - now
+            if (wait <= 0) continue
+            if (ended() || !pause(now, wait) || ended()) return false
+            if (write() ?: return false) {
+                synchronized(this) { dnsRecovered++ }
+                return true
+            }
+        }
+        return false
+    }
+
     // Called only after EAGAIN. The caller opts in only for B's configured
     // resolvers. Reject ordinary UDP, fragments and unknown headers here too.
     fun retry(

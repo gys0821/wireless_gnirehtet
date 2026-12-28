@@ -8,7 +8,13 @@
     <string name="vpn_settings_missing">请在 Android 设置中打开 VPN 设置。</string>
     <string name="vpn_use_aware">在此设备上选择 Wi-Fi Aware</string>
     <string name="vpn_use_classic">在此设备上使用经典蓝牙</string>
-    <string name="vpn_classic_locked">当前连接不支持更改按应用使用 VPN 的设置。请在两台设备上更新 WGNI 并手动选择经典蓝牙。</string>
+    <string name="vpn_use_auto">自动 · 由 B 选择</string>
+    <string name="vpn_use_coded">在此设备上使用低功耗蓝牙长距离模式</string>
+    <string name="vpn_session_locked">当前连接不允许更改按应用使用 VPN 的设置。请在两台设备上更新 WGNI 并重新连接。</string>
+    <string name="vpn_transport_help">请在两台设备上选择相同的连接方式。要在连接期间切换方式，请在 A 上选择自动模式，在 B 上选择初始连接方式。</string>
+    <string name="vpn_auto_help">B 可在主屏幕上切换连接方式。要在断线后尝试其他方式，请在连接前在 B 上启用自动切换。</string>
+    <string name="vpn_coded_help">长距离模式适合传送少量数据。传送大文件和重新连接可能需要更长时间。</string>
+    <string name="vpn_switch_help">可在主屏幕上切换连接方式。应用可能需要重新连接。VPN 路径就绪之前，所选应用的流量将被阻止。</string>
     <string name="vpn_view_status">查看连接诊断</string>
     <string name="vpn_active_transport">%1$s · %2$s</string>
     <string name="vpn_how">所选应用 → A 的 VPN\n其他应用 → A 的 Termux</string>
@@ -18,7 +24,6 @@
     <string name="vpn_not_used">本次连接未启用</string>
     <string name="vpn_session_auto">本次共享 · 自动重新授权</string>
     <string name="vpn_session_manual">本次共享 · 手动重新授权</string>
-    <string name="vpn_aware_required">请选择 Wi-Fi Aware 或经典蓝牙以按应用使用 VPN。</string>
     <string name="vpn_trust_note">仅允许受信任的 B。B 可通过 VPN 访问内网，A 无法确认发出请求的应用。</string>
     <string name="vpn_receiver_summary">B · %1$s</string>
 </resources>

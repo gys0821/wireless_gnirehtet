@@ -156,6 +156,31 @@ class AppRouteSettingsTest {
         FixedCodes(app) { key }.save(true, PairCode.generate())
     }
 
+    @Test fun autoProviderRequiresConsentOnlyInThePerAppBuild() {
+        prepareProvider()
+        shadowOf(app.packageManager).apply {
+            setSystemFeature(PackageManager.FEATURE_BLUETOOTH, false)
+            setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, false)
+        }
+        prefs.edit().putString("provider_transport", "AUTO").apply()
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val start = home.get().findViewById<Button>(R.id.toggle)
+            assertTrue(start.isEnabled)
+            start.performClick()
+            if (BuildConfig.APP_ROUTES) {
+                assertNull(shadowOf(app).nextStartedService)
+                chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
+            }
+            val request = shadowOf(app).nextStartedService
+            assertEquals("AUTO", request.getStringExtra("transport"))
+            assertEquals(BuildConfig.APP_ROUTES, request.hasExtra("appRouteVpnHandle"))
+            assertFalse(request.hasExtra("appRouteAutoReapprove"))
+        } finally {
+            home.pause().stop().destroy()
+        }
+    }
+
     @Test fun providerPermissionIsScopedToTheVpnAtTheTimeOfThePrompt() {
         prepareProvider()
         val home = Robolectric.buildActivity(MainActivity::class.java).setup()
