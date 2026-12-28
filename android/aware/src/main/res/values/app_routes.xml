@@ -33,4 +33,14 @@
     <string name="app_route_save">Save and enable</string>
     <string name="app_route_empty">No matching apps.</string>
     <string name="app_route_shared">Shared UID · selected together</string>
+    <string name="app_routes_enable">Turn on per-app VPN</string>
+    <string name="app_routes_off_saved">Per-app VPN off · Saved apps %1$d</string>
+    <string name="app_routes_live_note">B reconnects automatically when you change routes. Some apps may need to reconnect. The VPN app on A stays under A’s control.</string>
+    <string name="app_routes_disable_live">B will reconnect using Termux on A for all apps, including those currently blocked. Your selection is kept. The external VPN on A stays unchanged.</string>
+    <string name="app_routes_apply_failed">Could not apply this change. Review your apps and try again.</string>
+    <string name="app_route_enable_after_save">Turn on per-app VPN after saving</string>
+    <string name="app_route_save_only">Save list only</string>
+    <string name="app_route_save_live">Apply and reconnect</string>
+    <string name="app_route_update">Save changes</string>
+    <string name="app_route_session_changed">Connection changed. Reopen the list to edit it.</string>
 </resources>

@@ -25,7 +25,8 @@ import java.util.concurrent.Executors
 
 internal fun Context.appRouteSummary(selection: AppRouteSelection?): String {
     if (selection == null) return getString(R.string.app_routes_invalid)
-    if (!selection.enabled) return getString(R.string.app_routes_off)
+    if (!selection.enabled) return if (selection.rules.isEmpty()) getString(R.string.app_routes_off)
+        else getString(R.string.app_routes_off_saved, selection.rules.size)
     val status = when {
         Link.provider != false -> R.string.app_routes_enabled
         Link.appVpnReady == true -> R.string.app_routes_ready
@@ -77,6 +78,7 @@ class AppRouteActivity : WgniActivity() {
     private val resolver by lazy { AppRouteResolver(applicationContext) }
     private val store by lazy { AppRouteStore(applicationContext) }
     private val message by lazy { findViewById<TextView>(R.id.app_route_message) }
+    private val enable by lazy { findViewById<CheckBox>(R.id.app_route_enable_after_save) }
     private val save by lazy { findViewById<Button>(R.id.app_route_save) }
     private val search by lazy { findViewById<EditText>(R.id.app_route_search) }
     private val selected by lazy { findViewById<RadioButton>(R.id.app_route_selected) }
@@ -84,28 +86,37 @@ class AppRouteActivity : WgniActivity() {
     private val list by lazy { findViewById<ListView>(R.id.app_route_list) }
     private var draft: AppRouteDraft? = null
     private var review = false
+    private lateinit var original: ReceiverEdit
     private var saving = false
+    private var submission = 0
     private var rows: Rows? = null
 
     // Keep the query in memory across rotation, never in saved instance state.
     private data class Retained(
-        val selection: AppRouteSelection?, val query: String, val selectedOnly: Boolean, val review: Boolean
+        val selection: AppRouteSelection?, val query: String, val selectedOnly: Boolean, val review: Boolean,
+        val original: ReceiverEdit, val enableAfterSave: Boolean
     )
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        if (!BuildConfig.APP_ROUTES || !Link.canEditAppRoutes) return finish()
+        if (!BuildConfig.APP_ROUTES || !Link.canEditReceiverRoutes) return finish()
         showScreen(R.layout.app_routes)
+        val previous = lastNonConfigurationInstance as? Retained
+        original = previous?.original ?: ReceiverEdit(store.readForDisplay())
+        enable.isChecked = previous?.enableAfterSave ?: (original.saved?.enabled != false ||
+            original.saved?.rules.isNullOrEmpty())
+        enable.setOnCheckedChangeListener { _, _ -> refresh() }
         val heading = findViewById<View>(R.id.app_route_heading)
         findViewById<View>(R.id.root).addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             // Make room for the list in landscape and above the keyboard.
             val height = view.height - view.paddingTop - view.paddingBottom
-            heading.visibility = if (height < 380 * resources.displayMetrics.density) View.GONE else View.VISIBLE
+            val dp = height / resources.displayMetrics.density
+            heading.visibility = if (dp < 380) View.GONE else View.VISIBLE
+            enable.visibility = if (dp >= 320 && original.saved?.enabled == false) View.VISIBLE else View.GONE
         }
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<View>(R.id.app_route_cancel).setOnClickListener { finish() }
         save.setOnClickListener { confirm() }
-        val previous = lastNonConfigurationInstance as? Retained
         review = previous?.review == true
         selected.text = getString(R.string.app_route_count, 0)
         if (previous?.selectedOnly == true) selected.isChecked = true
@@ -126,7 +137,7 @@ class AppRouteActivity : WgniActivity() {
         if (previous != null) search.setText(previous.query)
         worker.execute {
             val loaded = try {
-                AppRouteDraft(resolver.choices(), previous?.selection ?: store.readForDisplay())
+                AppRouteDraft(resolver.choices(), previous?.selection ?: original.saved)
             } catch (_: Exception) {
                 null
             }
@@ -148,12 +159,12 @@ class AppRouteActivity : WgniActivity() {
     override fun onRetainNonConfigurationInstance(): Any? {
         if (isFinishing) return null
         val selection = draft?.snapshot() ?: (lastNonConfigurationInstance as? Retained)?.selection
-        return Retained(selection, search.text.toString(), selected.isChecked, review)
+        return Retained(selection, search.text.toString(), selected.isChecked, review, original, enable.isChecked)
     }
 
     private fun refresh() {
         val edit = draft ?: return
-        val enabled = Link.canEditAppRoutes && !saving
+        val enabled = original.current && !saving
         val shown = edit.search(search.text.toString(), selected.isChecked)
         val count = edit.count
         selected.text = getString(R.string.app_route_count, count)
@@ -162,22 +173,30 @@ class AppRouteActivity : WgniActivity() {
             notifyDataSetChanged()
         }
         save.isEnabled = enabled && count > 0
+        enable.isEnabled = enabled
+        save.setText(when {
+            !enable.isChecked -> R.string.app_route_save_only
+            Link.provider == false -> R.string.app_route_save_live
+            original.saved?.enabled == true -> R.string.app_route_update
+            else -> R.string.app_route_save
+        })
         message.text = when {
-            !Link.canEditAppRoutes -> getString(R.string.app_routes_locked)
+            !original.current -> getString(R.string.app_route_session_changed)
             saving -> getString(R.string.app_route_verifying)
             review -> getString(R.string.app_routes_invalid)
             selected.isChecked && count == 0 -> getString(R.string.vpn_picker_no_selection)
             shown.isEmpty() -> getString(R.string.app_route_empty)
             else -> ""
         }
-        message.setTextColor(getColor(if (review || !Link.canEditAppRoutes) R.color.status_warn else R.color.secondary))
+        message.setTextColor(getColor(if (review || !original.current) R.color.status_warn else R.color.secondary))
         message.visibility = if (message.text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun confirm() {
-        if (!Link.canEditAppRoutes || saving) return
+        if (!original.current || saving) return
         val selection = draft?.snapshot()?.takeIf { it.enabled } ?: return
-        val version = Link.sessionVersion
+        val applyVpn = enable.isChecked
+        val request = ++submission
         saving = true
         refresh()
         worker.execute {
@@ -187,14 +206,14 @@ class AppRouteActivity : WgniActivity() {
                 false
             }
             runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (isDestroyed || isFinishing || request != submission) return@runOnUiThread
                 saving = false
-                if (!valid) {
+                if (valid && original.save(store, selection.copy(enabled = applyVpn))) {
+                    finish()
+                } else {
                     review = true
                     refresh()
-                } else if (version == Link.sessionVersion && store.save(selection)) {
-                    finish()
-                } else refresh()
+                }
             }
         }
     }
@@ -207,6 +226,8 @@ class AppRouteActivity : WgniActivity() {
     }
 
     override fun onPause() {
+        submission++
+        saving = false
         if (Link.listener == ::refresh) Link.listener = null
         super.onPause()
     }
@@ -230,7 +251,7 @@ class AppRouteActivity : WgniActivity() {
                 layoutInflater.inflate(R.layout.app_route_row, parent, false) as CheckBox
             val app = getItem(position)
             row.isChecked = edit.selected(app)
-            row.isEnabled = Link.canEditAppRoutes && !saving
+            row.isEnabled = original.current && !saving
             row.text = SpannableStringBuilder(app.label).apply {
                 val start = length
                 append('\n').append(app.packageName)
@@ -239,7 +260,7 @@ class AppRouteActivity : WgniActivity() {
                 setSpan(RelativeSizeSpan(0.9f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             row.setOnClickListener {
-                if (Link.canEditAppRoutes && !saving) edit.select(app, row.isChecked)
+                if (original.current && !saving) edit.select(app, row.isChecked)
                 refresh()
             }
             val name = app.packageName

@@ -45,6 +45,9 @@ internal object WireMethods {
         ?: throw IOException("Invalid transport target")
 }
 
+// Terminal read result distinct from STOP (-1) and from every packet length.
+internal const val ROUTE_REFRESH_REQUESTED = -2
+
 // Only used after both peers have negotiated controls on an encrypted link.
 // At a frame boundary, a valid IPv4 header starts with 0x45..0x4f. Other byte
 // values in a packet (including the controls below) are always opaque.
@@ -64,6 +67,7 @@ internal class PeerWire(
     private val onCompanion: (() -> Unit)? = null,
     private val coded: Boolean = false,
     routes: RouteTable? = null,
+    fixedAware: Boolean = false,
     private val onRouteState: (RouteRef, Boolean) -> Unit = { _, _ -> }
 ) : Closeable {
     private companion object {
@@ -76,6 +80,7 @@ internal class PeerWire(
         const val BOOST = 7
         const val CODING = 8
         const val COMPANION = 9
+        const val ROUTE_REFRESH = 0x0d
         const val IDLE_MS = 20_000L
         const val RESPONSE_MS = 10_000L
         const val CODED_RESPONSE_MS = 15_000L
@@ -97,6 +102,8 @@ internal class PeerWire(
     private val input = if (peer.buffered) peer.input else DataInputStream(peer.input.buffered())
     private val output = peer.output
     private val codec = routes?.let(::RouteFrameCodec)
+    private val refreshable = fixedAware && !coded && offers.isEmpty() && !peer.codedHints &&
+        peer.companionCode == null
     // Sole reader only. Copy this alongside the IP bytes before the next read.
     var readRoute: RouteRef? = null
         private set
@@ -167,6 +174,16 @@ internal class PeerWire(
                         nextCompanion = clock() + 1_000L
                         onCompanion()
                     }
+                }
+                ROUTE_REFRESH -> {
+                    // B can retire this stream, never approve a new route. The
+                    // next stream must run the complete window handshake.
+                    synchronized(this) {
+                        if (!started || !host || !refreshable || state != State.OPEN)
+                            throw IOException("Unexpected route refresh")
+                        state = State.REMOTE_STOP
+                    }
+                    return ROUTE_REFRESH_REQUESTED
                 }
                 STOP -> {
                     synchronized(this) { if (state == State.OPEN) state = State.REMOTE_STOP }
@@ -472,16 +489,27 @@ internal class PeerWire(
         }
     }
 
-    // Keep the socket open for the full grace period after a successful STOP.
-    // Closing immediately with uploads still in flight can cause a TCP reset
-    // before the peer reads the control. A stuck writer cannot delay the timer.
+    @Synchronized fun canRefreshRoutes() = started && !host && refreshable && state == State.OPEN
+
+    @Synchronized fun requestRouteRefresh(): Boolean {
+        if (!canRefreshRoutes()) return false
+        sendTerminal(ROUTE_REFRESH)
+        return true
+    }
+
     @Synchronized fun requestStop() {
-        if (state != State.OPEN) return
+        if (state == State.OPEN) sendTerminal(STOP)
+    }
+
+    // Called under the state lock. Closing immediately with uploads in flight
+    // can reset TCP before the peer reads the final control. A stuck writer
+    // cannot delay the timer and no queued packet can follow the control.
+    private fun sendTerminal(signal: Int) {
         state = State.STOPPING
         timer.schedule(Runnable(::finishStop), STOP_MS, MILLISECONDS)
         writer.execute {
             try {
-                writeLock.withLock { if (state == State.STOPPING) output.write(STOP) }
+                writeLock.withLock { if (state == State.STOPPING) output.write(signal) }
             } catch (_: IOException) {
                 // The peer may already have left.
                 finishStop()

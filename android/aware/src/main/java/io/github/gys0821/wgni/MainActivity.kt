@@ -59,6 +59,18 @@ internal object Link {
     var listener: (() -> Unit)? = null
     private var starting = false
     val canEditAppRoutes get() = !starting && provider == null
+    // Only the service can authorize a live receiver edit. This is separate
+    // from permission to edit A's consent or change the transport.
+    var receiverRoutes: ((AppRouteSelection) -> Boolean)? = null
+    var retryReceiverRoutes: (() -> Unit)? = null
+    val canEditReceiverRoutes get() = canEditAppRoutes ||
+        (!starting && provider == false && receiverRoutes != null)
+
+    fun clearReceiverRoutes() {
+        receiverRoutes = null
+        retryReceiverRoutes = null
+    }
+
     var appVpnReady: Boolean? = null
         private set
 
@@ -98,7 +110,10 @@ internal object Link {
         starting = false
         if (host != false || host != provider) appVpnReady = null
         val active = host != null && (status == R.string.active || status == R.string.dns_delay)
-        if (host != false) cancelSwitch = null
+        if (host != false) {
+            cancelSwitch = null
+            clearReceiverRoutes()
+        }
         if (host != true) {
             standbyFast = null
             classicVisible = null
@@ -124,7 +139,7 @@ internal object Link {
         }
         if (active) {
             if (activeSince == null) activeSince = SystemClock.elapsedRealtime()
-        } else if (status != R.string.direct_switching) {
+        } else if (status != R.string.direct_switching && status != R.string.receiver_route_changing) {
             activeSince = null
             if (status != R.string.connecting) frequencies = emptyList()
         }
@@ -189,6 +204,7 @@ class MainActivity : WgniActivity() {
     private val options by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val dns by lazy { DnsDialog(this, options) }
     private val routes by lazy { AppRouteStore(this) }
+    private val receiverToggle by lazy { ReceiverVpnToggle(this, ::render) }
     private lateinit var codes: FixedCodes
     private lateinit var timer: TimerControls
     private val dialogs by lazy { CodeDialogs(this, codes) }
@@ -265,7 +281,7 @@ class MainActivity : WgniActivity() {
             findViewById<View>(R.id.app_route_controls).visibility = View.VISIBLE
             findViewById<View>(R.id.app_route_settings).bindVpnShortcut()
             text(R.id.app_routes_edit).setOnClickListener {
-                if (!host && Link.canEditAppRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
+                if (!host && Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
             }
         }
         text(R.id.bt_renew).setOnClickListener {
@@ -581,6 +597,7 @@ class MainActivity : WgniActivity() {
         chooser?.dismiss()
         chooser = null
         timer.dismiss()
+        if (BuildConfig.APP_ROUTES) receiverToggle.dismiss()
         dialogs.dismiss()
         classicDialogs.dismiss()
         dns.dismiss()
@@ -638,7 +655,18 @@ class MainActivity : WgniActivity() {
             val editable = Link.canEditAppRoutes
             if (!running && !editable) toggle.isEnabled = false
             val summary = text(R.id.app_routes_summary)
-            text(R.id.app_routes_edit).visibility = if (!host && editable) View.VISIBLE else View.GONE
+            val canEditB = !host && Link.canEditReceiverRoutes
+            text(R.id.app_routes_edit).visibility = if (canEditB) View.VISIBLE else View.GONE
+            val quick = text(R.id.receiver_vpn_toggle)
+            if (!canEditB) {
+                receiverToggle.dismiss()
+                quick.visibility = View.GONE
+            }
+            val retry = Link.retryReceiverRoutes
+            text(R.id.receiver_route_retry).apply {
+                visibility = if (canEditB && retry != null) View.VISIBLE else View.GONE
+                setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
+            }
             val requested = if (host) {
                 summary.text = providerVpnSummary(routes)
                 summary.setTextColor(getColor(if (routes.providerAllowed() && transport == Transport.AWARE)
@@ -647,6 +675,7 @@ class MainActivity : WgniActivity() {
             } else {
                 val selection = routes.readForDisplay()
                 summary.showReceiverVpn(selection)
+                if (canEditB) receiverToggle.render(quick, selection)
                 if (!running && (selection == null || (selection.enabled && transport != Transport.AWARE))) {
                     toggle.isEnabled = false
                 }

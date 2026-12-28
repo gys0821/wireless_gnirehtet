@@ -13,6 +13,7 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.concurrent.thread
 
 internal fun transportKey(host: Boolean) = if (host) "provider_transport" else "transport"
 
@@ -52,12 +53,101 @@ internal fun Context.providerVpnSummary(store: AppRouteStore): String {
     })
 }
 
+// A delayed dialog or package lookup may only act on the selection and
+// receiver session that opened it. Capture these before dispatching any work.
+internal class ReceiverEdit(val saved: AppRouteSelection?) {
+    private val session = Link.sessionVersion
+    private val receiver = Link.receiverRoutes
+    val current get() = Link.canEditReceiverRoutes && session == Link.sessionVersion &&
+        receiver === Link.receiverRoutes
+
+    fun save(store: AppRouteStore, selection: AppRouteSelection) =
+        current && store.readForDisplay() == saved && store.save(selection)
+}
+
+// Both B shortcuts share the same confirmation and stale-session checks.
+// Disabling only changes the routing choice. The app list stays on B.
+internal class ReceiverVpnToggle(private val screen: WgniActivity, private val redraw: () -> Unit) {
+    private val store by lazy { AppRouteStore(screen) }
+    private var confirmation: AlertDialog? = null
+    private var pending: ReceiverEdit? = null
+
+    fun render(button: TextView, selection: AppRouteSelection?) {
+        pending?.let { if (!it.current || selection != it.saved) dismiss() }
+        val turnOn = selection?.enabled == false
+        button.visibility = if (selection?.enabled == false && selection.rules.isEmpty()) View.GONE else View.VISIBLE
+        button.isEnabled = Link.canEditReceiverRoutes && pending == null
+        button.setText(when {
+            turnOn && pending != null -> R.string.app_route_verifying
+            turnOn -> R.string.app_routes_enable
+            else -> R.string.app_routes_disable
+        })
+        button.setOnClickListener {
+            if (pending != null || !Link.canEditReceiverRoutes || screen.isFinishing || screen.isDestroyed)
+                return@setOnClickListener
+            if (store.readForDisplay() != selection) return@setOnClickListener redraw()
+            val edit = ReceiverEdit(selection)
+            pending = edit
+            if (selection?.enabled == false) enable(edit, selection.copy(enabled = true))
+            else confirmOff(edit)
+        }
+    }
+
+    private fun enable(edit: ReceiverEdit, selection: AppRouteSelection) {
+        // Live changes are verified again by the service against the current
+        // packages. With no service, verify before enabling a saved list.
+        if (Link.receiverRoutes != null) return complete(edit, selection)
+        redraw()
+        thread(name = "WGNI VPN selection") {
+            val valid = runCatching {
+                AppRouteResolver(screen.applicationContext).resolve(selection) != null
+            }.getOrDefault(false)
+            screen.runOnUiThread { complete(edit, selection.takeIf { valid }) }
+        }
+    }
+
+    private fun confirmOff(edit: ReceiverEdit) {
+        val note = if (Link.provider == false) R.string.app_routes_disable_live
+            else R.string.app_routes_disable_note
+        confirmation = AlertDialog.Builder(screen).setTitle(R.string.app_routes_disable)
+            .setMessage(note)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.app_routes_disable) { dialog, _ ->
+                if (dialog === confirmation) {
+                    complete(edit, edit.saved?.copy(enabled = false) ?: AppRouteSelection())
+                }
+            }.setOnDismissListener { dialog ->
+                if (dialog === confirmation) {
+                    confirmation = null
+                    pending = null
+                    redraw()
+                }
+            }.show()
+    }
+
+    private fun complete(edit: ReceiverEdit, selection: AppRouteSelection?) {
+        if (pending !== edit || screen.isFinishing || screen.isDestroyed) return
+        pending = null
+        if (edit.current && (selection == null || !edit.save(store, selection))) {
+            Toast.makeText(screen, R.string.app_routes_apply_failed, Toast.LENGTH_LONG).show()
+        }
+        redraw()
+    }
+
+    fun dismiss() {
+        val dialog = confirmation
+        pending = null
+        confirmation = null
+        dialog?.dismiss()
+    }
+}
+
 class VpnSettingsActivity : WgniActivity() {
     private val choices by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val store by lazy { AppRouteStore(this) }
     private val provider get() = Link.provider ?: choices.getBoolean("host", true)
     private val aware by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) }
-    private var disableDialog: AlertDialog? = null
+    private val receiverToggle = ReceiverVpnToggle(this, ::render)
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
 
@@ -92,19 +182,7 @@ class VpnSettingsActivity : WgniActivity() {
             }
         }
         view(R.id.app_routes_edit).setOnClickListener {
-            if (Link.canEditAppRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
-        }
-        view(R.id.app_routes_disable).setOnClickListener {
-            if (!Link.canEditAppRoutes) return@setOnClickListener
-            disableDialog = AlertDialog.Builder(this).setTitle(R.string.app_routes_disable)
-                .setMessage(R.string.app_routes_disable_note)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.app_routes_disable) { dialog, _ ->
-                    if (dialog !== disableDialog || !Link.canEditAppRoutes) return@setPositiveButton
-                    val previous = store.readForDisplay() ?: AppRouteSelection()
-                    store.save(previous.copy(enabled = false))
-                    render()
-                }.show()
+            if (Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
         }
     }
 
@@ -114,7 +192,7 @@ class VpnSettingsActivity : WgniActivity() {
 
     private fun render() {
         val editable = Link.canEditAppRoutes
-        if (!editable) dismissDisable()
+        val receiverEditable = Link.canEditReceiverRoutes
         val host = provider
         val method = if (Link.provider == null) choices.selectedTransport(host) else Link.transport
         val role = getString(if (host) R.string.provider else R.string.receiver)
@@ -125,7 +203,14 @@ class VpnSettingsActivity : WgniActivity() {
             roles.addView(first, 0)
         }
         text(R.id.vpn_mode).text = getString(R.string.vpn_active_transport, role, getString(method.label))
+        val retry = Link.retryReceiverRoutes?.takeIf { Link.provider == false && receiverEditable }
+        view(R.id.receiver_route_retry).apply {
+            visibility = if (retry == null) View.GONE else View.VISIBLE
+            setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
+        }
         text(R.id.vpn_mode_note).setText(when {
+            retry != null -> R.string.receiver_route_denied
+            Link.provider == false && receiverEditable -> R.string.app_routes_live_note
             !aware -> R.string.bt_aware_unsupported
             method != Transport.AWARE -> R.string.app_routes_aware
             else -> R.string.vpn_how
@@ -133,7 +218,8 @@ class VpnSettingsActivity : WgniActivity() {
         view(R.id.vpn_use_aware).visibility =
             if (editable && aware && method != Transport.AWARE) View.VISIBLE else View.GONE
         view(R.id.vpn_open_diagnostics).visibility = if (Link.provider != null) View.VISIBLE else View.GONE
-        view(R.id.app_routes_locked).visibility = if (editable) View.GONE else View.VISIBLE
+        view(R.id.app_routes_locked).visibility = if (receiverEditable) View.GONE else View.VISIBLE
+        view(R.id.vpn_provider_panel).visibility = if (Link.provider == false) View.GONE else View.VISIBLE
         // The external client belongs on A. Opening Android VPN settings on B
         // could lead the user to replace WGNI's receiver VPN.
         view(R.id.vpn_android_settings).visibility = if (host) View.VISIBLE else View.GONE
@@ -150,16 +236,8 @@ class VpnSettingsActivity : WgniActivity() {
         }
         val selection = store.readForDisplay()
         text(R.id.app_routes_summary).showReceiverVpn(selection)
-        view(R.id.app_routes_edit).isEnabled = editable
-        view(R.id.app_routes_disable).apply {
-            visibility = if (selection?.enabled == false) View.GONE else View.VISIBLE
-            isEnabled = editable
-        }
-    }
-
-    private fun dismissDisable() {
-        disableDialog?.dismiss()
-        disableDialog = null
+        view(R.id.app_routes_edit).isEnabled = receiverEditable
+        receiverToggle.render(text(R.id.app_routes_disable), selection)
     }
 
     override fun onResume() {
@@ -170,7 +248,7 @@ class VpnSettingsActivity : WgniActivity() {
 
     override fun onPause() {
         if (Link.listener == ::render) Link.listener = null
-        dismissDisable()
+        receiverToggle.dismiss()
         super.onPause()
     }
 }

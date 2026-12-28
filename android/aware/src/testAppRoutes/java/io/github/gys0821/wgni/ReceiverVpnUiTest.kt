@@ -1,0 +1,189 @@
+package io.github.gys0821.wgni
+
+import android.app.AlertDialog
+import android.os.Looper
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.ListView
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ko-w320dp-h640dp-night")
+class ReceiverVpnUiTest {
+    private val app = RuntimeEnvironment.getApplication()
+    private val prefs = app.getSharedPreferences("choices", 0)
+    private val store = AppRouteStore(app)
+    private val main = shadowOf(Looper.getMainLooper())
+
+    @After fun reset() {
+        Link.listener = null
+        Link.receiverRoutes = null
+        Link.show(R.string.idle)
+        prefs.edit().clear().apply()
+    }
+
+    private fun saved(enabled: Boolean): AppRouteSelection {
+        prefs.edit().putBoolean("host", false).apply()
+        installRouteApp("net.test.mail", 10210)
+        val rule = AppRouteResolver(app).choices().single().rule()
+        return AppRouteSelection(enabled, listOf(rule)).also { assertTrue(store.save(it)) }
+    }
+
+    private fun await(condition: () -> Boolean) {
+        repeat(1000) {
+            main.idle()
+            if (condition()) return
+            Thread.sleep(5)
+        }
+        fail("Receiver UI worker timed out")
+    }
+
+    @Test fun idleToggleRestoresTheSavedListAndRejectsMissingPackages() {
+        val before = saved(false)
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            val toggle = screen.findViewById<Button>(R.id.app_routes_disable)
+            val summary = screen.findViewById<TextView>(R.id.app_routes_summary)
+            assertEquals(screen.getString(R.string.app_routes_off_saved, 1), summary.text.toString())
+            assertEquals(screen.getString(R.string.app_routes_enable), toggle.text.toString())
+            toggle.performClick()
+            await { store.read().enabled }
+            assertEquals(before.copy(enabled = true), store.read())
+            toggle.performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            main.idle()
+            assertEquals(before, store.read())
+            val missing = before.copy(rules = listOf(before.rules.single().copy(packageName = "net.test.gone")))
+            assertTrue(store.save(missing))
+            Link.listener?.invoke()
+            toggle.performClick()
+            await { toggle.isEnabled }
+            assertEquals(missing, store.read())
+            assertFalse(store.providerAllowed())
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun homeCanEnableSavedVpnAndOpenTheAppListDuringReception() {
+        val before = saved(false)
+        val changes = mutableListOf<AppRouteSelection>()
+        Link.transport = Transport.AWARE
+        Link.show(R.string.active, false)
+        Link.receiverRoutes = { changes.add(it) }
+        val panel = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            val quick = screen.findViewById<TextView>(R.id.receiver_vpn_toggle)
+            assertTrue(quick.isShown)
+            assertEquals(screen.getString(R.string.app_routes_enable), quick.text.toString())
+            quick.performClick()
+            assertEquals(listOf(before.copy(enabled = true)), changes)
+            screen.findViewById<View>(R.id.app_routes_edit).performClick()
+            assertEquals(AppRouteActivity::class.java.name, shadowOf(screen).nextStartedActivity.component?.className)
+            assertFalse(store.providerAllowed())
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun activeReceiverCanEditWhileBlockedAndAnOldDialogCannotDisableANewSession() {
+        val before = saved(true)
+        val changes = mutableListOf<AppRouteSelection>()
+        Link.transport = Transport.AWARE
+        Link.show(R.string.active, false)
+        Link.receiverRoutes = { changes.add(it) }
+        var retries = 0
+        Link.retryReceiverRoutes = { retries++ }
+        Link.updateAppVpn(false)
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            val toggle = screen.findViewById<Button>(R.id.app_routes_disable)
+            assertTrue(screen.findViewById<View>(R.id.app_routes_edit).isEnabled)
+            assertFalse(screen.findViewById<View>(R.id.app_routes_allow).isEnabled)
+            assertTrue(toggle.isEnabled)
+            val retry = screen.findViewById<Button>(R.id.receiver_route_retry)
+            assertEquals(View.VISIBLE, retry.visibility)
+            retry.performClick()
+            assertEquals(1, retries)
+            toggle.performClick()
+            val old = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(screen.getString(R.string.app_routes_disable_live), shadowOf(old).message.toString())
+            Link.show(R.string.idle)
+            Link.show(R.string.active, false)
+            Link.receiverRoutes = { changes.add(it) }
+            Link.listener?.invoke()
+            assertEquals(View.GONE, retry.visibility)
+            old.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            main.idle()
+            assertTrue(changes.isEmpty())
+            assertEquals(before, store.read())
+            toggle.performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            main.idle()
+            assertEquals(listOf(before.copy(enabled = false)), changes)
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun anOffListCanBeEditedWithoutTurningItBackOn() {
+        saved(false)
+        installRouteApp("net.test.radio", 10211)
+        val picker = Robolectric.buildActivity(AppRouteActivity::class.java).setup()
+        try {
+            fun list() = picker.get().findViewById<ListView>(R.id.app_route_list)
+            fun option() = picker.get().findViewById<CheckBox>(R.id.app_route_enable_after_save)
+            await { list().count == 2 }
+            assertFalse(option().isChecked)
+            list().adapter.getView(1, null, list()).performClick()
+            picker.recreate()
+            await { list().count == 2 }
+            assertFalse(option().isChecked)
+            val action = picker.get().findViewById<Button>(R.id.app_route_save)
+            assertEquals(picker.get().getString(R.string.app_route_save_only), action.text.toString())
+            action.performClick()
+            await { picker.get().isFinishing }
+            assertFalse(store.read().enabled)
+            assertEquals(setOf("net.test.mail", "net.test.radio"), store.read().rules.map { it.packageName }.toSet())
+        } finally {
+            picker.pause().stop().destroy()
+        }
+    }
+
+    @Test fun oldPickerCannotApplyAfterSessionReplacementEvenWhenTheRoleIsStillB() {
+        val before = saved(true)
+        var applies = 0
+        Link.transport = Transport.AWARE
+        Link.show(R.string.active, false)
+        Link.receiverRoutes = { applies++; true }
+        val picker = Robolectric.buildActivity(AppRouteActivity::class.java).setup()
+        try {
+            val save = picker.get().findViewById<Button>(R.id.app_route_save)
+            await { save.isEnabled }
+            save.performClick()
+            Link.receiverRoutes = { applies++; true }
+            Link.listener?.invoke()
+            val message = picker.get().findViewById<TextView>(R.id.app_route_message)
+            assertEquals(picker.get().getString(R.string.app_route_session_changed), message.text.toString())
+            assertFalse(save.isEnabled)
+            assertEquals(0, applies)
+            assertEquals(before, store.read())
+        } finally {
+            picker.pause().stop().destroy()
+        }
+    }
+}

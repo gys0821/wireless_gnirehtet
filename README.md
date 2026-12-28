@@ -38,7 +38,7 @@ Tap **Settings** at the top of the main screen. Under **Language**, choose **Sys
 
 ## Install or update
 
-This guide describes the **0.7.0** build (Android version code **24**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
+This guide describes the **0.7.0** build (Android version code **25**, package `io.github.gys0821.wgni`). Check [GitHub Releases](https://github.com/gys0821/wireless_gnirehtet/releases) for available versions or [build from source](#build). GitHub’s **Code → Download ZIP** contains source files only.
 
 | File | Use |
 | --- | --- |
@@ -81,7 +81,7 @@ Keep the devices nearby and turn off hotspots and Wi-Fi Direct. On A, WGNI’s d
 | --- | --- | --- |
 | Regular sharing | Start the Termux relay. All forwarded traffic follows Termux’s network. | Leave per-app VPN off. |
 | A’s VPN for all forwarded traffic | Include **both WGNI Aware and Termux** in the external VPN. This traditional setup can continue over mobile data if the VPN drops. | Leave per-app VPN off. Verify the exit before sending sensitive traffic. |
-| A’s VPN for selected apps | Include **WGNI Aware** and **exclude Termux**. Use the [per-app VPN steps](#per-app-vpn) below. | Choose the apps before connecting. Both devices must select **Wi-Fi Aware**. |
+| A’s VPN for selected apps | Include **WGNI Aware** and **exclude Termux**. Use the [per-app VPN steps](#per-app-vpn) below. | Choose apps before or during the connection. Both devices must select **Wi-Fi Aware**. |
 
 For the first two modes, follow these steps.
 
@@ -129,7 +129,9 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. The p95 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-Disconnect B before editing the selection. **Per-app VPN → B · Receiver → Turn off per-app VPN** restores ordinary sharing at the next connection. Turn off A’s permission separately after stopping sharing.
+**Change routing from B.** With build 25 on both phones, you can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+
+Changing the active policy briefly pauses both routes. WGNI reopens the transfer over the existing Wi-Fi Aware link and keeps B’s Android VPN. Start fresh app connections afterward. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
 
 ### Apps on B report being offline over Bluetooth
 

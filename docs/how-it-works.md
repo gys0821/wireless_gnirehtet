@@ -35,7 +35,7 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.7.0 APK** (version code 24). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes both devices run the **0.7.0 APK** (version code 25). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
@@ -89,6 +89,8 @@ flowchart LR
 ```
 
 **Negotiation.** In step 3 above, B sends a versioned request for `direct` and `android-vpn` in place of the ordinary WG01 acknowledgment. A must have permission to share the VPN. The request contains no app names, UIDs or signing certificates. A checks the requested routes and returns their IDs and supported protocols. An incompatible peer or rejected request cannot silently switch B to ordinary forwarding. The Termux relay and its client ID remain necessary even if B selects every listed app.
+
+**Changes from B.** On a fixed, enhanced Wi-Fi Aware stream, B can end the current transfer with control byte `0x0d` at a frame boundary. This includes the ordinary WG01 stream. B detaches the sender and keeps its TUN open. A listens again on the same Aware data path. B checks the pinned sharing window on the replacement TCP connection and sends either an ordinary acknowledgment or a fresh route request. Existing route IDs, queues and socket-owner decisions do not carry over. A keeps the original sharing permission and approval policy. The control cannot approve an exit. A denied live request pauses all forwarding on B until a retry or explicit switch to Termux. Editing an inactive list does not send a control.
 
 **Route state.** Both routes start blocked. A advertises each route’s availability separately. Data in either direction carries a seven-byte header with a frame type, a 16-bit route ID and a 32-bit generation number. A change of generation invalidates older traffic for that route. WGNI strips the header before handing a packet to a relay or TUN. Classic grouping, Long Range segmentation and the Long Range DNS cache do not run on this path.
 

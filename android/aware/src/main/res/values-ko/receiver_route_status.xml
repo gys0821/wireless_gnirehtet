@@ -1,0 +1,5 @@
+<resources>
+    <string name="receiver_route_changing">VPN 경로 변경 중</string>
+    <string name="receiver_route_denied">A가 VPN 경로를 허용하지 않아 전송을 멈췄습니다. 같은 공유에서 다시 요청하거나 앱별 VPN을 끄세요. A가 공유를 다시 시작했다면 B도 새로 연결하세요.</string>
+    <string name="receiver_route_retry">VPN 경로 다시 요청</string>
+</resources>

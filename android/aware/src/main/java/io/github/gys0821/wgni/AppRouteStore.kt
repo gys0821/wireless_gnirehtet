@@ -86,9 +86,18 @@ internal class AppRouteStore(context: Context) {
     }
 
     fun save(selection: AppRouteSelection): Boolean {
-        val value = encode(selection)
-        if (!Link.canEditAppRoutes) return false
-        prefs.edit().putString(RECEIVER, value).apply()
+        if (!Link.canEditAppRoutes) {
+            if (!Link.canEditReceiverRoutes) return false
+            return Link.receiverRoutes?.invoke(selection) == true
+        }
+        prepareUpdate(selection).invoke()
         return true
+    }
+
+    // Validate and capture the exact bytes before detaching any sender.
+    // LinkService publishes the new setting only once the old attempt is fenced.
+    fun prepareUpdate(selection: AppRouteSelection): () -> Unit {
+        val value = encode(selection)
+        return { prefs.edit().putString(RECEIVER, value).apply() }
     }
 }

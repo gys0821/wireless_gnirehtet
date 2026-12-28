@@ -151,13 +151,15 @@ internal class Transfer(
     private val onProbeReady: (() -> Unit)? = null,
     private val receiverGate: (() -> PacketGate)? = null,
     private val providerRoutes: RouteRegistry? = null,
-    private val receiverRoutes: ReceiverRoutes? = null
+    private val receiverRoutes: ReceiverRoutes? = null,
+    private val onRouteRefresh: (() -> Unit)? = null
 ) : Closeable {
     private val offers = offers.toSet()
     private val workers = Executors.newFixedThreadPool(2)
     private val resources = mutableListOf<Closeable>()
     private val vpn = tunnel ?: TunnelSession(::fail)
     private var attempt = if (beforeAttach == null && probeTarget == null && onProbe == null) vpn.attempt() else null
+    private var activated = false
     @Volatile private var ended = false
     @Volatile private var wire: PeerWire? = null
     @Volatile private var routeTable: RouteTable? = null
@@ -247,25 +249,44 @@ internal class Transfer(
 
     fun rejectSwitch(target: Transport) = !ended && wire?.answerSwitch(target, null) == true
 
+    @get:Synchronized val canRefreshRoutes: Boolean
+        get() = activated && !ended && wire?.canRefreshRoutes() == true
+
+    // B relinquishes its attempt immediately. The session still owns the TUN
+    // and discards new packets until a freshly negotiated stream attaches.
+    @Synchronized fun requestRouteRefresh(): Boolean {
+        if (!activated || ended || wire?.requestRouteRefresh() != true) return false
+        endForwarding()
+        attempt?.close()
+        return true
+    }
+
+    @Synchronized private fun refreshRequested() {
+        if (ended) return
+        val refresh = checkNotNull(onRouteRefresh)
+        endForwarding()
+        refresh()
+    }
+
     @Synchronized fun requestStop() {
         if (ended) return
+        endForwarding()
+        wire?.requestStop()
+    }
+
+    private fun endForwarding() {
         ended = true
         classifier?.close()
         mux?.close()
         batcher?.close()
         codedSender?.close()
-        wire?.requestStop()
     }
 
     // Socket closure, heartbeat expiry and a blocked writer can race. Report
     // just the first cause and suppress errors after a deliberate stop.
     @Synchronized private fun fail(fault: Fault, error: Exception? = null) {
         if (ended) return
-        ended = true
-        classifier?.close()
-        mux?.close()
-        batcher?.close()
-        codedSender?.close()
+        endForwarding()
         failure(fault, error)
     }
 
@@ -273,6 +294,7 @@ internal class Transfer(
         if (ended) return
         session?.let(onStandby)
         id?.let(accepted)
+        activated = true
         active()
     }
 
@@ -321,6 +343,9 @@ internal class Transfer(
             onCompanion = if (host && stream.companionCode != null) onCompanion else null,
             onCoding = if (host && stream.codedHints) { value -> coded?.peerCoding(value) } else null,
             coded = bluetoothTransport == Transport.CODED, routes = routeTable,
+            fixedAware = bluetoothTransport == null && !wg03 && methods.isEmpty() &&
+                receiverGate == null && beforeAttach == null &&
+                (if (host) onRouteRefresh != null else tunnel != null),
             onRouteState = { ref, ready ->
                 if (!ended && ref.id == 1) receiverRoutes?.status?.invoke(ready)
             })
@@ -390,7 +415,8 @@ internal class Transfer(
 
     private fun PeerStream.read(packet: ByteArray): Int {
         val size = wire?.read(packet) ?: Frames.read(input, packet)
-        if (size < 0) fail(Fault.REMOTE_STOP)
+        if (size == ROUTE_REFRESH_REQUESTED) refreshRequested()
+        else if (size < 0) fail(Fault.REMOTE_STOP)
         else {
             lastData = nowMs()
             received += size

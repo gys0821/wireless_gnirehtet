@@ -42,6 +42,8 @@ class LinkService : VpnService() {
     private var providerRoutes: RouteRegistry? = null
     private var receiverPolicy: RoutePolicy? = null
     private var watchingPackages = false
+    private var changingRoutes = false
+    private var awareStream: (() -> Unit)? = null
     private val packagesChanged = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val policy = receiverPolicy ?: return
@@ -273,6 +275,8 @@ class LinkService : VpnService() {
     private val availability = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!running || stopping || !watchingRadio) return
+            // Radio recovery must not bypass a pending decision on B.
+            if (!host && Link.retryReceiverRoutes != null) return
             if (intent.action == BluetoothAdapter.ACTION_SCAN_MODE_CHANGED) {
                 // Never trust scan mode values from an exported receiver.
                 visibility?.refresh()
@@ -317,6 +321,114 @@ class LinkService : VpnService() {
         }
     }
 
+    private fun watchPackages() {
+        if (watchingPackages) return
+        // Subscribe before resolving the snapshot so no package change
+        // between UID resolution and the first attempt is missed.
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packagesChanged, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(packagesChanged, filter)
+        watchingPackages = true
+    }
+
+    // This callback belongs to one transfer, including when the same Aware
+    // network carries several successive streams. Never restore a stale editor.
+    private fun offerReceiverControl(parked: Boolean = false) {
+        if (!BuildConfig.APP_ROUTES || !resumable || transport != Transport.AWARE ||
+            direct != null || switching != null || requested != null || pendingSwitch != null ||
+            receivedOffers.isNotEmpty() || (!parked && (awareStream == null ||
+                transfer?.canRefreshRoutes != true))) return
+        val attempt = generation
+        lateinit var change: (AppRouteSelection) -> Boolean
+        change = { selection ->
+            Looper.myLooper() == Looper.getMainLooper() && current(attempt) &&
+                Link.receiverRoutes === change && Link.provider == false &&
+                (if (parked) !active && link == null else active && transfer?.canRefreshRoutes == true) &&
+                changeReceiverRoutes(selection, parked)
+        }
+        Link.receiverRoutes = change
+        Link.retryReceiverRoutes = if (parked) ({
+            if (Link.receiverRoutes === change) {
+                AppRouteStore(this).readForDisplay()?.takeIf { it.enabled }?.let(change)
+            }
+            Unit
+        }) else null
+    }
+
+    private fun changeReceiverRoutes(selection: AppRouteSelection, parked: Boolean): Boolean {
+        val store = AppRouteStore(this)
+        val previous = store.readForDisplay() ?: return false
+        val commit = try { store.prepareUpdate(selection) } catch (_: IllegalStateException) { return false }
+        // The store sorts by package name, while the picker sees launcher
+        // order. Saving the same rules must not interrupt established flows.
+        if (!parked && previous == selection.copy(rules = selection.rules.sortedBy { it.packageName })) return true
+        // Editing a saved list while disabled has no effect on the data path.
+        if (!parked && !previous.enabled && !selection.enabled) {
+            commit()
+            return true
+        }
+        val next = try {
+            if (selection.enabled) watchPackages()
+            AppRouteResolver(this).resolve(selection)
+        } catch (_: Exception) {
+            return false // A missing package or changed signer cannot change the current route.
+        }
+        if (!parked && transfer?.requestRouteRefresh() != true) return false
+        // The old sender is detached before any new choice is visible. No
+        // transfer may reuse an owner, grant, delayed reply or queued packet.
+        Link.clearReceiverRoutes()
+        receiverPolicy?.invalidate()
+        receiverPolicy = next
+        changingRoutes = true
+        commit()
+        Link.updateAppVpn(null)
+        if (parked) {
+            updateNotification(recovering = true)
+            lastIssue = null
+            startAttempt()
+        } else {
+            // Let the terminal control leave the old socket. Nothing on that
+            // stream may change status or send more packets in the meantime.
+            val fence = ++generation
+            main.removeCallbacks(poll)
+            Link.show(R.string.receiver_route_changing, false)
+            main.postDelayed({ if (current(fence)) reopenAwareStream() }, 350L)
+        }
+        return true
+    }
+
+    // Keep the selected Aware peer, B's Android TUN and the pinned sharing
+    // window. A fresh TCP connection repeats the normal route negotiation.
+    private fun reopenAwareStream() {
+        val open = awareStream ?: return
+        closeAttempt(keepRoute = true, keepAware = true)
+        Link.show(R.string.receiver_route_changing, host)
+        main.postDelayed(timeout, SETUP_TIMEOUT)
+        try {
+            open()
+        } catch (e: RuntimeException) {
+            endAttempt(R.string.failed, error = e)
+        }
+    }
+
+    // A refused the change. Keep the VPN interface draining without a
+    // sender. Only a fresh user decision on B can request direct traffic.
+    private fun awaitReceiverDecision(fault: Fault, error: Exception?) {
+        record(LogEvent.PAUSED, fault.message, fault, snapshot = snapshot(error))
+        closeAttempt()
+        runCatching { setUnderlyingNetworks(emptyArray()) }
+        offerReceiverControl(parked = true)
+        updateNotification(recovering = true)
+        Link.updateAppVpn(false)
+        Link.show(R.string.receiver_route_denied, false, diagnostic = fault.diagnostic(false, error))
+    }
+
     private fun prepareAppRoutes(intent: Intent?): Boolean {
         val store = AppRouteStore(this)
         try {
@@ -352,18 +464,7 @@ class LinkService : VpnService() {
                 finish(Fault.ROUTE_TRANSPORT.message, Fault.ROUTE_TRANSPORT)
                 return false
             }
-            // Subscribe before resolving the snapshot so no package change
-            // between UID resolution and the first attempt is missed.
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REMOVED)
-                addAction(Intent.ACTION_PACKAGE_CHANGED)
-                addAction(Intent.ACTION_PACKAGE_REPLACED)
-                addDataScheme("package")
-            }
-            if (Build.VERSION.SDK_INT >= 33) registerReceiver(packagesChanged, filter, RECEIVER_NOT_EXPORTED)
-            else registerReceiver(packagesChanged, filter)
-            watchingPackages = true
+            watchPackages()
             receiverPolicy = checkNotNull(AppRouteResolver(this).resolve(selection))
             return true
         } catch (e: Exception) {
@@ -647,8 +748,12 @@ class LinkService : VpnService() {
                 startBluetooth(attempt, code, progress)
                 return
             }
-            val next = AwareLink(this, main, host, code,
-                frequencies = { if (current(attempt)) Link.updateFrequencies(it) },
+            // Transport callbacks outlive an individual TCP stream when B
+            // edits its routes. They must still belong to this exact link.
+            lateinit var next: AwareLink
+            fun ownsLink() = running && !stopping && link === next
+            next = AwareLink(this, main, host, code,
+                frequencies = { if (ownsLink()) Link.updateFrequencies(it) },
                 waitingReply = { if (current(attempt)) stage = Stage.REPLY },
                 progress = progress,
                 rediscover = { fault ->
@@ -669,19 +774,23 @@ class LinkService : VpnService() {
                 },
                 ready = { network, local, peer ->
                     if (current(attempt)) {
-                        stage = Stage.TRANSFER
                         if (resumable && !enhanced) {
                             // Never silently drop the pinned allowance on a retry.
                             finish(Fault.WINDOW_CHANGED.message, Fault.WINDOW_CHANGED)
                         } else {
-                            val task = newTransfer(attempt, network, enhanced)
-                            transfer = task
-                            task.start(host, network, local, peer)
+                            val open = {
+                                stage = Stage.TRANSFER
+                                val task = newTransfer(generation, network, enhanced)
+                                transfer = task
+                                task.start(host, network, local, peer)
+                            }
+                            if (BuildConfig.APP_ROUTES && enhanced) awareStream = open
+                            open()
                         }
                     }
                 },
-                fail = { if (current(attempt)) endAttempt(it) },
-                disconnected = { if (current(attempt)) disconnected(it) }
+                fail = { if (ownsLink()) endAttempt(it) },
+                disconnected = { if (ownsLink()) disconnected(it) }
             )
             link = next
             next.start()
@@ -1548,6 +1657,10 @@ class LinkService : VpnService() {
             tunnel = tunnel,
             receiverGate = if (host) null else (application as? BuildVariant)?.receiverGate(),
             providerRoutes = providerRoutes,
+            onRouteRefresh = if (host && enhanced && network != null && awareStream != null) ({
+                main.post { if (current(attempt) && active) reopenAwareStream() }
+                Unit
+            }) else null,
             receiverRoutes = receiverPolicy?.let { policy ->
                 val owner = checkNotNull(application as? AppRoutePlatform).ownerLookup()
                 ReceiverRoutes(policy, owner) { ready ->
@@ -1606,7 +1719,7 @@ class LinkService : VpnService() {
                 disconnected(Fault.VPN_ROUTE, e)
                 return
             }
-            if (switching == null) recoveries++
+            if (switching == null && !changingRoutes) recoveries++
             updateNotification(recovering = false)
         }
         val move = switching
@@ -1669,12 +1782,16 @@ class LinkService : VpnService() {
             !enhanced -> labels.getString(R.string.legacy_peer)
             else -> null
         }
+        if (!host) offerReceiverControl()
+        val rerouted = changingRoutes
+        changingRoutes = false
         Link.show(R.string.active, host, diagnostic = notice)
         if (resumable) Link.updateRecovery(recoveries, recoveryReason)
         val event = when {
             returned && cancelled -> LogEvent.RECOVERED
             returned -> LogEvent.SWITCH_FAILED
             switched || move != null -> LogEvent.SWITCHED
+            rerouted -> LogEvent.CONNECTED
             restored || directFrom != null -> LogEvent.RECOVERED
             else -> LogEvent.CONNECTED
         }
@@ -1771,6 +1888,10 @@ class LinkService : VpnService() {
         }
         if (!host && fault in setOf(Fault.ROUTE_DENIED, Fault.ROUTE_HANDSHAKE,
                 Fault.ROUTE_POLICY, Fault.ROUTE_TRANSPORT)) {
+            if (changingRoutes && resumable && receiverPolicy != null) {
+                awaitReceiverDecision(fault, error)
+                return
+            }
             finish(fault.message, fault, error)
             return
         }
@@ -1873,6 +1994,7 @@ class LinkService : VpnService() {
             .setContentTitle(labels.getString(R.string.app_name))
             .apply { if (bluetooth || auto || switching != null) setSubText(labels.getString(transport.label)) }
             .setContentText(labels.getString(when {
+                !host && Link.retryReceiverRoutes != null -> R.string.receiver_route_denied
                 recovering -> R.string.recovery_notification
                 timer?.deadlineMs != null -> R.string.timer_notification
                 host -> R.string.fixed_notification
@@ -1903,8 +2025,11 @@ class LinkService : VpnService() {
         stopSelf()
     }
 
-    private fun closeAttempt(keepDirect: Boolean = false, keepRoute: Boolean = false) {
+    private fun closeAttempt(
+        keepDirect: Boolean = false, keepRoute: Boolean = false, keepAware: Boolean = false
+    ) {
         generation++
+        if (!host) Link.clearReceiverRoutes()
         if (receiverPolicy != null) Link.updateAppVpn(null)
         earlyCoded = false
         earlyCodedFailed = false
@@ -1935,8 +2060,12 @@ class LinkService : VpnService() {
         }
         active = false
         if (keepDirect) Link.detachPath()
-        link?.close()
-        link = null
+        if (!keepAware) {
+            awareStream = null
+            val previous = link
+            link = null
+            previous?.close()
+        }
         if (!keepDirect) {
             clearDirect()
             val move = switching
@@ -1974,6 +2103,7 @@ class LinkService : VpnService() {
         closeAttempt()
         if (watchingPackages) unregisterReceiver(packagesChanged)
         watchingPackages = false
+        changingRoutes = false
         receiverPolicy = null
         providerRoutes?.close()
         providerRoutes = null
