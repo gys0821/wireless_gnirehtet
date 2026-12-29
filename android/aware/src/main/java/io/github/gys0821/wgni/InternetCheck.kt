@@ -85,14 +85,15 @@ internal class InternetCheck(
 
     fun start(host: Boolean) {
         val since = Link.activeSince ?: return
-        if (Link.provider != host || confirmation != null || running != null) return
+        if ((host && Link.vpnReapproval != null) || Link.provider != host || confirmation != null || running != null) return
         val route = activity.getString(if (host) R.string.probe_mobile else R.string.probe_vpn)
         val dialog = AlertDialog.Builder(activity)
             .setTitle(R.string.check_internet)
             .setMessage(activity.getString(R.string.probe_confirm, route))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.probe_start) { source, _ ->
-                if (source === confirmation && Link.activeSince == since && Link.provider == host) {
+                if (source === confirmation && Link.activeSince == since && Link.provider == host &&
+                    (!host || Link.vpnReapproval == null)) {
                     runCheck(host, since)
                 }
             }.create()

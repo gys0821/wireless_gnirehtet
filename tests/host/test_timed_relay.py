@@ -32,7 +32,7 @@ class TimedRelayTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        for name in ("relay.sh", "timed_relay.py"):
+        for name in ("relay.sh", "timed_relay.py", "nord_bridge.py", "nord_profile.py"):
             shutil.copy(TERMUX / name, self.home)
         for name, output in [("getprop", "35"), ("uname", "aarch64")]:
             exe = self.home / name
@@ -415,6 +415,123 @@ class TimedRelayTest(unittest.TestCase):
         self.reject(self.pin, 0)
         self.assert_stopped()
         self.assertNotEqual(self.process.returncode, 0)
+
+    def start_bridge(self):
+        # Run the real bridge loop with private random ports. No public
+        # server, profile, Android permission or paid account is needed.
+        code = """
+import asyncio, sys
+sys.path.insert(0, sys.argv[1])
+import nord_bridge as b
+b.CONTROL = b.PORT = 0
+b.ROOT.mkdir(parents=True, exist_ok=True)
+asyncio.run(b.run(b.Bridge("127.0.0.1", 0, bytes(range(32)))))
+"""
+        bridge = subprocess.Popen(["python3", "-IB", "-c", code, str(self.home)],
+                                  cwd=self.home, env=self.env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        def cleanup():
+            if bridge.poll() is None:
+                bridge.terminate()
+                bridge.wait(4)
+            bridge.stdout.close()
+        self.addCleanup(cleanup)
+        self.assertTrue(select.select([bridge.stdout], [], [], 4)[0])
+        self.assertIn(b"WAIT", bridge.stdout.readline())
+        self.ticket = self.pin_file.parent / "openvpn" / "bridge.session"
+        self.assertRegex(self.ticket.read_text(), "^[0-9a-f]{32}$")
+        return bridge
+
+    def test_auto_openvpn_requires_pin_and_stops_only_after_acknowledged_session(self):
+        bridge = self.start_bridge()
+        token = self.ticket.read_bytes()
+        self.assertNotEqual(self.launch("--auto-openvpn").returncode, 0)
+        self.assertFalse(self.pin_file.exists())
+        self.assertEqual(self.set_pin(self.pin, self.pin).returncode, 0)
+        self.mode_file.write_bytes(b"regular\n")
+        pin = self.pin_file.read_bytes()
+        self.start("--auto-openvpn")
+        self.reject("12312312", 0)
+        self.assertEqual(self.ticket.read_bytes(), token)
+        self.connect(0).close()
+        self.assert_stopped()
+        self.assertEqual(bridge.wait(4), 0)
+        self.assertFalse(self.ticket.exists())
+        self.assertEqual(self.mode_file.read_bytes(), b"regular\n")
+        self.assertEqual(self.pin_file.read_bytes(), pin)
+
+    def test_timer_openvpn_expires_with_authenticated_bridge(self):
+        self.shorten_minimum()
+        self.start("--timer-openvpn")
+        # The bridge must be captured after PIN proof, not at script launch.
+        bridge = self.start_bridge()
+        with self.connect(now_ms() + 800) as control:
+            self.assertEqual(control.recv(1), b"")
+        self.assert_stopped()
+        self.assertEqual(bridge.wait(4), 0)
+        self.assertFalse(self.ticket.exists())
+        self.assertFalse(self.mode_file.exists())
+
+    def test_unrelated_modes_leave_running_bridge_alone(self):
+        bridge = self.start_bridge()
+        token = self.ticket.read_bytes()
+        for option in ("--timer", "--managed", "--auto", None):
+            with self.subTest(option=option):
+                self.start(option)
+                self.connect(0).close()
+                self.assert_stopped()
+                self.stop()
+                self.assertEqual(self.ticket.read_bytes(), token)
+                self.assertIsNone(bridge.poll())
+        self.stub_relay(0)
+        self.assertEqual(self.launch("--regular").returncode, 0)
+        self.assertEqual(self.ticket.read_bytes(), token)
+
+    def test_openvpn_replacement_cannot_be_stopped_by_previous_supervisor(self):
+        original = self.start_bridge()
+        self.start("--timer-openvpn")
+        with self.connect(0):
+            original.terminate()
+            self.assertEqual(original.wait(4), 0)
+            replacement = self.start_bridge()
+            keep = self.ticket.read_bytes()
+        self.assert_stopped()
+        self.assertEqual(self.ticket.read_bytes(), keep)
+        self.assertIsNone(replacement.poll())
+
+    def test_late_bridge_never_belongs_to_existing_session(self):
+        self.start("--timer-openvpn")
+        with self.connect(0):
+            late = self.start_bridge()
+            keep = self.ticket.read_bytes()
+        self.assert_stopped()
+        self.assertEqual(self.ticket.read_bytes(), keep)
+        self.assertIsNone(late.poll())
+
+    def test_failed_relay_start_preserves_bridge_despite_pin_proof(self):
+        bridge = self.start_bridge()
+        token = self.ticket.read_bytes()
+        self.stub_relay(1)
+        self.start("--timer-openvpn")
+        self.reject(self.pin, 0)
+        self.assert_stopped()
+        self.assertEqual(self.ticket.read_bytes(), token)
+        self.assertIsNone(bridge.poll())
+
+    def test_replaced_ticket_with_identical_token_does_not_receive_old_stop(self):
+        ticket = self.pin_file.parent / "openvpn" / "bridge.session"
+        ticket.parent.mkdir(parents=True)
+        token = b"1" * 32
+        ticket.write_bytes(token)
+        ticket.chmod(0o600)
+        self.start("--timer-openvpn")
+        with self.connect(0):
+            replacement = ticket.with_suffix(".new")
+            replacement.write_bytes(token)
+            replacement.chmod(0o600)
+            replacement.replace(ticket)
+        self.assert_stopped()
+        self.assertEqual(ticket.read_bytes(), token)
 
     def test_english_launcher_output_with_localized_environment(self):
         self.env.update(LC_ALL="C.UTF-8", LANGUAGE="zh_CN:zh")

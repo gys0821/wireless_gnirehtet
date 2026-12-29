@@ -1,16 +1,13 @@
 package io.github.gys0821.wgni
 
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.provider.Settings
 import android.view.View
 import android.widget.CheckBox
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
@@ -75,7 +72,6 @@ internal class ReceiverEdit(val saved: AppRouteSelection?) {
         current && store.readForDisplay() == saved && store.save(selection)
 }
 
-// Both B shortcuts share the same confirmation and stale-session checks.
 // Disabling only changes the routing choice. The app list stays on B.
 internal class ReceiverVpnToggle(private val screen: WgniActivity, private val redraw: () -> Unit) {
     private val store by lazy { AppRouteStore(screen) }
@@ -159,6 +155,11 @@ class VpnSettingsActivity : WgniActivity() {
     private val aware by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) }
     private val classic by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
     private val coded by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
+    private val bridge by lazy { OpenVpnSetup(this) { active && provider && store.providerAllowed() } }
+    private val reapprove by lazy { view(R.id.vpn_reapprove) }
+    private var confirmation: Confirmation? = null
+    private var active = false
+    private val live = Runnable { renderVpn() }
     private val receiverToggle = ReceiverVpnToggle(this, ::render)
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
@@ -168,32 +169,21 @@ class VpnSettingsActivity : WgniActivity() {
         showScreen(R.layout.vpn_settings)
         view(R.id.back).setOnClickListener { finish() }
         view(R.id.app_routes_allow).setOnClickListener {
-            store.setProviderAllowed((it as CheckBox).isChecked)
+            if (provider && Link.canEditAppRoutes) store.setProviderAllowed((it as CheckBox).isChecked)
             render()
         }
         view(R.id.vpn_auto_default).setOnClickListener {
-            store.setAutomaticDefault((it as CheckBox).isChecked)
+            if (provider && Link.canEditAppRoutes && store.providerAllowed()) store.setAutomaticDefault((it as CheckBox).isChecked)
             render()
         }
         view(R.id.vpn_open_diagnostics).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
-        view(R.id.vpn_android_settings).setOnClickListener {
-            try {
-                startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
-            } catch (_: ActivityNotFoundException) {
-                showSettingsHint()
-            } catch (_: SecurityException) {
-                showSettingsHint()
-            }
-        }
+        reapprove.setOnClickListener { confirmVpn() }
+        bridge.bind()
         view(R.id.app_routes_edit).setOnClickListener {
-            if (Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
+            if (!provider && Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
         }
-    }
-
-    private fun showSettingsHint() {
-        Toast.makeText(this, R.string.vpn_settings_missing, Toast.LENGTH_LONG).show()
     }
 
     private fun render() {
@@ -202,12 +192,8 @@ class VpnSettingsActivity : WgniActivity() {
         val host = provider
         val method = if (Link.provider == null) choices.selectedTransport(host) else Link.transport
         val role = getString(if (host) R.string.provider else R.string.receiver)
-        val roles = findViewById<LinearLayout>(R.id.vpn_roles)
-        val first = view(if (host) R.id.vpn_provider_panel else R.id.vpn_receiver_panel)
-        if (roles.getChildAt(0) !== first) {
-            roles.removeView(first)
-            roles.addView(first, 0)
-        }
+        view(R.id.vpn_provider_panel).visibility = if (host) View.VISIBLE else View.GONE
+        view(R.id.vpn_receiver_panel).visibility = if (host) View.GONE else View.VISIBLE
         text(R.id.vpn_mode).text = getString(R.string.vpn_active_transport, role, getString(method.label))
         val retry = Link.retryReceiverRoutes?.takeIf { Link.provider == false && receiverEditable }
         view(R.id.receiver_route_retry).apply {
@@ -239,10 +225,17 @@ class VpnSettingsActivity : WgniActivity() {
         view(R.id.vpn_open_diagnostics).visibility = if (Link.provider != null) View.VISIBLE else View.GONE
         view(R.id.app_routes_locked).visibility =
             if (!receiverEditable && host) View.VISIBLE else View.GONE
-        view(R.id.vpn_provider_panel).visibility = if (Link.provider == false) View.GONE else View.VISIBLE
-        // The external client belongs on A. Opening Android VPN settings on B
-        // could lead the user to replace WGNI's receiver VPN.
-        view(R.id.vpn_android_settings).visibility = if (host) View.VISIBLE else View.GONE
+        renderVpn()
+        if (!host) {
+            view(R.id.app_routes_allow).isEnabled = false
+            view(R.id.vpn_auto_default).isEnabled = false
+            val selection = store.readForDisplay()
+            text(R.id.app_routes_summary).showReceiverVpn(selection)
+            view(R.id.app_routes_edit).isEnabled = receiverEditable
+            receiverToggle.render(text(R.id.app_routes_disable), selection)
+            return
+        }
+        receiverToggle.dismiss()
         val allowed = store.providerAllowed()
         findViewById<CheckBox>(R.id.app_routes_allow).apply {
             isChecked = allowed
@@ -254,19 +247,100 @@ class VpnSettingsActivity : WgniActivity() {
             isEnabled = editable && allowed
             text(R.id.vpn_default_note).setText(if (isChecked) R.string.vpn_default_on else R.string.vpn_default_off)
         }
-        val selection = store.readForDisplay()
-        text(R.id.app_routes_summary).showReceiverVpn(selection)
-        view(R.id.app_routes_edit).isEnabled = receiverEditable
-        receiverToggle.render(text(R.id.app_routes_disable), selection)
+    }
+
+    // A replacement sharing session or VPN cannot inherit an open prompt.
+    private class Confirmation(
+        val owner: VpnReapproval, val state: VpnRecoveryState, val dialog: AlertDialog
+    ) {
+        private val session = Link.sessionVersion
+        fun matches(current: VpnReapproval?, status: VpnRecoveryState?) =
+            session == Link.sessionVersion && current === owner && state == status
+    }
+
+    private fun approvalSource() = Link.vpnReapproval?.takeIf {
+        BuildConfig.APP_ROUTES && active && !isFinishing && Link.provider == true
+    }
+
+    private fun dismissVpn() {
+        val pending = confirmation
+        confirmation = null
+        pending?.dialog?.dismiss()
+    }
+
+    private fun renderVpn() {
+        reapprove.removeCallbacks(live)
+        if (!active) return
+        val owner = approvalSource()
+        val state = owner?.status()
+        if (confirmation?.matches(owner, state) == false) dismissVpn()
+        val automatic = owner?.automatic == true
+        text(R.id.live_summary).showText(if (owner != null) Link.inspectRoutes?.invoke() else null)
+        bridge.render()
+        if (Link.provider == true) reapprove.postDelayed(live, 1000)
+        val message = when {
+            state == null && automatic -> getString(R.string.vpn_auto_active)
+            state == null -> null
+            state.autoPending -> getString(R.string.vpn_auto_pending)
+            automatic && state.candidate == null -> getString(R.string.vpn_auto_waiting)
+            automatic -> getString(R.string.vpn_auto_manual)
+            state.candidate == null -> getString(R.string.app_routes_wait_vpn)
+            state.sameNetwork -> getString(R.string.app_routes_restored_vpn)
+            else -> getString(R.string.app_routes_new_vpn)
+        }
+        text(R.id.vpn_recovery).apply {
+            if (text.toString() != message.orEmpty()) showText(message)
+        }
+        reapprove.visibility = if (state?.candidate != null) View.VISIBLE else View.GONE
+    }
+
+    private fun confirmVpn() {
+        if (confirmation != null) return
+        val owner = approvalSource() ?: return
+        val state = owner.status() ?: return renderVpn()
+        val candidate = state.candidate ?: return renderVpn()
+        val prompt = AlertDialog.Builder(this)
+            .setTitle(R.string.app_routes_reapprove)
+            .setMessage(R.string.app_routes_reapprove_note)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.allow) { source, _ ->
+                val pending = confirmation
+                if (pending == null || pending.dialog !== source) return@setPositiveButton
+                confirmation = null
+                val current = approvalSource()
+                if (!pending.matches(current, current?.status()) || !owner.approve(candidate)) {
+                    Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_SHORT).show()
+                }
+                renderVpn()
+            }.create()
+        confirmation = Confirmation(owner, state, prompt)
+        prompt.setOnDismissListener { if (confirmation?.dialog === prompt) confirmation = null }
+        prompt.show()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && active) bridge.onFocus()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        bridge.permissionResult(requestCode, grantResults)
     }
 
     override fun onResume() {
         super.onResume()
+        active = true
         Link.listener = ::render
+        bridge.resume()
         render()
     }
 
     override fun onPause() {
+        active = false
+        reapprove.removeCallbacks(live)
+        dismissVpn()
+        bridge.pause()
         if (Link.listener == ::render) Link.listener = null
         receiverToggle.dismiss()
         super.onPause()

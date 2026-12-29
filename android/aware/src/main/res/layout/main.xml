@@ -73,19 +73,6 @@
                 <TextView android:id="@+id/receiver_auto_help" style="@style/Body" android:layout_marginTop="6dp"
                     android:text="@string/receiver_auto_help" android:visibility="gone"/>
             </LinearLayout>
-            <LinearLayout android:id="@+id/app_route_controls" android:orientation="vertical"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
-                <include layout="@layout/vpn_shortcut"/>
-                <TextView android:id="@+id/app_routes_warning" style="@style/Body" android:visibility="gone"
-                    android:text="@string/vpn_session_locked" android:textColor="@color/status_warn" android:layout_marginTop="6dp"/>
-                <Button android:id="@+id/receiver_vpn_toggle" style="@style/Control" android:layout_marginTop="6dp"
-                    android:visibility="gone"/>
-                <Button android:id="@+id/receiver_route_retry" style="@style/Control" android:layout_marginTop="6dp"
-                    android:text="@string/receiver_route_retry" android:visibility="gone"/>
-                <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="6dp"
-                    android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"
-                    android:gravity="start|center_vertical" android:visibility="gone"/>
-            </LinearLayout>
             <LinearLayout android:id="@+id/fixed_controls" style="@style/Panel">
                 <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
                     android:layout_width="match_parent" android:layout_height="wrap_content">

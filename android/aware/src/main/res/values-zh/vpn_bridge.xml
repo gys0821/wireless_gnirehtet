@@ -1,0 +1,13 @@
+<resources>
+    <string name="vpn_copy_code">复制 OpenVPN 配对码</string>
+    <string name="vpn_copy_warning">此私密配对码仅用于连接 A 上的 WGNI 与 Termux。仅在设置提示时粘贴，使用后请清除剪贴板和历史记录。</string>
+    <string name="vpn_open_client">打开 OpenVPN for Android</string>
+    <string name="vpn_start_bridge">启动 Termux 桥接</string>
+    <string name="vpn_bridge_requested">已请求启动。连接配置前请检查 Termux。</string>
+    <string name="vpn_pair_needed">请设置 Termux 桥接</string>
+    <string name="vpn_pair_failed">请检查配对码并重新执行 setup。</string>
+    <string name="vpn_pair_saved">配对码已保存 · 连接 OpenVPN 前请启动桥接</string>
+    <string name="vpn_stream_ready">Termux 桥接已连接</string>
+    <string name="vpn_stream_pending">正在等待 OpenVPN 流量</string>
+    <string name="vpn_stream_missing">请检查 Termux 桥接并重新连接 OpenVPN。</string>
+</resources>

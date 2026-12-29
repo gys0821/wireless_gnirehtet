@@ -1,10 +1,10 @@
-# WGNI Aware 0.7.0 · How it works
+# WGNI Aware · How it works on the development branch
 
 [Setup](../README.md) · [Per-app VPN](#per-app-vpn-across-wireless-methods) · [DNS](#dns-server-selection-and-response-checks) · [Reconnection](#standby-and-reconnection) · [Sharing timer](#sharing-timer) · [Diagnostics](#connection-log) · [Source](#source)
 
 See the [v0.6.0 release guide](https://github.com/gys0821/wireless_gnirehtet/blob/v0.6.0/docs/how-it-works.md) for the previous Classic search and batching behavior and adaptive LE coding.
 
-**By default, the Termux relay on A connects to the web server when B opens a page.** Android routes those sockets according to Termux’s network settings. The diagram shows ordinary sharing over Wi-Fi Aware. The optional [per-app VPN](#per-app-vpn-across-wireless-methods) adds a separate relay inside WGNI on A for apps selected on B. [Bluetooth setup](#bluetooth-setup) changes how A and B establish the stream before exchanging the session ID.
+**By default, the Termux relay on A connects to the web server when B opens a page.** Android routes those sockets according to Termux’s network settings. The diagram shows ordinary sharing over Wi-Fi Aware. The optional [per-app VPN](#per-app-vpn-across-wireless-methods) binds selected traffic to OpenVPN for Android on A. Termux opens the outer TCP connection for that encrypted stream. [Bluetooth setup](#bluetooth-setup) changes how A and B establish the stream before exchanging the session ID.
 
 ```mermaid
 sequenceDiagram
@@ -35,17 +35,17 @@ sequenceDiagram
     end
 ```
 
-The diagram assumes both devices run the **0.7.0 APK** (version code 34). WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
+The diagram assumes matching builds. WGNI [checks idle connections](#idle-link-checks) and [automatically retries](#standby-and-reconnection) after an unexpected disconnection. The [sharing timer](#sharing-timer) adds a local control connection on A. B’s [DNS settings](#dns-server-selection-and-response-checks) still apply.
 
 Open [**Settings → Language**](../README.md#language-settings) to choose **System default**, English, Simplified Chinese or Korean. Android 13 and later sync this choice with the system’s per-app language settings. On Android 11 and 12, WGNI saves it locally. A and B can use different languages. The **Receiver DNS** section on the same screen lets you configure DNS for the next VPN connection on B.
 
-WGNI Aware 0.7.0 uses only the **fixed code** introduced in 0.3.0. If the other device offers a choice, select **Fixed code** on it. Once both devices save a code, A can accept future sessions without generating another one. Tap **Allow connections** on A before B can join. [Fixed code setup](../README.md#fixed-code) · [Standby and reconnection](#standby-and-reconnection)
+WGNI Aware uses only the **fixed code** introduced in 0.3.0. If the other device offers a choice, select **Fixed code** on it. Once both devices save a code, A can accept future sessions without generating another one. Tap **Allow connections** on A before B can join. [Fixed code setup](../README.md#fixed-code) · [Standby and reconnection](#standby-and-reconnection)
 
 ## 1. How the devices find each other
 
 On A, tap **Allow connections**. WGNI accepts its Android default network if it is validated cellular data or a VPN with `NET_CAPABILITY_INTERNET`. WGNI accepts this VPN capability even when Android has not validated internet access. Wi-Fi alone is unsupported.
 
-**Choosing A’s exit.** Android can route WGNI and Termux differently. To send all forwarded traffic through a VPN, leave per-app VPN off and include both apps in A’s external VPN. In that mode, sharing may continue over mobile data when the VPN disconnects. To separate apps, include WGNI Aware and exclude Termux. Only share with a trusted B because it can reach private services available to A’s relays.
+**Choosing A’s exit.** The ordinary route follows Termux’s network. The only [shared VPN route](per-app-vpn.md) uses OpenVPN for Android with an authenticated Termux bridge. Select WGNI Aware alone in the imported OpenVPN profile. Keep Termux outside it so the bridge can reach the server. Only share with a trusted B because it can reach private services available to A’s relays.
 
 When you tap **Connect** on B, the app requests Android VPN consent if needed. B creates the VPN interface only after the relay responds.
 
@@ -74,7 +74,7 @@ A displays **Connected** after sending the client ID and, with WG03, receiving B
 
 ### Per-app VPN across wireless methods
 
-This [optional configuration](../README.md#per-app-vpn) starts off. Both devices can select the same method (Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range). A can also offer **Auto · B chooses**. B uses its existing Android VPN to capture traffic. A runs a separate external VPN client. A switch changes the wireless carrier and renegotiates both routes. It cannot grant permission to share a VPN.
+This [optional configuration](../README.md#per-app-vpn) starts off. Both devices can select the same method (Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range). A can also offer **Auto · B chooses**. B uses its existing Android VPN to capture traffic. A runs OpenVPN for Android and the Termux bridge. A switch changes the wireless carrier and renegotiates both routes. It cannot grant permission to share a VPN.
 
 ```mermaid
 flowchart LR
@@ -85,12 +85,16 @@ flowchart LR
     M -->|"Direct · 0"| R["A · Termux Rust relay"]
     M -->|"VPN · 1"| J["A · WGNI Java relay"]
     R --> N["Termux network"]
-    J -->|"Bound TCP and UDP sockets"| V["Approved external VPN"]
+    J -->|"Bound TCP and UDP sockets"| V["OpenVPN for Android"]
+    V -->|"Encrypted stream via 127.0.0.1:31420"| P["A · Termux bridge"]
+    P -->|"TCP 80 or 443"| S["NordVPN server"]
 ```
 
 **Negotiation.** In step 3 above, B sends a versioned request for `direct` and `android-vpn` in place of the ordinary WG01 acknowledgment. A must have permission to share the VPN. The request contains no app names, UIDs or signing certificates. A checks the requested routes and returns their IDs and supported protocols. An incompatible peer or rejected request cannot silently switch B to ordinary forwarding. The Termux relay and its client ID remain necessary even if B selects every listed app.
 
-**Turning per-app VPN on or off.** On a fixed, enhanced Wi-Fi Aware stream, B can end the current transfer with control byte `0x0d` at a frame boundary. This includes the ordinary WG01 stream. B detaches the sender and keeps its TUN open. A listens again on the same Aware data path. On fixed Bluetooth, both peers must first advertise support in WGB2. They use the same terminal control and authenticate a new RFCOMM or LE CoC connection before exchanging a fresh WG01 window and grants. Auto uses the authenticated WG03 standby path. B checks the pinned sharing window on the replacement stream and sends either an ordinary acknowledgment or a fresh route request. Existing route IDs, queues and socket-owner decisions do not carry over. A keeps the original sharing permission and approval policy. The control cannot approve an exit. A denied live request pauses all forwarding on B until a retry or explicit switch to Termux. When enabling VPN on a live connection, three failed attempts also restore these controls. Ordinary radio recovery can still retry automatically.
+**Upgrade order.** A accepts v1 requests from B on 0.7.0 but grants the VPN route only through the new bridge. Updated receivers request v2 for per-app VPN. A 0.7.0 provider cannot accept that request. Upgrade A first. The ordinary connection protocol stays compatible.
+
+**Turning per-app VPN on or off.** On a fixed, enhanced Wi-Fi Aware stream, B can end the current transfer with control byte `0x0d` at a frame boundary. This includes the ordinary WG01 stream. B detaches the sender and keeps its TUN open. A listens again on the same Aware data path. On fixed Bluetooth, both peers must first advertise support in WGB2. They use the same terminal control and authenticate a new RFCOMM or LE CoC connection before exchanging a fresh WG01 window and grants. Auto uses the authenticated WG03 standby path. B checks the pinned sharing window on the replacement stream and sends either an ordinary acknowledgment or a fresh route request. Existing route IDs, queues and socket-owner decisions do not carry over. A keeps the original sharing permission and approval policy. The control cannot approve an exit. A denied live request pauses all forwarding on B until a retry or explicit switch to Direct. When enabling VPN on a live connection, three failed attempts also restore these controls. Ordinary radio recovery can still retry automatically.
 
 **Editing an active list.** B checks the new selection on a worker. It updates its classifier on the same stream, discards queued packets from the previous policy and retires bindings whose UID changes route. Unaffected TCP bindings keep their route and generation. An old UDP tuple cannot migrate to a different route. Use a fresh socket. Editing an inactive list does not send a control.
 
@@ -106,7 +110,9 @@ flowchart LR
 
 **Flow limits.** One quarter of the shared outbound budgets and the 8,192 active UDP slots is reserved across eligible routes. UDP entries expire after 120 seconds. The VPN TCP relay allows two hours of inactivity and recognizes valid idle probes. The route tables allow another minute for a final reset. During TUN congestion a VPN TCP reply gets at most one 1 ms retry from the shared retry budget, subject to the same binding and approval.
 
-**VPN checks on A.** A tracks the confirmed default Android VPN, its internet capability, Android’s blocked status and its IPv4 routes. The approved address set may consist of several unicast prefixes. A drops destinations outside that set. On Android 13 and later a reported IPv4 exclusion or other non-unicast route blocks the VPN route. Before announcing readiness, A verifies that it can bind both TCP and UDP sockets. It also binds each real destination socket to the approved network before connecting. The Java relay allows 64 TCP flows and 64 UDP flows independently.
+**VPN checks on A.** A tracks the confirmed default Android VPN, its internet capability, Android’s blocked status and its IPv4 routes. The union of the unicast IPv4 routes must cover all destinations. The generated profile uses two /1 routes to avoid a single /0 that can interfere with Wi-Fi Aware. Check the imported routes because WGNI’s coverage calculation treats those layouts as equivalent. On Android 13 and later a reported IPv4 exclusion or other non-unicast route blocks the VPN route. Before announcing readiness, A verifies that it can bind both TCP and UDP sockets. It also binds each real destination socket to the approved network before connecting. The Java relay allows 64 TCP flows and 64 UDP flows independently.
+
+**OpenVPN bridge checks.** Termux verifies the local proxy credential and target before forwarding the encrypted stream. The imported profile contains a loopback destination only. Every 1.6 seconds an Android worker requests an authenticated status sample over loopback port 31419. It requires two consecutive UP samples for the same outer connection. A gap of 4.8 seconds expires the grant, even if the worker was suspended. A changed stream revokes the grant even when Android leaves the same VPN interface in place. The bridge check runs outside packet processing. It observes traffic on the outer connection and cannot verify application-layer delivery or carrier billing.
 
 **Long Range with per-app VPN.** An adaptive byte budget bounds queued data. A reserved ACK and a reserved DNS slot allow progress when data saturates the queue. Priority is bounded by credits and order within each flow. B checks the configured resolver only to identify DNS for scheduling and short TUN retries. The shared DNS response cache and query merging are disabled for routed traffic. A keeps DNS hints local to a route generation. Slow links may require extra UID checks and can still lose packets when the deadline expires.
 
@@ -114,13 +120,13 @@ flowchart LR
 
 **Opening VPN sockets on A.** One worker per active relay prepares unconnected TCP and UDP sockets in order, with two workers available across relay generations. Preparation has a two-second deadline including wait time. Pending sockets count against the flow limits. At most 248 UDP packets can wait across all pending sockets and the socket currently draining. The relay drains up to 32 per turn in order while servicing existing connections. It checks the original grant again immediately before connecting. On cancellation, expiry or loss of approval the socket cannot join another generation. A native bind can still occupy a worker until Android returns. New destinations on the same relay may time out in the meantime.
 
-**Loss and reapproval.** A revokes the current VPN route on loss, replacement, changed coverage, Android blocking or a binding failure. A closes the old VPN sockets. The Direct route can continue while the relay and wireless link are healthy. On B, selected traffic stays blocked while WGNI’s VPN is running. Once the external VPN returns, A can approve it in **Diagnostics**. A new generation requires fresh sockets. A reused UDP address and port combination can remain blocked for the rest of the transfer attempt.
+**Loss and reapproval.** A revokes the current VPN route on loss, replacement, changed coverage, Android blocking or a binding failure. A closes the old VPN sockets. The Direct route can continue while the relay and wireless link are healthy. On B, selected traffic stays blocked while WGNI’s VPN is running. After the bridge and OpenVPN recover, A can approve the route in **Settings → Per-app VPN**. A new generation requires fresh sockets. A reused UDP address and port combination can remain blocked for the rest of the transfer attempt.
 
-**Automatic reapproval.** In **Per-app VPN**, A’s permission to share starts off. **Automatic reapproval by default** starts on and controls the initial state of **Automatically reapprove during this session**. The dialog appears with that choice only when the current VPN is available. A must confirm the VPN for each new session. Changing the checkbox in the dialog leaves the stored default intact. Starting without an active VPN grants no automatic approval.
+**Automatic reapproval.** A’s sharing permission starts off. Automatic reapproval starts on. Both preferences are in **Settings → Per-app VPN**. A confirms the current VPN for each session. Starting without an active VPN grants no automatic approval.
 
-The external client must restore the VPN first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Successful manual approval and stopping sharing both end automatic reapproval for the current session.
+The bridge must be available and OpenVPN must reconnect first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Successful manual approval and stopping sharing both end automatic reapproval for the current session.
 
-Android can hide a VPN’s owner. When it does so for both observations, a different VPN with the same IPv4 coverage can qualify. WGNI cannot verify the server, account or routing inside the external VPN. **B’s protection ends when its WGNI VPN closes**, including after permission loss or process termination. See [the two-device tests](aware-test.md#12-test-per-app-vpn) before relying on either exit.
+WGNI checks the OpenVPN app UID when Android exposes it. When Android hides the owner, authenticated stream and coverage checks alone cannot prove the Android network belongs to the imported profile. WGNI cannot verify the server, account or routing inside the external VPN. **B’s protection ends when its WGNI VPN closes**, including after permission loss or process termination. See [the two-device tests](aware-test.md#12-test-per-app-vpn) before relying on either exit.
 
 ### Receiver selection and switching
 
@@ -295,7 +301,7 @@ WGNI inserts heartbeat, switch, coding and stop signals only between IPv4 packet
 
 ## Standby and reconnection
 
-A accepts one receiver at a time. The table below assumes both devices run 0.7.0.
+A accepts one receiver at a time. The table below assumes matching builds.
 
 | Action or event | What the app does |
 | --- | --- |
@@ -327,15 +333,17 @@ If something goes wrong, check **Log** on both devices. For example, if B’s VP
 
 **Optional automatic startup on A.** The [one-time setup](../README.md#start-the-relay-automatically) uses `relay.sh --setup-auto` in an interactive Termux session. It reuses or registers the relay PIN and asks for consent before enabling external commands. Android separately requires `com.termux.permission.RUN_COMMAND`. A user must opt in on A. B cannot request a launch. Sharing an external VPN still requires A’s separate approval.
 
-For a new automatic session, A checks the local ports and requests a background task from `com.termux.app.RunCommandService`. WGNI uses a fixed Bash executable and the installed `/data/data/com.termux/files/home/wgni-0.7.0/relay.sh` script with `--auto`. The command carries no PIN, fixed code, timer value or B-supplied argument. An occupied data or control port blocks startup. WGNI waits for the local control listener, then authenticates. A timeout or unsuccessful authentication ends the attempt. Reconnection and wireless handover within the same sharing session keep the same supervisor.
+For a new automatic session, A checks the local ports and requests a background task from `com.termux.app.RunCommandService`. WGNI uses a fixed Bash executable and the installed `/data/data/com.termux/files/home/wgni-0.7.0/relay.sh` script with `--auto` for ordinary sharing or `--auto-openvpn` for VPN sharing. The command carries no PIN, fixed code, timer value or B-supplied argument. An occupied data or control port blocks startup. WGNI waits for the local control listener, then authenticates. A timeout or unsuccessful authentication ends the attempt. Reconnection and wireless handover within the same sharing session keep the same supervisor.
 
-**Manual startup.** On A, the 0.7.0 launcher asks whether to use the [app-controlled relay](../README.md#sharing-timer) on its first interactive run without arguments. It saves the choice in `~/.config/wgni/relay.mode` independently of the PIN. A noninteractive launch with no saved choice uses the regular relay. `--managed` and `--regular` save and start the requested mode. `--timer`, `--set-pin`, `--setup-auto` and `--auto` leave that setting unchanged. An invalid mode file or missing Python in app-controlled mode stops startup.
+**Manual startup.** On A, the launcher asks whether to use the [app-controlled relay](../README.md#sharing-timer) on its first interactive run without arguments. It saves the choice in `~/.config/wgni/relay.mode` independently of the PIN. A noninteractive launch with no saved choice uses the regular relay. `--managed` and `--regular` save and start the requested mode. `--timer`, `--timer-openvpn`, `--set-pin`, `--setup-auto`, `--auto` and `--auto-openvpn` leave that setting unchanged. An invalid mode file or missing Python in app-controlled mode stops startup.
 
 The app remembers successful setup on A and the last confirmed duration, including zero for no countdown. A PIN saved before upgrading does not enable app control by itself. With automatic startup off, run the launcher in Termux for each new app-controlled sharing session. With the countdown off, the control connection stays open so you can start a timer later or shut down the relay from the app. The regular relay runs independently and requires manual shutdown.
 
-The app-controlled launcher checks that the data port is available and listens on `127.0.0.1:31418` for up to 15 seconds with `--auto` or five minutes when started manually. Pairing ends after five unsuccessful attempts even if time remains. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in `~/.config/wgni/relay.pin`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux credentials file as secrets.
+The app-controlled launcher checks that the data port is available and listens on `127.0.0.1:31418` for up to 15 seconds with either automatic flag or five minutes when started manually. Pairing ends after five unsuccessful attempts even if time remains. Termux stores a random salt and a PBKDF2-HMAC-SHA256 key in `~/.config/wgni/relay.pin`. WGNI saves the 8-digit Relay PIN with Android Keystore encryption, separately from the fixed code. Treat both the PIN and the Termux credentials file as secrets.
 
 The app and script exchange fresh random values and check each other’s HMAC proofs. The first deadline is part of the app’s proof. Neither the PIN nor the fixed code crosses this socket. The script closes its listener after authentication, starts its own relay and verifies the 4-byte client ID on port `31416`. A waits for confirmation before allowing B to connect.
+
+**Bridge shutdown.** Start the bridge before OpenVPN. The OpenVPN launcher flags let the managed relay stop the bridge present at successful PIN authentication. A bridge started or replaced afterward remains independent. Standard launch flags and failed authentication leave the bridge alone. OpenVPN controls its own retries.
 
 Each countdown uses Android’s `SystemClock.elapsedRealtime()` and an exact wakeup alarm. It starts when A allows connections or applies a new duration. Sleep, standby and retries count. Changing the wall clock leaves the deadline unchanged.
 
@@ -369,13 +377,13 @@ Open [Log](../README.md#connection-log) and tap a warning, failure or retry to r
 | Screen, battery saver and device idle | Compare these states across interruptions. A screen-off event alone cannot establish that Android suspended the app. |
 | Failure details | WGNI keeps known exception types and system error names when available. For example, `ECONNREFUSED` indicates a refused connection and `ETIMEDOUT` indicates a timeout. |
 
-**Check internet** runs only after confirmation while connected. It sends an HTTPS GET to `https://connectivitycheck.gstatic.com/generate_204` and expects HTTP 204 without following redirects. A uses WGNI’s own Android default network, either validated mobile data or an internet-capable VPN. This check cannot confirm the route used by Termux. B uses the active VPN only if Android identifies WGNI as its owner. If the intended network cannot be verified, WGNI skips the test. Google sees the public IP address and mobile data charges may apply. The result and elapsed time describe one request to one site. Compare with a fresh HTTPS page if the site is unavailable.
+**Check internet** runs only after confirmation while connected. A hides the action during per-app VPN sharing. It sends an HTTPS GET to `https://connectivitycheck.gstatic.com/generate_204` and expects HTTP 204 without following redirects. A uses WGNI’s own Android default network, either validated mobile data or an internet-capable VPN. This check cannot confirm the route used by Termux. B uses the active VPN only if Android identifies WGNI as its owner. If the intended network cannot be verified, WGNI skips the test. Google sees the public IP address and mobile data charges may apply. The result and elapsed time describe one request to one site. Compare with a fresh HTTPS page if the site is unavailable.
 
 WGNI keeps up to 100 events in private storage and translates them on display. History and exports omit codes, PINs, Bluetooth addresses, device aliases, IP addresses, DNS names, packet contents and exception messages. If the last saved session has no end event when WGNI restarts, it can flag an unfinished session. The timestamp marks detection, and the reason for the exit remains unknown. **Export** writes plain text through the Android file picker. **Clear** removes the local history while preserving exported copies, saved settings, the [saved Classic devices](#reusing-a-classic-device) and the running session.
 
 ## Source
 
-These links open the [0.7.0 source tree](https://github.com/gys0821/wireless_gnirehtet/tree/v0.7.0) on GitHub.
+See the development [OpenVPN adapter](../android/aware/src/appRoutes/java/io/github/gys0821/wgni/OpenVpnBridge.kt), [bridge](../termux/nord_bridge.py) and [profile converter](../termux/nord_profile.py). The tables below link to the published [0.7.0 source tree](https://github.com/gys0821/wireless_gnirehtet/tree/v0.7.0) on GitHub.
 
 | Implementation | Responsibility |
 | --- | --- |

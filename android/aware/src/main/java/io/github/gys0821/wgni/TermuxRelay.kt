@@ -43,14 +43,22 @@ internal object TermuxRelay {
 
     // Called on the main thread once per explicit start. Dispatch does not
     // signal readiness. Only the authenticated relay may acknowledge that.
-    fun launch(context: Context): Int? {
+    fun launch(context: Context, managedVpn: Boolean = false): Int? =
+        dispatch(context, "/data/data/com.termux/files/usr/bin/bash",
+            arrayOf("$DIRECTORY/relay.sh", if (managedVpn) "--auto-openvpn" else "--auto"))
+
+    fun startBridge(context: Context): Int? =
+        dispatch(context, "/data/data/com.termux/files/usr/bin/python3",
+            arrayOf("-I", "$DIRECTORY/nord_bridge.py", "run"))
+
+    private fun dispatch(context: Context, executable: String, arguments: Array<String>): Int? {
         if (!RelaySettings(context).autoStart) return R.string.termux_permission
         if (!available(context)) return R.string.termux_unavailable
         if (context.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED)
             return R.string.termux_permission
         val command = Intent("com.termux.RUN_COMMAND").setComponent(service)
-            .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("$DIRECTORY/relay.sh", "--auto"))
+            .putExtra("com.termux.RUN_COMMAND_PATH", executable)
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments)
             .putExtra("com.termux.RUN_COMMAND_WORKDIR", DIRECTORY)
             .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
         return try {

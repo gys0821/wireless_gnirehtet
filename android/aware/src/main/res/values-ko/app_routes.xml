@@ -1,12 +1,11 @@
 <resources>
     <string name="app_routes_title">앱별 VPN</string>
     <string name="app_routes_allow">B의 앱별 VPN 요청 허용</string>
-    <string name="app_routes_provider_note">A의 외부 VPN에서 분할 터널링을 켜세요. 이 WGNI 앱은 포함하고 Termux는 제외하세요.</string>
-    <string name="app_routes_confirm">현재 VPN을 B에 공유할까요? A의 VPN 앱과 접속 서버를 확인하세요.</string>
-    <string name="app_routes_auto_reapprove">이번 공유 중 VPN 자동 재승인</string>
+    <string name="app_routes_provider_note">NordVPN TCP 프로필을 다운로드 폴더에 nord.ovpn으로 저장하세요. Termux에서 아래 명령을 실행하고 요청 시 코드를 붙여넣으세요.\npython3 -I ~/wgni-0.7.0/nord_bridge.py setup\n\nWGNI-local.ovpn을 가져오세요. 허용 앱은 WGNI Aware만 선택하고 Termux는 제외하세요. VPN 우회는 꺼 두세요.\n\nOpenVPN 연결 전에 중계를 한 번만 시작하세요.\npython3 -I ~/wgni-0.7.0/nord_bridge.py run</string>
+    <string name="app_routes_confirm">B가 Termux 중계를 통해 OpenVPN을 사용하도록 허용할까요? A에서 가져온 프로필과 서버를 확인하세요.</string>
     <string name="app_routes_auto_warning">Android가 VPN 앱 정보를 숨기면 IPv4 주소 범위가 같은 다른 VPN도 자동으로 허용될 수 있습니다.</string>
-    <string name="app_routes_no_vpn">현재 연결된 VPN이 없어 일반 연결만 사용할 수 있습니다. 선택 앱의 차단을 해제하려면 A에서 VPN을 연결하고 진단 화면에서 허용하세요.</string>
-    <string name="app_routes_wait_vpn">B에서 선택한 앱의 통신이 차단되어 있습니다. A에서 이 WGNI 앱에 적용되는 VPN을 연결하세요.</string>
+    <string name="app_routes_no_vpn">OpenVPN에 연결되지 않아 선택 앱이 차단됩니다. Termux 중계를 시작하고 가져온 프로필로 연결한 뒤 A의 설정 → 앱별 VPN에서 승인하세요.</string>
+    <string name="app_routes_wait_vpn">선택 앱이 차단되었습니다. A에서 Termux 중계와 OpenVPN 프로필을 확인하세요.</string>
     <string name="app_routes_restored_vpn">이전에 허용한 VPN이 다시 연결되었습니다. 다시 허용할 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
     <string name="app_routes_new_vpn">새 VPN이 연결되었습니다. 허용할 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
     <string name="app_routes_reapprove">현재 VPN 허용</string>
@@ -15,7 +14,7 @@
     <string name="app_routes_receiver_note">VPN이 끊기면 선택 앱의 통신을 차단합니다. UID가 같은 앱은 경로를 공유하고, 공용 DNS와 대리 요청은 실제 소켓 소유자를 따릅니다.</string>
     <string name="app_routes_edit">VPN을 사용할 앱</string>
     <string name="app_routes_disable">앱별 VPN 끄기</string>
-    <string name="app_routes_disable_note">다음 연결부터 B의 모든 앱이 A의 Termux 릴레이를 사용합니다. 공유하는 트래픽 전체에 VPN을 적용하려면 A의 외부 VPN에 Termux를 포함하세요.</string>
+    <string name="app_routes_disable_note">다음 연결부터 차단된 앱을 포함한 모든 앱이 A의 일반 Termux 릴레이를 사용합니다. 선택 목록은 유지됩니다.</string>
     <string name="app_routes_locked">공유를 종료하거나 연결을 해제한 뒤 설정을 변경하세요.</string>
     <string name="app_routes_invalid">설치된 앱을 확인하고 사용할 앱을 다시 선택해 저장하세요.</string>
     <string name="app_routes_off">앱별 VPN 꺼짐</string>

@@ -600,7 +600,7 @@ class AutoAppRouteServiceTest {
                 command = shadowOf(app).nextStartedService
                 command != null
             }
-            assertRelayCommand(checkNotNull(command))
+            assertRelayCommand(checkNotNull(command), managedVpn = true)
         }
         val server = listener(31416)
         val timerServer = if (managed) listener(ShareTimer.PORT) else null

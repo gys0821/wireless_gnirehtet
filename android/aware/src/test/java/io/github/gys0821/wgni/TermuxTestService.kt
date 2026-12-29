@@ -19,8 +19,18 @@ internal fun installTermux(app: Application, grant: Boolean = true) {
     else shadowOf(app).denyPermissions(TermuxRelay.PERMISSION)
 }
 
-internal fun assertRelayCommand(command: Intent) {
-    val dir = "/data/data/com.termux/files/home/wgni-0.7.0"
+private const val DIRECTORY = "/data/data/com.termux/files/home/wgni-0.7.0"
+
+internal fun assertRelayCommand(command: Intent, managedVpn: Boolean = false) {
+    val option = if (managedVpn) "--auto-openvpn" else "--auto"
+    assertTermuxCommand(command, "bash", listOf("$DIRECTORY/relay.sh", option))
+}
+
+internal fun assertBridgeCommand(command: Intent) {
+    assertTermuxCommand(command, "python3", listOf("-I", "$DIRECTORY/nord_bridge.py", "run"))
+}
+
+private fun assertTermuxCommand(command: Intent, executable: String, arguments: List<String>) {
     assertEquals(termuxComponent, command.component)
     assertEquals("com.termux.RUN_COMMAND", command.action)
     assertNull(command.data)
@@ -28,9 +38,8 @@ internal fun assertRelayCommand(command: Intent) {
     assertEquals(setOf("PATH", "ARGUMENTS", "WORKDIR", "BACKGROUND").map {
         "com.termux.RUN_COMMAND_$it"
     }.toSet(), command.extras?.keySet())
-    assertEquals("/data/data/com.termux/files/usr/bin/bash", command.getStringExtra("com.termux.RUN_COMMAND_PATH"))
-    assertEquals(listOf("$dir/relay.sh", "--auto"),
-        command.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")?.toList())
-    assertEquals(dir, command.getStringExtra("com.termux.RUN_COMMAND_WORKDIR"))
+    assertEquals("/data/data/com.termux/files/usr/bin/$executable", command.getStringExtra("com.termux.RUN_COMMAND_PATH"))
+    assertEquals(arguments, command.getStringArrayExtra("com.termux.RUN_COMMAND_ARGUMENTS")?.toList())
+    assertEquals(DIRECTORY, command.getStringExtra("com.termux.RUN_COMMAND_WORKDIR"))
     assertTrue(command.getBooleanExtra("com.termux.RUN_COMMAND_BACKGROUND", false))
 }

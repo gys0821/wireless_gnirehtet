@@ -57,9 +57,9 @@ class SettingsActivity : WgniActivity() {
         findViewById<TextView>(R.id.dns_note).setText(if (idle) R.string.dns_idle else R.string.dns_locked)
         findViewById<Button>(R.id.dns_edit).isEnabled = idle
         if (BuildConfig.APP_ROUTES) {
-            findViewById<TextView>(R.id.app_routes_summary).text = listOf(
-                providerVpnSummary(routes), getString(R.string.vpn_receiver_summary, appRouteSummary(routes.readForDisplay()))
-            ).joinToString("\n")
+            val host = Link.provider ?: choices.getBoolean("host", true)
+            findViewById<TextView>(R.id.app_routes_summary).text = if (host) providerVpnSummary(routes)
+                else getString(R.string.vpn_receiver_summary, appRouteSummary(routes.readForDisplay()))
         }
         findViewById<CheckBox>(R.id.bt_app_network).apply {
             isChecked = companionEnabled()

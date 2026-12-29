@@ -14,6 +14,8 @@ import android.net.VpnService
 import android.net.wifi.aware.DiscoverySession
 import android.net.wifi.aware.DiscoverySessionCallback
 import android.net.wifi.aware.PeerHandle
+import android.net.wifi.aware.PublishDiscoverySession
+import android.net.wifi.aware.SubscribeDiscoverySession
 import android.net.wifi.aware.WifiAwareManager
 import android.os.Binder
 import android.os.Looper
@@ -75,7 +77,8 @@ internal fun Socket.confirmManagedRelay() {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], shadows = [AwareTest.Routes::class, AwareTest.Messages::class])
+@Config(sdk = [35], shadows = [AwareTest.Routes::class, AwareTest.Messages::class,
+    AwareTest.PublishMessages::class, AwareTest.SubscribeMessages::class])
 class AwareTest {
     @Implements(VpnService::class)
     class Routes : ShadowVpnService() {
@@ -989,23 +992,26 @@ class AwareTest {
         assertNull(Link.inspectRoutes)
     }
 
-    @Test fun providerApprovesRestoredVpnFromDiagnosticsWithinTheOriginalSharingSession() {
+    @Test fun providerApprovesRestoredVpnFromSettingsWithinTheOriginalSharingSession() {
         withRestoredProviderVpn(automatic = false) {
             main.idleFor(Duration.ofSeconds(3))
             assertFalse(history.any { it.event == LogEvent.VPN_AUTO_REAPPROVED })
-            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+            val settings = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
             try {
-                val screen = diagnostics.get()
+                val screen = settings.get()
                 val button = screen.findViewById<Button>(R.id.vpn_reapprove)
+                val recovery = screen.findViewById<TextView>(R.id.vpn_recovery)
                 assertEquals(View.VISIBLE, button.visibility)
+                assertEquals(screen.getString(R.string.app_routes_restored_vpn), recovery.text.toString())
                 assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
                 button.performClick()
                 val prompt = ShadowAlertDialog.getLatestAlertDialog()
                 prompt.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
                 main.idle()
                 assertEquals(View.GONE, button.visibility)
+                assertEquals(View.GONE, recovery.visibility)
                 assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("WAIT_RECEIVER"))
-            } finally { diagnostics.pause().stop().destroy() }
+            } finally { settings.pause().stop().destroy() }
         }
     }
 
@@ -1050,6 +1056,17 @@ class AwareTest {
         val registry = ReflectionHelpers.getField<RouteRegistry>(service, "providerRoutes")
         val approval = checkNotNull(registry.vpnReapproval)
         assertSame(approval, Link.vpnReapproval)
+        // Exercise Android loss and reapproval with a stable authenticated
+        // stream. Stream replacement and expiry are covered by the bridge tests.
+        ReflectionHelpers.getField<OuterTunnel>(approval, "outer").close()
+        val bridge = object : OuterTunnel {
+            override fun matchesOwner(uid: Int) = true
+            override fun fresh() = true
+            override fun observe(changed: (String?) -> Unit) = Unit
+            override fun close() = Unit
+        }
+        ReflectionHelpers.setField(approval, "outer", bridge)
+        ReflectionHelpers.callInstanceMethod<Unit>(approval, "streamChanged", from(String::class.java, "live"))
         val observer = ReflectionHelpers.getField<ConnectivityManager.NetworkCallback>(approval, "callback")
         fun notifyAvailable() {
             observer.onAvailable(originalNetwork)
@@ -1539,8 +1556,17 @@ class AwareTest {
         }
     }
 
+    // Register both concrete sessions as well. Other test classes use
+    // Robolectric's stock DiscoverySession shadow, which does not capture
+    // sendMessage and can otherwise be reused for a cached subclass.
+    @Implements(PublishDiscoverySession::class)
+    class PublishMessages : Messages()
+
+    @Implements(SubscribeDiscoverySession::class)
+    class SubscribeMessages : Messages()
+
     @Implements(DiscoverySession::class)
-    class Messages {
+    open class Messages {
         var sent: ByteArray? = null
         @Implementation fun sendMessage(peer: PeerHandle, messageId: Int, message: ByteArray) {
             assertTrue(messageId == 1 || messageId == 2)

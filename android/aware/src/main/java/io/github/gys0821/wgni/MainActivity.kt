@@ -207,7 +207,6 @@ class MainActivity : WgniActivity() {
     private val options by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
     private val dns by lazy { DnsDialog(this, options) }
     private val routes by lazy { AppRouteStore(this) }
-    private val receiverToggle by lazy { ReceiverVpnToggle(this, ::render) }
     private lateinit var codes: FixedCodes
     private lateinit var timer: TimerControls
     private val dialogs by lazy { CodeDialogs(this, codes) }
@@ -280,13 +279,6 @@ class MainActivity : WgniActivity() {
         text(R.id.edit).setOnClickListener { dialogs.edit(host) }
         text(R.id.forget).setOnClickListener { dialogs.forget(host) }
         text(R.id.dns_edit).setOnClickListener { if (!host) dns.edit() }
-        if (BuildConfig.APP_ROUTES) {
-            findViewById<View>(R.id.app_route_controls).visibility = View.VISIBLE
-            findViewById<View>(R.id.app_route_settings).bindVpnShortcut()
-            text(R.id.app_routes_edit).setOnClickListener {
-                if (!host && Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
-            }
-        }
         text(R.id.bt_renew).setOnClickListener {
             if (canRenew() && !Link.renewingVisibility) {
                 Link.renewingVisibility = true
@@ -571,21 +563,15 @@ class MainActivity : WgniActivity() {
             }?.networkHandle ?: 0L
             val handle = currentVpn()
             val prompt = AlertDialog.Builder(this).setTitle(R.string.app_routes_title)
-            val auto = if (handle == 0L) {
+            // This is a per-session consent prompt. Only Settings changes policy.
+            val automatic = handle != 0L && routes.automaticDefault()
+            if (handle == 0L) {
                 prompt.setMessage(R.string.app_routes_no_vpn)
-                null
             } else {
                 val view = layoutInflater.inflate(R.layout.app_route_approval, null, false)
+                view.findViewById<TextView>(R.id.app_route_approval_hint).setText(
+                    if (automatic) R.string.vpn_default_detail else R.string.vpn_manual_detail)
                 prompt.setView(view)
-                val hint = view.findViewById<TextView>(R.id.app_route_approval_hint)
-                view.findViewById<CheckBox>(R.id.app_route_auto_reapprove).apply {
-                    setOnCheckedChangeListener { _, checked ->
-                        hint.setText(if (checked) R.string.vpn_default_detail else R.string.vpn_manual_detail)
-                        view.findViewById<View>(R.id.app_route_approval_warning).visibility =
-                            if (checked) View.VISIBLE else View.GONE
-                    }
-                    isChecked = routes.automaticDefault()
-                }
             }
             showChooser(prompt.setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.allow) { source, _ ->
@@ -595,7 +581,7 @@ class MainActivity : WgniActivity() {
                         Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
                         return@setPositiveButton
                     }
-                    if (auto?.isChecked == true) intent.putExtra("appRouteAutoReapprove", true)
+                    if (automatic && routes.automaticDefault()) intent.putExtra("appRouteAutoReapprove", true)
                     dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
                 }.create())
             return
@@ -628,7 +614,6 @@ class MainActivity : WgniActivity() {
         chooser?.dismiss()
         chooser = null
         timer.dismiss()
-        if (BuildConfig.APP_ROUTES) receiverToggle.dismiss()
         dialogs.dismiss()
         classicDialogs.dismiss()
         dns.dismiss()
@@ -682,36 +667,14 @@ class MainActivity : WgniActivity() {
         text(R.id.dns_summary).text = summary ?: getString(R.string.dns_needs_edit)
         text(R.id.dns_edit).visibility = if (running) View.GONE else View.VISIBLE
         toggle.isEnabled = running || (unavailable == null && saved && (host || summary != null))
-        if (BuildConfig.APP_ROUTES) {
-            val editable = Link.canEditAppRoutes
-            if (!running && !editable) toggle.isEnabled = false
-            val summary = text(R.id.app_routes_summary)
-            val canEditB = !host && Link.canEditReceiverRoutes
-            text(R.id.app_routes_edit).visibility = if (canEditB) View.VISIBLE else View.GONE
-            val quick = text(R.id.receiver_vpn_toggle)
-            if (!canEditB) {
-                receiverToggle.dismiss()
-                quick.visibility = View.GONE
-            }
-            val retry = Link.retryReceiverRoutes
-            text(R.id.receiver_route_retry).apply {
-                visibility = if (canEditB && retry != null) View.VISIBLE else View.GONE
-                setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
-            }
-            if (host) {
-                summary.text = providerVpnSummary(routes)
-                val allowed = if (running) Link.vpnReapproval != null else routes.providerAllowed()
-                summary.setTextColor(getColor(if (allowed) R.color.focus else R.color.secondary))
-            } else {
+        if (BuildConfig.APP_ROUTES && !running) {
+            if (!Link.canEditAppRoutes) toggle.isEnabled = false
+            // Never interpret unreadable B rules as consent to use Direct.
+            if (!host) {
                 val selection = routes.readForDisplay()
-                summary.showReceiverVpn(selection)
-                if (canEditB) receiverToggle.render(quick, selection)
-                if (!running && (selection == null || (selection.enabled && !transport.supportsFixedAppRoutes))) {
+                if (selection == null || (selection.enabled && !transport.supportsFixedAppRoutes))
                     toggle.isEnabled = false
-                }
             }
-            text(R.id.app_routes_warning).visibility =
-                if (Link.receiverRouteLocked) View.VISIBLE else View.GONE
         }
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(

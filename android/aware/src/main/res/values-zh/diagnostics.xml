@@ -66,7 +66,7 @@
     <string name="hint_drop">B 的 VPN 队列已满。请减少同时进行的传输，观察丢包计数是否继续增加。</string>
     <string name="hint_dns">所选 DNS 服务器至少 8 秒未响应。请检查 A 的互联网连接和 B 的 DNS 设置。</string>
     <string name="hint_dns_error">所选 DNS 服务器返回错误。请检查 B 的 DNS 设置。RCODE 2 表示服务器故障，5 表示拒绝。</string>
-    <string name="hint_route">请检查 A 上的 WGNI 是否使用了已验证可上网的移动数据或支持上网的 VPN。如需共享 VPN，请让 Termux 也通过该 VPN 连接，并在 B 上核实实际路径。</string>
+    <string name="hint_route">请检查 A 的移动数据。使用分应用 VPN 时，还需检查 Termux 桥接和 OpenVPN 配置。</string>
     <string name="hint_unfinished">重新打开应用时未找到结束记录。应用可能曾意外退出。所示时间是发现此情况的时间。</string>
     <string name="hint_service">服务在未收到停止请求时结束。请检查 Android 电池设置和另一台设备的记录。</string>
     <string name="hint_vpn_revoked">请在 B 上检查其他 VPN 的始终开启和自动连接设置。在 A 上运行外部 VPN，然后在 B 上重新连接 WGNI。</string>

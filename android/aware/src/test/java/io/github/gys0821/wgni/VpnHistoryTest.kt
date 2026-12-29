@@ -108,11 +108,13 @@ class VpnHistoryTest {
                 else -> "exclude Termux"
             }
             assertTrue(excludeRelay in hint)
-            assertTrue(excludeRelay in context.getString(R.string.app_routes_provider_note))
+            assertTrue(context.getString(R.string.app_routes_provider_note).contains(excludeRelay, ignoreCase = true))
+            assertTrue("OpenVPN" in hint)
+            assertTrue("OpenVPN" in context.getString(R.string.app_routes_confirm))
             for (id in listOf(R.string.hint_route, R.string.app_routes_disable_note)) {
-                val fullVpn = context.getString(id)
-                assertTrue("Termux" in fullVpn)
-                assertFalse(excludeRelay in fullVpn)
+                val ordinary = context.getString(id)
+                assertTrue("Termux" in ordinary)
+                assertFalse(excludeRelay in ordinary)
             }
             assertEquals(hint, format.hint(routed))
             assertEquals(hint, format.hint(waiting))

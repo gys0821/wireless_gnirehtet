@@ -104,6 +104,8 @@ class AppRouteSettingsTest {
     }
 
     @Test fun perAppVpnSettingsFollowBuildSupportAndRequireConfirmationBeforeSwitchingOff() {
+        prefs.edit().putBoolean("host", false).apply()
+        store.setProviderAllowed(true)
         val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         val controls = settings.get().findViewById<View>(R.id.app_route_settings)
         assertEquals(if (BuildConfig.APP_ROUTES) View.VISIBLE else View.GONE, controls.visibility)
@@ -114,15 +116,11 @@ class AppRouteSettingsTest {
             settings.pause().stop()
             val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java, intent).setup()
             val screen = panel.get()
-            val allow = screen.findViewById<CheckBox>(R.id.app_routes_allow)
+            assertEquals(View.GONE, screen.findViewById<View>(R.id.vpn_provider_panel).visibility)
             val edit = screen.findViewById<Button>(R.id.app_routes_edit)
-            assertFalse(allow.isChecked)
-            allow.performClick()
-            assertTrue(store.providerAllowed())
             assertTrue(store.save(saved))
             Link.show(R.string.active, false)
             assertFalse(edit.isEnabled)
-            assertFalse(allow.isEnabled)
             Link.updateAppVpn(false)
             val label = screen.findViewById<TextView>(R.id.app_routes_summary)
             assertTrue(screen.getString(R.string.app_routes_blocked) in label.text.toString())
@@ -189,7 +187,7 @@ class AppRouteSettingsTest {
         start.performClick()
         if (BuildConfig.APP_ROUTES) {
             assertNull(shadowOf(app).nextStartedService)
-            assertNull(ShadowAlertDialog.getLatestAlertDialog().findViewById<CheckBox>(R.id.app_route_auto_reapprove))
+            assertNull(ShadowAlertDialog.getLatestAlertDialog().findViewById<View>(R.id.app_route_approval_hint))
             chooseDialogButton(AlertDialog.BUTTON_NEGATIVE)
             assertNull(shadowOf(app).nextStartedService)
             start.performClick()
@@ -211,7 +209,7 @@ class AppRouteSettingsTest {
         home.pause().stop().destroy()
     }
 
-    @Test fun autoReapprovalIsPreselectedButRequiresConfirmationOfTheSameVpnForEachSession() {
+    @Test fun onlySettingsControlsAutoReapprovalAndEachSessionConfirmsTheSameVpn() {
         if (!BuildConfig.APP_ROUTES) return
         prepareProvider()
         val cm = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
@@ -227,49 +225,53 @@ class AppRouteSettingsTest {
         shadowOf(cm).setNetworkCapabilities(path, caps)
         val home = Robolectric.buildActivity(MainActivity::class.java).setup()
         val start = home.get().findViewById<Button>(R.id.toggle)
-        fun prompt(expected: Boolean = true): CheckBox {
+        fun prompt(expected: Boolean) {
             assertTrue(start.performClick())
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            val auto = requireNotNull(dialog.findViewById<CheckBox>(R.id.app_route_auto_reapprove))
-            assertEquals(expected, auto.isChecked)
-            assertEquals(if (expected) View.VISIBLE else View.GONE,
-                dialog.findViewById<View>(R.id.app_route_approval_warning).visibility)
-            assertFalse(auto.isSaveEnabled)
-            return auto
+            val hint = requireNotNull(dialog.findViewById<TextView>(R.id.app_route_approval_hint))
+            assertEquals(app.getString(if (expected) R.string.vpn_default_detail else R.string.vpn_manual_detail),
+                hint.text)
+            assertFalse(hint.isClickable)
+            assertNull(dialog.findViewById<View>(R.id.vpn_auto_default))
         }
 
-        prompt().performClick()
+        prompt(expected = true)
         chooseDialogButton(AlertDialog.BUTTON_NEGATIVE)
         assertNull(shadowOf(app).nextStartedService)
 
-        prompt().performClick()
-        val manualPrompt = ShadowAlertDialog.getLatestAlertDialog()
-        assertEquals(View.GONE, manualPrompt.findViewById<View>(R.id.app_route_approval_warning).visibility)
-        assertEquals(app.getString(R.string.vpn_manual_detail),
-            manualPrompt.findViewById<TextView>(R.id.app_route_approval_hint).text)
-        chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
-        val manual = shadowOf(app).nextStartedService
-        assertEquals(path.networkHandle, manual.getLongExtra("appRouteVpnHandle", -1L))
-        assertFalse(manual.hasExtra("appRouteAutoReapprove"))
-        Link.show(R.string.idle)
-
-        // The previous session override did not change the saved default.
-        prompt()
+        prompt(expected = true)
         chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
         val optedIn = shadowOf(app).nextStartedService
         assertEquals(path.networkHandle, optedIn.getLongExtra("appRouteVpnHandle", -1L))
         assertTrue(optedIn.getBooleanExtra("appRouteAutoReapprove", false))
         Link.show(R.string.idle)
 
-        store.setAutomaticDefault(false)
-        prompt(expected = false).performClick()
-        chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
-        assertTrue(shadowOf(app).nextStartedService.getBooleanExtra("appRouteAutoReapprove", false))
-        Link.show(R.string.idle)
+        home.pause().stop()
+        val settings = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val auto = settings.get().findViewById<CheckBox>(R.id.vpn_auto_default)
+        assertTrue(auto.isChecked)
+        auto.performClick()
+        assertFalse(store.automaticDefault())
+        settings.pause().stop().destroy()
+        home.restart().start().resume()
+
         prompt(expected = false)
         chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
-        assertFalse(shadowOf(app).nextStartedService.hasExtra("appRouteAutoReapprove"))
+        val manual = shadowOf(app).nextStartedService
+        assertEquals(path.networkHandle, manual.getLongExtra("appRouteVpnHandle", -1L))
+        assertFalse(manual.hasExtra("appRouteAutoReapprove"))
         Link.show(R.string.idle)
+
+        // A preference change while the prompt is open cannot add consent
+        // or keep an automatic grant after the user withdrew the preference.
+        for (automatic in listOf(false, true)) {
+            store.setAutomaticDefault(automatic)
+            prompt(expected = automatic)
+            store.setAutomaticDefault(!automatic)
+            chooseDialogButton(AlertDialog.BUTTON_POSITIVE)
+            assertFalse(shadowOf(app).nextStartedService.hasExtra("appRouteAutoReapprove"))
+            Link.show(R.string.idle)
+        }
         for (automatic in listOf(false, true)) {
             store.setAutomaticDefault(automatic)
             shadowOf(cm).setNetworkCapabilities(path, caps)
@@ -292,6 +294,7 @@ class AppRouteSettingsTest {
     }
 
     @Test fun distinctLaunchersSaveTogetherAndCancelDoesNotOverwriteThePolicy() {
+        prefs.edit().putBoolean("host", false).apply()
         installRouteApp("net.test.music", 10201)
         installRouteApp("net.test.radio", 10202)
         val resolver = AppRouteResolver(app)

@@ -104,6 +104,8 @@ def main():
                 and digest(combined.read_bytes()) == "cd2538b12be5060c108babaac5f7565b4711e00d4bbeb37db00ff7324b03e267",
                 "Wrong public 0.7.0 ZIPs")
     command = [sys.executable, ROOT / "scripts/check_apk.py", apk]
+    if args.baseline:
+        command.append("--published-070")
     if args.update_from:
         command.extend(["--update-from", args.update_from])
     subprocess.run(command, check=True)

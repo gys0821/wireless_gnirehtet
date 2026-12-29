@@ -255,11 +255,18 @@ async def run(bridge):
     async with await asyncio.start_server(bridge.control, HOST, CONTROL, limit=256, backlog=8), \
             await asyncio.start_server(bridge.tunnel, HOST, PORT, limit=8192, backlog=8):
         token = secrets.token_hex(16)
+        # Always publish a new inode. A managed relay may still hold the
+        # previous session open and signal it by truncating that old file.
         atomic_write(TICKET, token)
         print(f"WAIT · TCP {bridge.remote_port} · Connect WGNI-local in OpenVPN for Android. Keep this process running.", flush=True)
         previous = "WAIT"
         try:
-            while not stop.is_set() and TICKET.exists() and TICKET.read_text() == token:
+            while not stop.is_set():
+                try:
+                    if TICKET.read_bytes() != token.encode("ascii"):
+                        break
+                except FileNotFoundError:
+                    break
                 if previous != bridge.state:
                     previous = bridge.state
                     print(f"{previous} · outer TCP TX {bridge.sent} B / RX {bridge.received} B", flush=True)

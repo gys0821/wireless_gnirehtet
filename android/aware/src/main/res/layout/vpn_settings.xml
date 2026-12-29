@@ -21,48 +21,50 @@
                 <TextView android:id="@+id/vpn_mode_note" style="@style/Body" android:layout_marginTop="6dp"/>
                 <TextView android:id="@+id/vpn_transport_note" style="@style/Body"
                     android:layout_marginTop="6dp" android:visibility="gone"/>
+                <TextView android:id="@+id/live_summary" style="@style/Body" android:layout_marginTop="8dp"
+                    android:saveEnabled="false" android:visibility="gone"/>
+                <TextView android:id="@+id/vpn_recovery" style="@style/Body" android:layout_marginTop="12dp"
+                    android:accessibilityLiveRegion="polite" android:saveEnabled="false" android:visibility="gone"/>
+                <Button android:id="@+id/vpn_reapprove" style="@style/Primary" android:layout_marginTop="12dp"
+                    android:text="@string/app_routes_reapprove" android:saveEnabled="false" android:visibility="gone"/>
                 <Button android:id="@+id/vpn_open_diagnostics" style="@style/Control" android:layout_marginTop="12dp"
                     android:text="@string/vpn_view_status" android:drawableEnd="@drawable/ic_next" android:visibility="gone"/>
             </LinearLayout>
             <TextView android:id="@+id/app_routes_locked" style="@style/Label" android:text="@string/app_routes_locked"
                 android:layout_marginTop="12dp" android:visibility="gone" android:textColor="@color/status_warn"/>
-            <LinearLayout android:id="@+id/vpn_roles" android:orientation="vertical"
-                android:layout_width="match_parent" android:layout_height="wrap_content">
-                <LinearLayout android:id="@+id/vpn_provider_panel" style="@style/Panel">
-                    <TextView style="@style/Section" android:layout_marginTop="0dp" android:text="@string/provider"
-                        android:drawableStart="@drawable/ic_provide" android:drawablePadding="8dp"
-                        android:gravity="center_vertical" android:drawableTint="@color/focus"/>
-                    <CheckBox android:id="@+id/app_routes_allow" style="@style/Option"
-                        android:text="@string/app_routes_allow" android:saveEnabled="false"/>
-                    <LinearLayout android:id="@+id/vpn_automatic_options" android:orientation="vertical"
-                        android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
-                        <CheckBox android:id="@+id/vpn_auto_default" style="@style/Option" android:layout_marginTop="8dp"
-                            android:text="@string/vpn_auto_default" android:saveEnabled="false"/>
-                        <TextView android:id="@+id/vpn_default_note" style="@style/Body" android:layout_marginTop="8dp"/>
-                    </LinearLayout>
-                    <TextView style="@style/Label" android:text="@string/app_routes_provider_note"
-                        android:layout_marginTop="12dp"/>
-                    <Button android:id="@+id/vpn_android_settings" style="@style/Control" android:layout_marginTop="12dp"
-                        android:text="@string/vpn_android_settings" android:drawableEnd="@drawable/ic_next"
-                        android:gravity="start|center_vertical"/>
-                    <TextView style="@style/Body" android:text="@string/vpn_trust_note" android:layout_marginTop="10dp"/>
+            <LinearLayout android:id="@+id/vpn_provider_panel" style="@style/Panel">
+                <CheckBox android:id="@+id/app_routes_allow" style="@style/Option"
+                    android:layout_marginTop="0dp" android:text="@string/app_routes_allow" android:saveEnabled="false"/>
+                <LinearLayout android:id="@+id/vpn_automatic_options" android:orientation="vertical"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+                    <CheckBox android:id="@+id/vpn_auto_default" style="@style/Option" android:layout_marginTop="8dp"
+                        android:text="@string/vpn_auto_default" android:saveEnabled="false"/>
+                    <TextView android:id="@+id/vpn_default_note" style="@style/Body" android:layout_marginTop="8dp"/>
+                    <TextView style="@style/Body" android:text="@string/vpn_trust_note" android:layout_marginTop="8dp"/>
+                    <TextView android:id="@+id/vpn_bridge_status" style="@style/Label"
+                        android:layout_marginTop="16dp" android:accessibilityLiveRegion="polite"/>
+                    <Button android:id="@+id/vpn_copy_code" style="@style/Control" android:layout_marginTop="10dp"
+                        android:text="@string/vpn_copy_code"/>
+                    <Button android:id="@+id/vpn_start_bridge" style="@style/Control" android:layout_marginTop="8dp"
+                        android:text="@string/vpn_start_bridge" android:visibility="gone"/>
+                    <Button android:id="@+id/vpn_open_client" style="@style/Control" android:layout_marginTop="8dp"
+                        android:text="@string/vpn_open_client" android:drawableEnd="@drawable/ic_next"/>
+                    <TextView android:id="@+id/vpn_instructions" style="@style/Body" android:layout_marginTop="10dp"
+                        android:text="@string/app_routes_provider_note" android:textIsSelectable="true"/>
                 </LinearLayout>
-                <LinearLayout android:id="@+id/vpn_receiver_panel" style="@style/Panel">
-                    <TextView style="@style/Section" android:layout_marginTop="0dp" android:text="@string/receiver"
-                        android:drawableStart="@drawable/ic_receive" android:drawablePadding="8dp"
-                        android:gravity="center_vertical" android:drawableTint="@color/focus"/>
-                    <TextView android:id="@+id/app_routes_summary" style="@style/Label" android:textSize="16sp"
-                        android:accessibilityLiveRegion="polite" android:saveEnabled="false"/>
-                    <Button android:id="@+id/receiver_route_retry" style="@style/Control"
-                        android:layout_marginTop="10dp" android:text="@string/receiver_route_retry"
-                        android:visibility="gone"/>
-                    <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="10dp"
-                        android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"
-                        android:gravity="start|center_vertical"/>
-                    <Button android:id="@+id/app_routes_disable" style="@style/Control" android:layout_marginTop="8dp"
-                        android:text="@string/app_routes_disable" android:visibility="gone"/>
-                    <TextView style="@style/Body" android:text="@string/app_routes_receiver_note" android:layout_marginTop="10dp"/>
-                </LinearLayout>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/vpn_receiver_panel" style="@style/Panel">
+                <TextView android:id="@+id/app_routes_summary" style="@style/Label" android:layout_marginTop="0dp" android:textSize="16sp"
+                    android:accessibilityLiveRegion="polite" android:saveEnabled="false"/>
+                <Button android:id="@+id/receiver_route_retry" style="@style/Control"
+                    android:layout_marginTop="10dp" android:text="@string/receiver_route_retry"
+                    android:visibility="gone"/>
+                <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="10dp"
+                    android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"
+                    android:gravity="start|center_vertical"/>
+                <Button android:id="@+id/app_routes_disable" style="@style/Control" android:layout_marginTop="8dp"
+                    android:text="@string/app_routes_disable" android:visibility="gone"/>
+                <TextView style="@style/Body" android:text="@string/app_routes_receiver_note" android:layout_marginTop="10dp"/>
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

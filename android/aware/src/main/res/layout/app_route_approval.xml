@@ -4,9 +4,6 @@
     <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
         <TextView style="@style/Body" android:text="@string/app_routes_confirm"/>
-        <CheckBox android:id="@+id/app_route_auto_reapprove" style="@style/Option"
-            android:text="@string/app_routes_auto_reapprove" android:checked="true"
-            android:layout_marginTop="12dp" android:saveEnabled="false"/>
         <TextView android:id="@+id/app_route_approval_hint" style="@style/Body"
             android:text="@string/vpn_default_detail" android:layout_marginTop="10dp"
             android:accessibilityLiveRegion="polite"/>

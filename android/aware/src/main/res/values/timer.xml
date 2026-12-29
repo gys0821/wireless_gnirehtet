@@ -17,6 +17,7 @@
     <string name="timer_duration">Duration (minutes)</string>
     <string name="timer_range">1–1440 minutes</string>
     <string name="timer_setup">Install Python once with <tt>pkg install python</tt> in Termux on A. Run the command below before each session. The first time, press Enter to allow app control, set a PIN, then enter it here and tap Allow connections. The relay stops when sharing ends, even without a timer.</string>
+    <string name="timer_bridge_command" translatable="false">bash ~/wgni-0.7.0/relay.sh --timer-openvpn</string>
     <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh</string>
     <string name="timer_pin_label">Relay PIN</string>
     <string name="timer_pin_hint">8 digits set in Termux</string>

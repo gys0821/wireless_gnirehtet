@@ -14,6 +14,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -172,14 +173,45 @@ def authenticate(conn, credentials, expires):
     return None
 
 
+def openvpn_ticket():
+    # Only called after explicit opt-in and successful PIN authentication.
+    # A fresh bridge atomically replaces this file. Keep the original inode
+    # open so a restarted bridge can never receive a previous session's stop.
+    directory = PIN_FILE.parent / "openvpn"
+    try:
+        if directory.is_symlink():
+            return None
+        fd = os.open(directory / "bridge.session", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        entry = os.fstat(fd)
+        if (stat.S_ISREG(entry.st_mode) and not entry.st_mode & 0o077
+                and entry.st_uid == os.getuid() and entry.st_nlink == 1):
+            token = os.pread(fd, 33, 0)
+            if re.fullmatch(b"[0-9a-f]{32}", token):
+                return fd, token
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def stop_bridge(ticket):
+    if ticket is None:
+        return
+    fd, token = ticket
+    try:
+        if os.pread(fd, 33, 0) == token:
+            os.ftruncate(fd, 0)
+    except OSError:
+        print("Check the OpenVPN bridge in Termux.", file=sys.stderr, flush=True)
+
+
 def manage(conn, wake, cutoff, deadline):
     # Keep the same child and data sockets while changing the deadline. Never
     # block expiry on a partial frame. An expired session cannot be extended.
     events = [conn, wake, cutoff]
-    if select.select(events, [], [], 0)[0]:
-        return
-    conn.settimeout(1)
-    conn.sendall(deadline.to_bytes(8, "big"))
     print("Relay running. Press Ctrl+C to stop.", flush=True)
     frame = bytearray()
     while True:
@@ -220,7 +252,7 @@ def check_relay_port():
         check.bind(RELAY)
 
 
-def supervise(conn, wake, deadline):
+def supervise(conn, wake, deadline, ticket):
     # Another launcher may have started during the five-minute pairing window.
     check_relay_port()
 
@@ -247,7 +279,15 @@ def supervise(conn, wake, deadline):
         try:
             if not ready(child) or (deadline and now_ms() >= deadline):
                 sys.exit("Relay failed to start.")
-            manage(conn, wake, cutoff, deadline)
+            if select.select([conn, wake, cutoff], [], [], 0)[0]:
+                return
+            conn.settimeout(1)
+            conn.sendall(deadline.to_bytes(8, "big"))
+            # Leave a previously running bridge alone if relay startup fails.
+            try:
+                manage(conn, wake, cutoff, deadline)
+            finally:
+                stop_bridge(ticket)
         finally:
             child.terminate()
             try:
@@ -257,7 +297,7 @@ def supervise(conn, wake, deadline):
                 child.wait()
 
 
-def pair(wake, credentials, auto):
+def pair(wake, credentials, auto, openvpn):
     check_relay_port()
     expires = now_ms() + (15_000 if auto else 300_000)
     with socket.create_server(CONTROL, backlog=1) as server, alarm(expires) as timeout:
@@ -280,16 +320,23 @@ def pair(wake, credentials, auto):
                     continue
                 if deadline is not None:
                     server.close()
-                    supervise(conn, wake, deadline)
+                    ticket = openvpn_ticket() if openvpn else None
+                    try:
+                        supervise(conn, wake, deadline, ticket)
+                    finally:
+                        if ticket is not None:
+                            os.close(ticket[0])
                     return
         sys.exit("Pairing expired. Run the script again.")
 
 
 def main():
     action = sys.argv[1:]
-    if action not in (["--auto"], ["--timer"], ["--set-pin"], ["--setup-auto"]):
+    if action not in (["--auto"], ["--auto-openvpn"], ["--timer"], ["--timer-openvpn"],
+                      ["--set-pin"], ["--setup-auto"]):
         sys.exit("Use relay.sh to start the relay.")
-    auto = action == ["--auto"]
+    auto = action in (["--auto"], ["--auto-openvpn"])
+    openvpn = action in (["--auto-openvpn"], ["--timer-openvpn"])
     try:
         if action == ["--setup-auto"]:
             return setup_auto()
@@ -310,7 +357,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGCHLD):
                 signal.signal(sig, lambda *_: None)
-            pair(wake, saved, auto)
+            pair(wake, saved, auto, openvpn)
         except OSError as exc:
             sys.exit(f"App-controlled relay failed. Check ports 31416 and 31418. ({exc.errno})")
         finally:

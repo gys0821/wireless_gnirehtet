@@ -29,6 +29,6 @@
     <string name="vpn_history_bridge_owner">A 无法确认 VPN 由 OpenVPN for Android 提供。</string>
     <string name="vpn_history_bridge_partial">A 上的 OpenVPN 配置必须覆盖所有 IPv4 目标。请检查两条 /1 路由。</string>
     <string name="vpn_history_open">A 无法启动 VPN 中继。</string>
-    <string name="hint_vpn_blocked">如果仍被阻止，请在 A 上确认 VPN，然后在诊断页面点按“授权当前 VPN”。VPN 路径就绪前，B 上选定的应用仍无法通信。</string>
-    <string name="hint_route_per_app">按应用使用 VPN 时，请检查 A 的外部 VPN 应用中的分流设置。请将此 WGNI 应用纳入 VPN，并排除 Termux。</string>
+    <string name="hint_vpn_blocked">检查 A 上的桥接和 OpenVPN。如需授权，请打开设置 → 按应用使用 VPN。路由就绪前，所选应用将保持阻止状态。</string>
+    <string name="hint_route_per_app">请检查 A 上的 Termux 桥接。在 OpenVPN for Android 中仅允许 WGNI Aware，排除 Termux。</string>
 </resources>

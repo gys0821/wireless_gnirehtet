@@ -753,7 +753,8 @@ class LinkService : VpnService() {
         Link.show(R.string.timer_starting, true)
         updateNotification(recovering = false)
         // Advertise and enable changes only after the relay confirms ownership.
-        session.connect(pin, intent.getBooleanExtra(TermuxRelay.AUTO, false)) {
+        session.connect(pin, intent.getBooleanExtra(TermuxRelay.AUTO, false),
+            managedVpn = providerRoutes?.vpnReapproval != null) {
             Link.changeTimer = session::change
             recordTimer(session)
             beginSession()

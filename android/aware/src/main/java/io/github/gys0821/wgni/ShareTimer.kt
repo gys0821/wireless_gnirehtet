@@ -116,7 +116,7 @@ internal class ShareTimer(
         check(input.readLong() == initial)
     }
 
-    fun connect(pin: String, automatic: Boolean, onReady: () -> Unit) {
+    fun connect(pin: String, automatic: Boolean, managedVpn: Boolean = false, onReady: () -> Unit) {
         main.postDelayed(pairingTimeout, 15_000)
         if (!automatic) return connectControl(pin, false, onReady)
         thread(name = "WGNI relay setup", isDaemon = true) {
@@ -127,7 +127,7 @@ internal class ShareTimer(
                 if (closed) return@post
                 if (expired) return@post onStop(R.string.timer_expired)
                 if (!free) return@post onStop(R.string.termux_busy)
-                val error = TermuxRelay.launch(context)
+                val error = TermuxRelay.launch(context, managedVpn)
                 if (error != null) return@post onStop(error)
                 main.postDelayed(launchTimeout, 10_000)
                 connectControl(pin, true, onReady)

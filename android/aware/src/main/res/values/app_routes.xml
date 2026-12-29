@@ -1,12 +1,11 @@
 <resources>
     <string name="app_routes_title">Per-app VPN</string>
     <string name="app_routes_allow">Allow per-app VPN requests from B</string>
-    <string name="app_routes_provider_note">In the VPN app on A, enable split tunneling. Include this WGNI app and exclude Termux.</string>
-    <string name="app_routes_confirm">Allow B to use the current VPN? Check the VPN app and server on A before sharing.</string>
-    <string name="app_routes_auto_reapprove">Automatically reapprove during this session</string>
+    <string name="app_routes_provider_note">Save a NordVPN TCP profile as Download/nord.ovpn. In Termux, run setup and paste the code at the prompt.\npython3 -I ~/wgni-0.7.0/nord_bridge.py setup\n\nImport WGNI-local.ovpn. In Allowed Apps, select only WGNI Aware and exclude Termux. Keep bypass off.\n\nStart the bridge once before connecting OpenVPN.\npython3 -I ~/wgni-0.7.0/nord_bridge.py run</string>
+    <string name="app_routes_confirm">Allow B to use OpenVPN through the Termux bridge? Check the imported profile and server on A.</string>
     <string name="app_routes_auto_warning">If Android hides the VPN app’s identity, a different VPN covering the same IPv4 addresses could also be approved.</string>
-    <string name="app_routes_no_vpn">No active VPN detected. Only the regular connection is available. To unblock selected apps, connect the VPN and approve it in Diagnostics on A.</string>
-    <string name="app_routes_wait_vpn">Selected apps on B are blocked. On A, connect a VPN that includes this WGNI app.</string>
+    <string name="app_routes_no_vpn">OpenVPN is offline. Selected apps stay blocked. Start the Termux bridge, connect the imported profile and approve the route in Settings → Per-app VPN on A.</string>
+    <string name="app_routes_wait_vpn">Selected apps are blocked. Check the Termux bridge and the OpenVPN profile on A.</string>
     <string name="app_routes_restored_vpn">The previous VPN is available again. Selected apps on B are blocked until you approve it again.</string>
     <string name="app_routes_new_vpn">A new VPN is available. Selected apps on B are blocked until you approve it.</string>
     <string name="app_routes_reapprove">Approve current VPN</string>
@@ -15,7 +14,7 @@
     <string name="app_routes_receiver_note">Selected apps are blocked during VPN loss. Apps with the same UID share a route. System DNS and requests made by another app follow the socket owner.</string>
     <string name="app_routes_edit">Choose apps to use the VPN</string>
     <string name="app_routes_disable">Turn off per-app VPN</string>
-    <string name="app_routes_disable_note">On the next connection, all apps on B will use the Termux relay on A. To send all shared traffic through the VPN, include Termux in the VPN on A.</string>
+    <string name="app_routes_disable_note">On the next connection, all apps, including blocked apps, will use the regular Termux relay on A. Your selection is kept.</string>
     <string name="app_routes_locked">Stop sharing or disconnect before changing these settings.</string>
     <string name="app_routes_invalid">Check the installed apps and save your selection again.</string>
     <string name="app_routes_off">Per-app VPN off</string>

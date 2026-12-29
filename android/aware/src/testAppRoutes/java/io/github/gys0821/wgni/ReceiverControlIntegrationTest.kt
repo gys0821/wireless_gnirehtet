@@ -418,7 +418,7 @@ class ReceiverControlIntegrationTest {
                     assertEquals(RouteHandshake.REQUEST, input.readUnsignedByte())
                     // Drain pending bytes only to force EOF instead of a reset.
                     // Do not emit a grant or structured denial.
-                    assertEquals(1, input.readUnsignedByte())
+                    assertEquals(2, input.readUnsignedByte()) // Bridge-backed VPN, even on retries
                     val count = input.readUnsignedByte()
                     repeat(count) { input.readFully(ByteArray(input.readUnsignedByte())) }
                     socket.shutdownOutput()

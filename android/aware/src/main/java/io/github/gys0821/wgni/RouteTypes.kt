@@ -43,8 +43,17 @@ internal sealed interface VpnRouteEvent {
     data object AutoReapproved : VpnRouteEvent
 }
 
+// Local setup only. A concrete backend owns its pairing storage, status
+// protocol and tunnel lifetime. No credential goes into an intent or grant.
+internal interface SharedVpnProvider {
+    fun pairingCode(): String
+    fun installed(): Boolean
+    fun status(): String
+}
+
 // The ordinary app supplies this adapter. P0 has its own Application and probes.
 internal interface AppRoutePlatform {
+    val vpnProvider: SharedVpnProvider? get() = null
     fun ownerLookup(): SocketOwner
     fun registry(confirmedNetwork: Long, autoReapprove: Boolean = false,
                  event: (VpnRouteEvent) -> Unit = {}): RouteRegistry

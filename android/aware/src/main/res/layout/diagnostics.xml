@@ -34,10 +34,6 @@
                 </LinearLayout>
                 <TextView android:id="@+id/vpn_diagnostics_note" style="@style/Body" android:layout_marginTop="12dp"
                     android:saveEnabled="false" android:visibility="gone"/>
-                <TextView android:id="@+id/vpn_recovery" style="@style/Body" android:layout_marginTop="12dp"
-                    android:accessibilityLiveRegion="polite" android:saveEnabled="false" android:visibility="gone"/>
-                <Button android:id="@+id/vpn_reapprove" style="@style/Primary" android:layout_marginTop="12dp"
-                    android:text="@string/app_routes_reapprove" android:saveEnabled="false" android:visibility="gone"/>
                 <Button android:id="@+id/route_performance" style="@style/Control" android:layout_marginTop="12dp"
                     android:text="@string/perf_show" android:saveEnabled="false" android:visibility="gone"/>
                 <TextView android:id="@+id/route_performance_details" style="@style/Body"

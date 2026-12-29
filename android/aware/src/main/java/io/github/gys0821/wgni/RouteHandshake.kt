@@ -11,7 +11,10 @@ internal object RouteHandshake {
     const val REQUEST = 0x0a
     private const val GRANTED = 0x0b
     private const val REJECTED = 0x0c
-    private const val VERSION = 1
+    // v2 promises a bridge-backed VPN on A. New receivers never downgrade a
+    // selected route. An older receiver can use our stricter provider safely.
+    private const val ORIGINAL = 1
+    private const val BRIDGED = 2
     private const val MAX_ROUTES = 32
     private const val MAX_KEY = 64
     private val alphabet = Regex("[a-z0-9._-]{1,64}")
@@ -20,7 +23,8 @@ internal object RouteHandshake {
 
     fun request(input: DataInputStream, output: DataOutputStream, keys: Set<String>): List<RouteGrant> {
         checkKeys(keys)
-        send(output, REQUEST, keys.size) {
+        val version = if (APP_VPN_KEY in keys) BRIDGED else ORIGINAL
+        send(output, REQUEST, version, keys.size) {
             for (key in keys) writeKey(key)
         }
         when (input.readUnsignedByte()) {
@@ -29,7 +33,7 @@ internal object RouteHandshake {
                 if (reason !in 1..4) throw IOException("Unknown route rejection")
                 throw Rejected(reason)
             }
-            GRANTED -> if (input.readUnsignedByte() != VERSION) throw IOException("Unsupported route version")
+            GRANTED -> if (input.readUnsignedByte() != version) throw IOException("Unsupported route version")
             else -> throw IOException("Missing route grant")
         }
         if (input.readUnsignedByte() != keys.size) throw IOException("Wrong route count")
@@ -45,7 +49,8 @@ internal object RouteHandshake {
         input: DataInputStream, output: DataOutputStream,
         approve: (Set<String>) -> List<RouteGrant>?
     ): List<RouteGrant> {
-        if (input.readUnsignedByte() != VERSION) reject(output, 2)
+        val version = input.readUnsignedByte()
+        if (version != ORIGINAL && version != BRIDGED) reject(output, 2)
         val count = input.readUnsignedByte()
         if (count !in 1..MAX_ROUTES) throw IOException("Invalid route count")
         val keys = buildSet {
@@ -56,7 +61,7 @@ internal object RouteHandshake {
         checkKeys(keys)
         val grants = approve(keys)?.toList() ?: reject(output, 4)
         checkGrants(grants, keys)
-        send(output, GRANTED, count) {
+        send(output, GRANTED, version, count) {
             for (grant in grants) {
                 writeKey(grant.key)
                 writeShort(grant.id)
@@ -110,11 +115,11 @@ internal object RouteHandshake {
         writeBytes(key) // ASCII checked before sending
     }
 
-    private fun send(output: DataOutputStream, type: Int, count: Int, body: DataOutputStream.() -> Unit) {
+    private fun send(output: DataOutputStream, type: Int, version: Int, count: Int, body: DataOutputStream.() -> Unit) {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).apply {
             writeByte(type)
-            writeByte(VERSION)
+            writeByte(version)
             writeByte(count)
             body()
         }

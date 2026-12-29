@@ -1,0 +1,13 @@
+<resources>
+    <string name="vpn_copy_code">OpenVPN 코드 복사</string>
+    <string name="vpn_copy_warning">A의 WGNI와 Termux를 연결하는 비밀 코드입니다. 설정 명령의 입력란에만 붙여넣고 사용 후 클립보드와 기록을 지우세요.</string>
+    <string name="vpn_open_client">OpenVPN for Android 열기</string>
+    <string name="vpn_start_bridge">Termux 중계 시작</string>
+    <string name="vpn_bridge_requested">시작을 요청했습니다. 프로필을 연결하기 전에 Termux를 확인하세요.</string>
+    <string name="vpn_pair_needed">Termux 중계 설정 필요</string>
+    <string name="vpn_pair_failed">연결 코드를 확인하고 setup을 다시 실행하세요.</string>
+    <string name="vpn_pair_saved">코드 저장됨 · OpenVPN 연결 전에 중계를 시작하세요</string>
+    <string name="vpn_stream_ready">Termux 중계 연결됨</string>
+    <string name="vpn_stream_pending">OpenVPN 통신 대기 중</string>
+    <string name="vpn_stream_missing">Termux 중계를 확인하고 OpenVPN에 다시 연결하세요.</string>
+</resources>

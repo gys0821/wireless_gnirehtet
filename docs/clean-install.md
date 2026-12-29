@@ -1,10 +1,10 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 34). For a [local build](../README.md#build), install the same debug APK on both devices.
+The cleanup and download instructions use the published WGNI Aware 0.7.0 (Android version code 34). For the development branch, [set up the matching OpenVPN bridge](per-app-vpn.md) separately after cleanup. For a [local build](../README.md#build-from-source), install the same debug APK on both devices.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
-**Used the WGNI Routes preview?** Stop the preview on both devices. WGNI Aware uses `io.github.gys0821.wgni` and has separate settings from `io.github.gys0821.wgni.preview.approutes`. Check or set the fixed code on each device, grant permissions and recreate any app selections. Update A’s external VPN app list to point to WGNI Aware.
+**Used the WGNI Routes preview?** Stop the preview on both devices. WGNI Aware uses `io.github.gys0821.wgni` and has separate settings from `io.github.gys0821.wgni.preview.approutes`. Check or set the fixed code on each device, grant permissions and recreate any app selections. For the development version, pair A again and import the new profile.
 
 To enable automatic startup or save your preferred relay mode in Termux, stop any older relay on A with **Ctrl+C** and [extract the 0.7.0 ZIP](#3-extract-the-new-files-on-a). You can also keep a 0.5.0, 0.6.0, 0.6.1 or 0.6.2 relay for regular sharing. Substitute your existing folder name in the commands.
 
@@ -13,7 +13,8 @@ To enable automatic startup or save your preferred relay mode in Termux, stop an
 - For automatic relay shutdown with or without a countdown, follow the [sharing timer instructions](../README.md#sharing-timer). The older 0.6.2 launcher still accepts `--timer` for each session.
 - On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
 - Adjust [DNS settings](../README.md#dns-settings) on B if needed, then connect with a [fixed code](../README.md#fixed-code). After a successful connection, B [tries to reconnect automatically](../README.md#stop-and-reconnect) if the link drops while A still allows connections.
-- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose the same wireless method on both phones or use **Auto · B chooses** on A and select a starting method on B. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Tap **Per-app VPN** on the main screen to pick the apps on B before connecting. A must confirm the active VPN when starting each session. Automatic reapproval is preselected in this dialog. Clear it for one session or turn off **Automatic reapproval by default** in A’s per-app VPN settings. The external VPN client handles reconnection.
+- For the 0.7.0 release, use the [published per-app instructions](https://github.com/gys0821/wireless_gnirehtet/blob/v0.7.0/docs/per-app-vpn.md). The development build places VPN controls under **Settings → Per-app VPN** and requires OpenVPN for Android with the matching Termux bridge on A.
+
 
 **Migrating from 0.1.0?** Follow the steps below. A shares internet access with B. Both devices need Android 11 or later. This walkthrough uses Wi-Fi Aware. You can also [connect over Bluetooth](../README.md#connect-the-devices). A also needs the 64-bit ARM build of Termux. Keep Termux and its data.
 
@@ -88,9 +89,9 @@ python "$HOME/wgni-0.7.0/clean-0.1.0.py"
 
 ## 5. Install 0.7.0 on both devices
 
-1. Install the same verified APK on **both devices**. Use `WGNI-Aware-0.7.0-release.apk` for a release-signed build or `WGNI-Aware-0.7.0-debug.apk` for a [local test build](../README.md#build). Allow installs from the file manager only if prompted, then revoke the permission.
+1. Install the same verified APK on **both devices**. Use `WGNI-Aware-0.7.0-release.apk` for a release-signed build or `WGNI-Aware-0.7.0-debug.apk` for a [local test build](../README.md#build-from-source). Allow installs from the file manager only if prompted, then revoke the permission.
 2. Check that both devices show **WGNI Aware 0.7.0**. Tap **Settings** on each device to [choose a language](../README.md#language-settings). Keep Wi-Fi enabled and turn off mobile hotspots and Wi-Fi Direct. The app discovers the other device automatically. Skip manual pairing in Wi-Fi settings.
-3. On A, use validated mobile data or an internet-capable VPN as WGNI’s default network. Wi-Fi alone is unsupported. For the first test, leave per-app VPN off. To [share A’s VPN for all forwarded traffic](../README.md#connect-the-devices), include both WGNI Aware and Termux. On B, disable mobile data and disconnect from other internet connections for the test. Keep Wi-Fi enabled on both devices.
+3. On A, use validated mobile data or an internet-capable VPN as WGNI’s default network. Wi-Fi alone is unsupported. For the first test, leave per-app VPN off. On B, disable mobile data and disconnect from other internet connections for the test. Keep Wi-Fi enabled on both devices.
 4. If Wi-Fi Aware is temporarily unavailable, check Wi-Fi, location services, battery saver and other wireless sharing features, then reopen the app. Devices without Wi-Fi Aware can use a supported Bluetooth method. WGNI has no hotspot fallback.
 
 ## 6. Connect with a fixed code
@@ -116,4 +117,4 @@ bash "$HOME/wgni-0.7.0/relay.sh"
 | Internet on B | With other internet connections disabled, fresh HTTPS requests succeed only while WGNI is connected. |
 | [Connection log](../README.md#connection-log) | On the main screen, tap **Log** for recent events or **Diagnostics** for the current status and most recent issue. |
 
-Use the [device test checklist](aware-test.md) to record results and test idle connections, automatic recovery and the [optional timer](../README.md#sharing-timer) on physical devices running 0.7.0. Before relying on app separation, [verify each route and test loss of A’s VPN](aware-test.md#12-test-per-app-vpn). Protection ends when B’s WGNI VPN stops.
+Use the [published device test checklist](https://github.com/gys0821/wireless_gnirehtet/blob/v0.7.0/docs/aware-test.md) to record results and test idle connections, automatic recovery and the [optional timer](../README.md#sharing-timer) on physical devices running 0.7.0. Before relying on app separation, [verify each route and test loss of A’s VPN](https://github.com/gys0821/wireless_gnirehtet/blob/v0.7.0/docs/aware-test.md#12-test-per-app-vpn). Protection ends when B’s WGNI VPN stops.

@@ -1,16 +1,99 @@
 package io.github.gys0821.wgni
 
+import android.content.ContextWrapper
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class OpenVpnBridgeTest {
+    @get:Rule val storage = TemporaryFolder()
+
+    private fun context() = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+        override fun getNoBackupFilesDir(): File = storage.root
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun onlyExplicitPairingCreatesAStablePrivateKey() {
+        val provider = OpenVpnProvider(context())
+        val key = File(storage.root, "openvpn.key")
+        assertFalse(provider.installed())
+        assertEquals("NOT_PAIRED", provider.status())
+        provider.openTunnel().use {
+            it.observe { fail("Missing pairing started a worker") }
+            assertFalse(it.fresh())
+        }
+        assertFalse(key.exists())
+        val code = provider.pairingCode()
+        assertTrue(code.matches(Regex("[a-f0-9]{64}")))
+        assertEquals(32L, key.length())
+        assertEquals(code, OpenVpnProvider(context()).pairingCode())
+        assertEquals("PAIRED", provider.status())
+        provider.openTunnel().use {
+            assertEquals("OPENVPN_NOT_FOUND", provider.status())
+            assertFalse(it.matchesOwner(-1))
+            assertFalse(it.fresh())
+        }
+        installRouteApp("de.blinkt.openvpn", 10100)
+        assertTrue(provider.installed())
+        val previous = provider.openTunnel()
+        provider.openTunnel().use {
+            previous.close()
+            assertEquals("WAIT_TERMUX", provider.status())
+            assertFalse(it.matchesOwner(10101))
+            assertEquals("OTHER_VPN", provider.status())
+            assertTrue(it.matchesOwner(10100))
+            assertFalse(it.fresh())
+        }
+        assertEquals("PAIRED", provider.status())
+        assertEquals(code, provider.pairingCode())
+    }
+
+    @Test fun malformedPairingBlocksWithoutSilentlyReplacingTheFile() {
+        val provider = OpenVpnProvider(context())
+        installRouteApp("de.blinkt.openvpn", 10100)
+        val key = File(storage.root, "openvpn.key")
+        for (length in listOf(0, 31, 33)) {
+            key.writeBytes(ByteArray(length))
+            assertEquals("PAIR_INVALID", provider.status())
+            assertThrows(Exception::class.java) { provider.pairingCode() }
+            provider.openTunnel().use {
+                it.observe { fail("Invalid pairing started a worker") }
+                assertFalse(it.fresh())
+                assertEquals("PAIR_INVALID", provider.status())
+            }
+            assertEquals(length.toLong(), key.length())
+        }
+    }
+
+    @Test fun closingTheProbeCancelsTheCurrentReadAndPreventsAnotherConnection() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            val probe = BridgeProbe(ByteArray(32), server.localPort)
+            val read = FutureTask { runCatching { probe.read() }.isFailure }
+            Thread(read).start()
+            server.accept().use { connection ->
+                connection.soTimeout = 3000
+                assertNotNull(connection.getInputStream().bufferedReader().readLine())
+                probe.close()
+                assertTrue(read.get(3, TimeUnit.SECONDS))
+            }
+            assertThrows(IOException::class.java) { probe.read() }
+        }
+    }
+
     @Test fun authenticatedLoopbackProtocolInteroperatesWithShippedPython() {
         val dir = listOf(File("../../termux"), File("termux")).first { File(it,"nord_bridge.py").exists() }
         val code = """
@@ -45,10 +128,10 @@ asyncio.run(test())
     }
 
     @Test fun identityAndAbsenceFailClosed() {
-        val missing = NordTunnel(null, 10100)
+        val missing = OpenVpnTunnel(null, 10100)
         assertFalse(missing.fresh())
         assertEquals("NOT_PAIRED", missing.status)
-        val tunnel = NordTunnel(ByteArray(32), 10100)
+        val tunnel = OpenVpnTunnel(ByteArray(32), 10100)
         assertFalse(tunnel.matchesOwner(10101))
         assertEquals("OTHER_VPN", tunnel.status)
         assertTrue(tunnel.matchesOwner(10100))
@@ -56,7 +139,7 @@ asyncio.run(test())
         assertFalse(tunnel.fresh())
         tunnel.close()
         assertFalse(tunnel.fresh())
-        assertFalse(NordTunnel(ByteArray(32), null).matchesOwner(-1))
+        assertFalse(OpenVpnTunnel(ByteArray(32), null).matchesOwner(-1))
     }
 
     @Test fun expiryRequiresTwoNewSamplesEvenWhenAndroidKeepsTheTun() {

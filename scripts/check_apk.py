@@ -1,6 +1,7 @@
 """Check packaged transport components and reject removed features."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -14,10 +15,14 @@ parser.add_argument("apk", type=Path)
 parser.add_argument("--update-from", type=Path, metavar="OLD_APK",
                     help="require a higher version code and the same package and signing certificates")
 variant = parser.add_mutually_exclusive_group()
+variant.add_argument("--published-070", action="store_true", help="check the pinned pre-bridge release")
 variant.add_argument("--route-probe", action="store_true", help="require the isolated P0 APK")
 variant.add_argument("--app-routes", action="store_true", help="require the per-app routing preview APK")
 variant.add_argument("--preview", metavar="ID", help="require a generic preview with the specified ID")
 args = parser.parse_args()
+if args.published_070 and (args.update_from or hashlib.sha256(args.apk.read_bytes()).hexdigest() !=
+                           "19d7dcc90d546d64a822cc226d7341dd00ee2fb121815ed9cf51450dc8485262"):
+    parser.error("Only the exact published 0.7.0 APK can use the pre-bridge checks")
 if args.preview is not None and (
     not re.fullmatch(r"[a-z][a-z0-9]{0,31}", args.preview) or args.preview in {"approutes", "routeprobe"}
 ):
@@ -99,10 +104,15 @@ def check_installation():
             f"{namespace}.probe.x", f"{namespace}.probe.y"
         ]:
             sys.exit("P0 must query only the two probe clients")
-    elif elements != ["action", "category", "intent", "package", "queries"] or names != [
-        "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux"
+    elif args.published_070:
+        if elements != ["action", "category", "intent", "package", "queries"] or names != [
+            "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux"
+        ]:
+            sys.exit("Unexpected package queries in 0.7.0")
+    elif elements != ["action", "category", "intent", "package", "package", "queries"] or names != [
+        "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux", "de.blinkt.openvpn"
     ]:
-        sys.exit("Only launcher activities and Termux may be queried")
+        sys.exit("Only launcher activities, Termux and OpenVPN for Android may be queried")
 
 
 def check_manifest(manifest, expected, *names):
@@ -148,6 +158,9 @@ with zipfile.ZipFile(args.apk) as apk:
     if routing:
         check_code(code, True, b"AppRouteActivity;", b"FlowClassifier;", b"RelayMux;",
                    b"VPN_AUTO_REAPPROVED", b"appRouteAutoReapprove")
+        check_code(code, not args.published_070, b"OpenVpnProvider;", b"BridgeProbe;", b"--auto-openvpn",
+                   b"/data/data/com.termux/files/home/wgni-0.7.0/nord_bridge.py")
+        check_code(code, False, b"TermuxAccounting;", b"wgni-accounting", b"/wgni-0.7.0-nord/")
     notices = {
         "gnirehtet/LICENSE.txt": "upstream/LICENSE.gnirehtet",
         "gnirehtet/NOTICE.txt": "android/relay-java/src/main/resources/gnirehtet/NOTICE.txt",

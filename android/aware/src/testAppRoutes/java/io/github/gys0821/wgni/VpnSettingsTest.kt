@@ -8,10 +8,10 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Looper
-import android.provider.Settings
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.view.View
 import android.widget.CheckBox
-import android.widget.LinearLayout
 import android.widget.TextView
 import javax.crypto.KeyGenerator
 import org.junit.After
@@ -84,17 +84,21 @@ class VpnSettingsTest {
         for (provider in listOf(true, false)) {
             val main = home.get()
             main.findViewById<View>(if (provider) R.id.provider else R.id.receiver).performClick()
-            assertEquals(View.GONE, main.findViewById<View>(R.id.app_routes_warning).visibility)
-            assertTrue(main.findViewById<View>(R.id.app_route_settings).performClick())
-            val target = shadowOf(main).nextStartedActivity
-            assertEquals(VpnSettingsActivity::class.java.name, target.component?.className)
+            assertNull(main.findViewById<View>(R.id.app_route_settings))
+            assertNull(main.findViewById<View>(R.id.app_routes_edit))
+            assertTrue(main.findViewById<View>(R.id.settings).performClick())
+            assertEquals(SettingsActivity::class.java.name, shadowOf(main).nextStartedActivity.component?.className)
             home.pause().stop()
+            val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+            assertTrue(settings.get().findViewById<View>(R.id.app_route_settings).performClick())
+            val target = shadowOf(settings.get()).nextStartedActivity
+            assertEquals(VpnSettingsActivity::class.java.name, target.component?.className)
+            settings.pause().stop().destroy()
             val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java, target).setup()
             val screen = controller.get()
-            val roles = screen.findViewById<LinearLayout>(R.id.vpn_roles)
-            assertEquals(if (provider) R.id.vpn_provider_panel else R.id.vpn_receiver_panel, roles.getChildAt(0).id)
-            assertEquals(if (provider) View.VISIBLE else View.GONE,
-                screen.findViewById<View>(R.id.vpn_android_settings).visibility)
+            assertEquals(provider, screen.findViewById<View>(R.id.vpn_provider_panel).isShown)
+            assertEquals(!provider, screen.findViewById<View>(R.id.vpn_receiver_panel).isShown)
+            assertEquals(provider, screen.findViewById<View>(R.id.vpn_open_client).isShown)
             val headings = ArrayList<View>()
             screen.window.decorView.findViewsWithText(headings, screen.getString(R.string.transport_method),
                 View.FIND_VIEWS_WITH_TEXT)
@@ -110,7 +114,6 @@ class VpnSettingsTest {
             assertTrue(store.read().enabled)
             controller.pause().stop().destroy()
             home.restart().start().resume()
-            assertEquals(View.GONE, main.findViewById<View>(R.id.app_routes_warning).visibility)
         }
         home.pause().stop().destroy()
     }
@@ -201,8 +204,7 @@ class VpnSettingsTest {
             val home = panel.get()
             assertTrue(home.findViewById<View>(R.id.toggle).isEnabled)
             assertTrue(home.findViewById<CheckBox>(R.id.receiver_auto_switch).isChecked)
-            assertEquals(View.GONE, home.findViewById<View>(R.id.app_routes_warning).visibility)
-            assertEquals(View.VISIBLE, home.findViewById<View>(R.id.receiver_vpn_toggle).visibility)
+            assertNull(home.findViewById<View>(R.id.app_route_settings))
             assertEquals(selection, store.read())
         } finally {
             panel.pause().stop().destroy()
@@ -249,7 +251,8 @@ class VpnSettingsTest {
             assertTrue(start.isEnabled)
             assertTrue(start.performClick())
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertTrue(dialog.findViewById<CheckBox>(R.id.app_route_auto_reapprove).isChecked)
+            assertEquals(app.getString(R.string.vpn_default_detail),
+                dialog.findViewById<TextView>(R.id.app_route_approval_hint).text.toString())
             assertNull(shadowOf(app).nextStartedService)
             dialog.getButton(action).performClick()
             shadowOf(Looper.getMainLooper()).idle()
@@ -264,12 +267,87 @@ class VpnSettingsTest {
         home.pause().stop().destroy()
     }
 
-    @Test fun systemSettingsLinkDoesNotStartSharingOrGrantPermission() {
+    @Test fun pairingIsExplicitAndClearOnlyRemovesOurOwnClipOnReturn() {
         val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         val screen = controller.get()
-        screen.findViewById<View>(R.id.vpn_android_settings).performClick()
-        assertEquals(Settings.ACTION_VPN_SETTINGS, shadowOf(screen).nextStartedActivity.action)
-        assertFalse(store.providerAllowed())
+        val clipboard = screen.getSystemService(ClipboardManager::class.java)
+        val copy = screen.findViewById<View>(R.id.vpn_copy_code)
+        val bridge = screen.findViewById<View>(R.id.vpn_start_bridge)
+        assertFalse(copy.isShown)
+        screen.findViewById<View>(R.id.app_routes_allow).performClick()
+        assertTrue(copy.isShown)
+        assertFalse(bridge.isShown)
+        fun prompt(): AlertDialog {
+            copy.performClick()
+            return ShadowAlertDialog.getLatestAlertDialog()
+        }
+        fun accept(dialog: AlertDialog) {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        val stale = prompt()
+        Link.show(R.string.active, true)
+        accept(stale)
+        assertFalse(clipboard.hasPrimaryClip())
+        Link.show(R.string.idle)
+        accept(prompt())
+        val clip = checkNotNull(clipboard.primaryClip)
+        assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
+        assertEquals(64, clip.getItemAt(0).text.length)
+        assertFalse(bridge.isShown)
+        assertNull(shadowOf(app).nextStartedService)
+        controller.pause().resume()
+        screen.onWindowFocusChanged(true)
+        assertFalse(clipboard.hasPrimaryClip())
+        accept(prompt())
+        assertEquals(clip.getItemAt(0).text, clipboard.primaryClip!!.getItemAt(0).text)
+        controller.pause()
+        clipboard.setPrimaryClip(ClipData.newPlainText("Other", "keep me"))
+        controller.resume()
+        screen.onWindowFocusChanged(true)
+        assertEquals("keep me", clipboard.primaryClip!!.getItemAt(0).text)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun startBridgeRequiresAPairedIdleProviderAndExplicitLaunchConsent() {
+        store.setProviderAllowed(true)
+        installTermux(app)
+        RelaySettings(app).autoStart = true
+        val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val screen = controller.get()
+        val start = screen.findViewById<View>(R.id.vpn_start_bridge)
+        assertFalse(start.isShown)
+        screen.findViewById<View>(R.id.vpn_copy_code).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(start.isShown)
+        assertNull(shadowOf(app).nextStartedService)
+        start.performClick()
+        assertBridgeCommand(checkNotNull(shadowOf(app).nextStartedService))
+        Link.show(R.string.active, true)
+        assertFalse(start.isShown)
+        start.performClick()
+        assertNull(shadowOf(app).nextStartedService)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun permissionResultCannotStartTheBridgeForANewSession() {
+        store.setProviderAllowed(true)
+        installTermux(app, grant = false)
+        RelaySettings(app).autoStart = true
+        checkNotNull((app as AppRoutePlatform).vpnProvider).pairingCode()
+        val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val screen = controller.get()
+        screen.findViewById<View>(R.id.vpn_start_bridge).performClick()
+        val request = shadowOf(screen).lastRequestedPermission
+        assertEquals(listOf(TermuxRelay.PERMISSION), request.requestedPermissions.toList())
+        controller.pause()
+        Link.show(R.string.active, true)
+        Link.show(R.string.idle)
+        shadowOf(app).grantPermissions(TermuxRelay.PERMISSION)
+        screen.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+            intArrayOf(PackageManager.PERMISSION_GRANTED))
+        controller.resume()
         assertNull(shadowOf(app).nextStartedService)
         controller.pause().stop().destroy()
     }

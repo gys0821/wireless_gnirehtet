@@ -1,5 +1,7 @@
 # WGNI Aware 0.7.0 앱별 VPN 설정
 
+> Archived instructions for published 0.7.0 only. For development builds, use the [OpenVPN and Termux setup guide](per-app-vpn.md).
+
 0.6.2에서 업데이트해도 앱별 VPN은 처음에 꺼져 있습니다. **Wi-Fi Aware**, **블루투스 클래식**, **장거리 블루투스 LE** 모두 지원합니다. 통신 방식을 바꿔도 B에서 선택한 앱 목록을 유지합니다.
 
 ## 설치와 업데이트

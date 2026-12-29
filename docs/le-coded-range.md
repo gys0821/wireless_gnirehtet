@@ -123,7 +123,7 @@ A still checks the sharing session and token, admits one candidate and waits for
 
 ## Per-app VPN in 0.7.0
 
-With [per-app VPN](per-app-vpn.md) on, selected traffic goes through A’s approved VPN relay and other traffic through Termux. Each routed frame carries seven additional bytes of route information. A single frame in a WGB2 record therefore has 25 bytes of overhead before lower-level headers. The calculations above use the ordinary 18-byte record overhead.
+With per-app VPN on, selected traffic goes through A’s approved VPN relay. The current [development setup](per-app-vpn.md) requires OpenVPN for Android and a Termux bridge. Ordinary traffic continues through the separate Rust relay in Termux. Each routed frame carries seven additional bytes of route information. A single frame in a WGB2 record therefore has 25 bytes of overhead before lower-level headers. The calculations above use the ordinary 18-byte record overhead.
 
 The routed LE writer uses the existing classifier and relay queues. It accounts for route headers in byte limits, priority and segmentation. Each TCP segment retains the original route and approval checks. B uses the configured resolver parser without cross-app DNS caching or query merging. Switching or reconnecting requires fresh route approval. A blocked VPN route cannot send selected traffic over Direct while B’s WGNI VPN and per-app policy remain active.
 

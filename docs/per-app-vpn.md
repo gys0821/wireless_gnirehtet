@@ -1,94 +1,106 @@
-# WGNI Aware 0.7.0 · Per-app VPN
+# Per-app VPN through OpenVPN and Termux
 
-Choose which apps on **B (Receiver)** use the external VPN on **A (Provider)**. Other apps use Termux on A. The selection works across Wi-Fi Aware, Bluetooth Classic and Bluetooth LE Long Range. It starts off when you upgrade from 0.6.2.
+This guide covers the **development branch**. The [published 0.7.0 release](https://github.com/gys0821/wireless_gnirehtet/blob/v0.7.0/docs/per-app-vpn.md) predates the bridge requirement.
 
-**B always uses WGNI’s local Android VPN to capture traffic.** Run the external VPN client on A only. If B’s WGNI VPN stops, Android can use B’s other networks, including for selected apps. Stop sensitive activity before disconnecting or letting a sharing timer expire.
+On **A (provider)**, Termux opens both the ordinary internet connections and the encrypted OpenVPN connection to one NordVPN server. On **B (receiver)**, WGNI uses Android’s local VPN to capture traffic. B selects which apps use A’s protected route. Other apps use **Direct**. Both routes work over Wi-Fi Aware, Bluetooth Classic, LE Long Range and automatic switching.
+
+Choose your role and wireless method on the main screen. Open **Settings → Per-app VPN** for all WGNI VPN controls for that role, including changes during sharing. **Diagnostics** reports route status and performance.
+
+**Only share with a trusted B.** B can reach private services available through A. A cannot independently identify which app asked for each route. **Protection ends when B’s WGNI VPN stops.** Android can then use other networks, including after permission loss, disconnection or timer expiry.
 
 ## Install or update
 
-1. Disconnect B and stop sharing on A. Stop any separate WGNI Routes or P0 test sessions.
-2. Install the official 0.7.0 APK on both devices. Its package is `io.github.gys0821.wgni`, version code 34. The official 0.6.2 APK uses the same signing certificate, so install over it to keep settings and the fixed code. If Android reports a signature conflict, keep the installed app while checking the source of the APK. Some local test builds use a different key.
-3. The WGNI Routes fix4 preview uses a separate package. Its permissions, code and app list do not transfer. Save the same fixed code on both phones in WGNI Aware. Grant the permissions for your chosen connection method.
-4. On A, [install or update the Termux relay](../README.md#install-or-update). The build 32 launcher already supports automatic start and retains its PIN. The older 0.6.2 launcher still works for manual startup. Stop any existing relay before replacing it. If `$HOME/wgni-0.7.0` exists, rename it before extracting the new files.
+**Upgrade A first.** An updated A accepts 0.7.0 receivers and still requires the protected bridge for their VPN traffic. An updated B can share ordinary traffic with a 0.7.0 provider, but its per-app request cannot use that provider. Pause sensitive traffic until A is updated, B’s WGNI VPN is active and both exits are verified. Turning off per-app VPN explicitly allows all apps to use Direct.
 
-## Choose how to share
+1. Stop sharing, disconnect OpenVPN and stop any previous relay and bridge. Use matching [development APK and Termux bundle files](../README.md#local-debug-apk-and-relay-bundle). Follow [the relay installation steps](../README.md#install-or-replace-the-relay) on A. The launcher stays at `~/wgni-0.7.0/relay.sh`. Keep the existing `~/.config/wgni/` directory to preserve your relay PIN and manual launch mode.
+2. On A, install [OpenVPN for Android by Arne Schwabe](https://play.google.com/store/apps/details?id=de.blinkt.openvpn) (`de.blinkt.openvpn`) and [Termux](https://f-droid.org/packages/com.termux/). Stop other VPN clients. The shared VPN requires the Termux bridge and the profile below. Connecting an unrelated Android VPN on A cannot substitute for pairing.
+3. Confirm that ordinary sharing works with per-app VPN off and the same [fixed code](../README.md#fixed-code) on both devices. Stop sharing before pairing. Keep A’s mobile data on and leave Termux outside the VPN. If a mandatory policy blocks Termux outside the VPN, use a device that permits this setup.
 
-The **Direct** route follows whatever network Termux uses on A. For separate exits, A’s VPN client must support split tunneling and permit Termux to use mobile data while the VPN is connected. Check any setting that blocks connections outside the VPN.
+**Coming from OpenVPN Test 38 or another preview?** The production app ID is `io.github.gys0821.wgni`. Separate apps have independent permissions, codes and app lists. Pair again using the app you plan to use, import a new profile and update Allowed Apps. Never run the preview bridge and this bridge simultaneously. A local debug key cannot replace a public release signed with a different key.
 
-| Desired result on B | Apps covered by A’s external VPN | Per-app VPN in WGNI |
-| --- | --- | --- |
-| Ordinary internet sharing | Turn the external VPN off or exclude both WGNI Aware and Termux | Off |
-| Share A’s VPN for all forwarded traffic | Include both WGNI Aware and Termux | Off |
-| Only selected apps use A’s VPN | **Include WGNI Aware and exclude Termux** | Allow requests on A and enable on B |
+## Pair the bridge on A
 
-When all traffic follows Termux, it can switch to mobile data if A’s external VPN drops. The blocking behavior for selected apps requires per-app VPN to be on.
+Choose **A · Provider** on the main screen. With sharing stopped, open **Settings → Per-app VPN** and turn on **Allow per-app VPN requests from B**. This reveals the OpenVPN setup controls. Review automatic reapproval here before starting a session.
 
-## Start the relay on A
+Obtain an official NordVPN **OpenVPN TCP** profile and manual service credentials from [Nord Account](https://my.nordaccount.com/). The converter accepts one public IPv4 endpoint on TCP 80 or 443 and trusts the supplied certificate authority. Use the provider’s original file. Save it as `nord.ovpn` in Downloads.
 
-Relay control works independently of per-app VPN and the wireless method. Only A needs Termux. The relay PIN stays on A and is separate from the fixed code shared with B.
-
-### Regular relay
-
-For manual startup and shutdown without a PIN, run the following command on A and choose **Use regular relay** in **Relay settings**.
-
-```sh
-bash "$HOME/wgni-0.7.0/relay.sh" --regular
-```
-
-The launcher remembers this choice. Press **Ctrl+C** in Termux to stop the regular relay. With the 0.6.2 launcher use `bash "$HOME/wgni-0.6.2/relay.sh"` for regular sharing or add `--timer` each time for app control.
-
-### Manual start with automatic stop
-
-Leave **Start relay automatically** off. Stop the previous relay, then run these commands in Termux on A.
+In Termux, grant storage access if prompted and check the installed files.
 
 ```sh
 pkg install python
-bash "$HOME/wgni-0.7.0/relay.sh" --managed
+test -d "$HOME/storage/downloads" || termux-setup-storage
+ls ~/wgni-0.7.0/nord_{bridge,profile}.py
 ```
 
-Set an eight-digit PIN if prompted. In WGNI’s **Relay settings**, enter that PIN or choose **Use saved PIN**. The launcher remembers managed mode. Before subsequent sessions, run `bash "$HOME/wgni-0.7.0/relay.sh"` once and tap **Allow connections**.
+After granting access, check the source profile and start the interactive setup.
 
-### Automatic start and stop
+```sh
+python3 -I ~/wgni-0.7.0/nord_bridge.py check &&
+python3 -I ~/wgni-0.7.0/nord_bridge.py setup
+```
 
-Automatic start is off by default. Enabling `allow-external-apps=true` lets **any app granted command access** run commands in Termux and access its private files. Grant this permission only to trusted apps. Manual start avoids this permission.
+At the hidden prompt, copy the 64-character code from **Settings → Per-app VPN** in WGNI on A and paste it into Termux. Clear the clipboard afterward. Keep the code private. Only enter the eight-digit relay PIN for relay control and the 16-character fixed code for device pairing. Enter NordVPN service credentials only in OpenVPN for Android.
 
-1. Stop the old relay. Use Termux (`com.termux`) with the launcher in its home directory at `wgni-0.7.0/relay.sh`. Run the setup once.
+`PROFILE_OK` confirms that the converter accepts the source. `READY` means it wrote `WGNI-local.ovpn` in Downloads. Each successful setup replaces the proxy credential, so repeat the import even if the filename stays the same. The bridge stores its private configuration under `~/.config/wgni/openvpn/`. Keep this directory and the exported profile out of logs, sync folders and screenshots.
 
-   ```sh
-   pkg install python
-   bash "$HOME/wgni-0.7.0/relay.sh" --setup-auto
-   ```
+## Import WGNI-local.ovpn
 
-2. Enter **y** at `Enable this setting? [y/N]` only if you accept the permission implications. Set an eight-digit PIN twice if you have none. Restart Termux if the settings could not be reloaded.
-3. On **A · Provider → Relay settings**, enable **Start relay automatically**. Enter the same PIN or leave the field blank to reuse the one already saved. To replace a forgotten PIN, run `bash "$HOME/wgni-0.7.0/relay.sh" --set-pin` and enter the new PIN in WGNI too.
-4. Tap **Allow connections** when ready to share. Grant Termux command access to WGNI if Android prompts. If you had to open alarm settings and sharing did not start, tap **Allow connections** again. Check the launcher path, Python, permissions, PIN and any old relay if startup fails.
+Open **OpenVPN for Android** from A’s VPN settings or the Android launcher. Import **WGNI-local.ovpn** and give the profile a distinct name. Choose the OpenVPN 2.x engine if offered. Check the profile before connecting.
 
-To disable automatic start, stop sharing and turn off the switch. Revoke command access separately in Android’s app permissions. If no other app needs it, set the last active `allow-external-apps` entry to `false` in the Termux settings file used during setup, usually `~/.termux/termux.properties` or `~/.config/termux/termux.properties`. Run `termux-reload-settings` or restart Termux.
+| Setting | Required value |
+| --- | --- |
+| Allowed Apps | Use the VPN only for selected apps. Manually select **WGNI Aware only** on A. Leave Termux and previous previews unchecked. For a side-by-side build, select that exact WGNI test app instead. |
+| IPv4 routing | **Use default Route** off. **Custom Routes** contains `0.0.0.0/1 128.0.0.0/1`. **Excluded Networks** empty. **Ignore pushed routes** off. |
+| Bypass and address families | App bypass and local network bypass off. Block unused address families, including IPv6. |
+| Server and HTTP proxy | Single remote `127.0.0.1:1`, proxy `127.0.0.1:31420`. Keep the imported `X-WGNI` header, route filters and certificate checks. Turn off system proxy detection. |
 
-Both app-controlled modes stop the relay when A taps **Stop allowing**, even without a timer. Set **Sharing timer** to 1–1440 minutes or leave it off for unlimited sharing. WGNI remembers the last applied setting and starts a fresh countdown with each new sharing session. Reconnecting B or switching radios during a session keeps the original deadline.
+Delete the exported file from Downloads after import. If the app drops a required option, stop and review the import. Keep the real remote endpoint exclusively in Termux. The two /1 routes cover the entire IPv4 space while avoiding a single /0 that can interfere with Wi-Fi Aware. This can change Android’s inbound isolation across WGNI’s UID. A `FULL` report alone cannot distinguish these route layouts.
+
+## Start the relay on A
+
+Start the bridge **before** connecting OpenVPN. Keep this Termux session running.
+
+```sh
+python3 -I ~/wgni-0.7.0/nord_bridge.py run
+```
+
+After pairing, you can also start the bridge from **Settings → Per-app VPN** while sharing is stopped. This option requires [automatic relay startup](../README.md#start-the-relay-automatically) and Termux command access. Start it only once. When the bridge is waiting, connect the imported profile in OpenVPN for Android, approve Android’s prompt and enter your service credentials. Check the stream from a second Termux session.
+
+```sh
+python3 -I ~/wgni-0.7.0/nord_bridge.py status
+```
+
+`UP` confirms a live outer stream. Verify the connected server in OpenVPN too. The **ordinary relay** is still required. Choose one startup method.
+
+| Method | Action |
+| --- | --- |
+| [Regular relay](../README.md#start-a-regular-relay), no PIN | In a second terminal run `bash ~/wgni-0.7.0/relay.sh --regular`. Stop the relay and bridge separately. |
+| Manual startup and coordinated shutdown | With automatic startup off, run `bash ~/wgni-0.7.0/relay.sh --timer-openvpn`. Use the same relay PIN on A. The timer is optional. |
+| [Automatic launcher](../README.md#start-the-relay-automatically) | Set up command access and the PIN once. With VPN sharing enabled, **Allow connections** launches the managed relay using `--auto-openvpn`. |
+
+The two OpenVPN launcher modes can stop the bridge present when the relay PIN was authenticated. Replacing that bridge during sharing leaves the new process independent. The standard `--timer`, `--managed` and `--auto` commands manage only the ordinary relay.
 
 ## Connect the devices
 
-1. **On A**, enable mobile data and the wireless method. Connect the external VPN, verify the server and check that it includes WGNI Aware and excludes Termux. Open **Per-app VPN** from the main screen or Settings. Under **A · Provider**, turn on **Allow per-app VPN requests from B**. Only allow a trusted B. It can reach private networks through the VPN, and A cannot independently identify the app behind each request.
-2. **On A’s main screen**, select a fixed method or **Auto · B chooses**. Start the relay manually if needed. Tap **Allow connections** and approve the current VPN. Leave **Automatically reapprove during this session** checked to restore access after a matching VPN reconnects. If you started sharing before connecting the external VPN, connect it and tap **Diagnostics → Approve current VPN**.
-3. **On B**, stop other VPNs. From the main screen, choose the same method as A or your initial method if A uses Auto. Open **Per-app VPN → B · Receiver → Choose apps to use the VPN**. Search **All apps** by name or package. Clear the search, review **Selected** and tap **Save and enable**.
-4. **On B’s main screen**, tap **Connect** and grant Android VPN permission. Check **Diagnostics** on both devices. Once **Direct** and **VPN** both show **Ready** on B, [verify the exits](#verify-the-exits-and-recovery) with fresh requests.
+1. **A** — Choose a fixed method or **Auto · B chooses** on the main screen. Tap **Allow connections** and confirm the intended VPN.
+2. **B** — Leave other VPNs off. Match A’s method or select the initial method if A uses Auto. In **Settings → Per-app VPN**, choose apps by name or package, review **Selected**, then save and enable.
+3. **B** — Tap **Connect** and grant Android VPN permission. Once **Direct** and **VPN** both show **Ready**, [verify the exits](#verify-the-exits-and-recovery) using fresh requests.
 
 ### Approval and reconnection
 
-A’s **Allow per-app VPN requests from B** starts off. When enabled, A confirms the VPN for each new sharing session. **Automatic reapproval by default** starts on. Change that default while sharing is stopped. The confirmation checkbox applies only to the current session. Manual approval during recovery turns off automatic reapproval for the rest of that session.
+A’s sharing permission starts off. Automatic reapproval defaults to on. A must still approve sharing at the start of each session. After an outage, restart the bridge in Termux if needed and reconnect the profile in OpenVPN. WGNI can reapprove a matching route. For manual recovery, verify the server, then use **Settings → Per-app VPN** on A to approve the restored connection. Manual approval ends automatic reapproval for that session.
 
-The external VPN client must reconnect first. Configure automatic reconnection and server selection in that client. WGNI checks IPv4 route coverage and the VPN owner information Android provides. If Android hides the owner, a different VPN with the same coverage could qualify. Even a matching owner cannot identify a particular account or server. Choose manual approval if those details matter.
+WGNI checks full IPv4 coverage, available VPN owner information and authenticated bridge status. Loss detection is asynchronous. Android can hide the VPN owner. The bridge cannot prove which account or profile Android is using. Choose manual approval when identity matters.
 
 ## Change routing on B while connected
 
-A can allow VPN requests while B starts with ordinary sharing. B can then use its main screen or **Per-app VPN → B · Receiver** to change routing.
+A can allow VPN requests while B starts with ordinary sharing. B can then use **Settings → Per-app VPN** to change routing.
 
 | Action | Control on B | Effect |
 | --- | --- | --- |
 | Enable for the first time | Choose apps, select **Turn on per-app VPN after saving**, then **Apply and reconnect** | B requests a VPN route from A. |
-| Edit an active selection | Choose apps and tap **Save changes** | Removed apps use Termux. Open new connections for apps that changed routes. |
-| Disable | Confirm **Turn off per-app VPN** | **All apps, including blocked apps, can use Termux.** The selection stays saved. |
+| Edit an active selection | Choose apps and tap **Save changes** | Removed apps use Direct. Open new connections for apps that changed routes. |
+| Disable | Confirm **Turn off per-app VPN** | **All apps, including blocked apps, can use Direct.** The selection stays saved. |
 | Edit while off | Clear **Turn on per-app VPN after saving** and tap **Save list only** | Current transfers continue. |
 | Enable again | Tap **Turn on per-app VPN** | WGNI verifies the saved selection before applying it. |
 
@@ -102,16 +114,21 @@ Choose the method on each device’s main screen. To switch during a session, us
 
 On B, use **Switch connection method** to select another method A offers. The existing path can carry traffic while the new one is prepared. Both routes may pause during handover. Selected traffic stays blocked until the new VPN route is approved.
 
-If the link drops, automatic switching can try other available methods. After 90 seconds without recovery, B with per-app VPN enabled pauses forwarding. Use **Retry VPN request** only if A is still in the original sharing session. If A restarted sharing, disconnect B and reconnect.
+If the link drops, automatic switching can try other available methods. After 90 seconds without recovery, B with per-app VPN enabled pauses forwarding. Use **Settings → Per-app VPN → Retry VPN request** only if A is still in the original sharing session. If A restarted sharing, disconnect B and reconnect.
 
 Long Range requires LE Coded PHY support on both devices. It suits small requests. Per-app routing adds route information and avoids sharing DNS responses across apps. Under load, latency and packet loss can increase. Prefer Wi-Fi Aware for large transfers. See the [Long Range guide](le-coded-range.md).
 
 ## Troubleshoot blocked or paused traffic
 
-| What you see on B | What to check |
+| What you see | What to check |
 | --- | --- |
-| **Direct** is **Ready**, **VPN** is **Blocked** | Check A’s external VPN, split tunneling and approval. When the VPN reconnects, wait for automatic reapproval or review the server and tap **Approve current VPN** on A. Keep B connected. |
-| All forwarding pauses after a change | A may have denied the route, or setup may have failed three times in a row. Verify A’s permission and retry within the same session. Turn off per-app VPN only if every app may use Termux. |
+| Connection to a 0.7.0 provider fails with per-app VPN enabled | Install the current app and matching Termux bundle on A first. |
+| A shows a saved code before sharing | WGNI has a local code. Check the stream separately in Termux with `python3 -I ~/wgni-0.7.0/nord_bridge.py status`. |
+| Pairing is missing or rejected | Stop sharing and any previous bridge. Verify the WGNI app on A, pair again and import the new file. |
+| A cannot find or verify OpenVPN for Android | Check that OpenVPN for Android is installed and enabled in A’s user profile. Stop other VPNs and use the imported profile. |
+| The stream stays unavailable or pending | Check that the bridge is running and OpenVPN is using the latest exported profile. Avoid conflicting services on A’s ports 31419 and 31420. |
+| **Direct** is **Ready**, **VPN** is **Blocked** | Check A’s bridge, imported profile, Allowed Apps and both IPv4 routes. After recovery, wait for automatic reapproval or review the server and approve the connection in **Settings → Per-app VPN** on A. Keep B connected. |
+| All forwarding pauses after a change | A may have denied the route, or setup may have failed three times in a row. Check A’s permission, then retry in **Settings → Per-app VPN** on B during the same session. Turn off per-app VPN only if every app may use Direct. |
 | Forwarding pauses after an app update | B checks the package, UID and signing identity while keeping its VPN active. A matching update can resume automatically. After removal or a failed check, review and save the selection again. |
 | Android cannot verify socket owners | WGNI drops affected packets. Three consecutive lookup errors pause forwarding. Check VPN permission and retry. |
 | The session ends with `VPN_REVOKED` in the log | Android revoked B’s WGNI VPN permission. **Blocking has ended.** Stop sensitive traffic until you reconnect and verify the routes. |
@@ -120,11 +137,20 @@ After `VPN_REVOKED`, check Android’s VPN and always-on settings on B. Ad block
 
 ## Verify the exits and recovery
 
-1. First try ordinary sharing with per-app VPN off. Check the saved code, DNS settings, connection method and web access.
-2. On A, find a public IPv4 lookup service that works in both a VPN-covered app and an excluded app. Record which result belongs to each exit. If resolution fails or both addresses match, the comparison is inconclusive.
-3. Disable mobile data on B and disconnect it from ordinary Wi-Fi networks. Leave Wi-Fi enabled for Wi-Fi Aware. Select only one of two different browsers on B for the VPN. Make fresh requests to the same working service in both. Each should match the corresponding exit on A.
-4. Disconnect **only A’s external VPN**. Keep A’s mobile data, relay and sharing active. Keep B’s WGNI VPN connected. Once the VPN route shows **Blocked**, a new direct request should succeed and a new selected request should fail. Ignore cached pages and old connections. If a selected app returns the direct address, stop using the connection.
-5. Reconnect A’s external VPN. Look for **VPN sharing automatically reapproved** on A and **Ready** for the VPN route on B. If manual approval is needed, verify the server on A and tap **Diagnostics → Approve current VPN**. Open a new connection from the selected browser and verify the VPN exit again.
+1. Choose a working public IPv4 lookup service you trust. A request shares your address with that service. Use an excluded browser on A to record the mobile exit. For an independent VPN reference, temporarily include a test browser in the OpenVPN profile before sharing, connect and record its exit. Then restore **only WGNI Aware**, reconnect and check the server. If an address changes or both exits match, the comparison is inconclusive.
+2. Disable B’s mobile data and disconnect from ordinary Wi-Fi networks. Keep Wi-Fi enabled for Wi-Fi Aware. Use two browsers with different UIDs on B. Select one, make fresh requests in both, then swap the selection and repeat. The exits should follow the selected apps.
+3. Keep B’s WGNI VPN and selection active. Disconnect only A’s OpenVPN profile while both browsers make new requests. The selected app must lose connectivity and the other must retain the ordinary exit. Reconnect the profile and check automatic or manual approval. Use new connections after recovery.
+4. Repeat while stopping only the bridge from another Termux session. Keep the ordinary relay and sharing active.
+
+   ```sh
+   python3 -I ~/wgni-0.7.0/nord_bridge.py stop
+   ```
+
+5. Leave the bridge stopped while OpenVPN retries. A retained VPN icon is possible. The protected route must stay unavailable. Restart the bridge, reconnect the profile if necessary and verify both exits again. **Stop sharing immediately if a selected app reaches the ordinary exit.**
+
+To measure mobile usage on A, compare changes for Termux, WGNI, OpenVPN and the device total during idle, Direct-only and selected-only transfers of similar size. Keep the same SIM and reporting period. Allow time for Android to refresh its counters. Compare the bridge’s TCP counts before and after each transfer. Android may redistribute VPN usage and account separately for overhead. The bridge cannot guarantee exact attribution or carrier billing.
+
+When you finish, disconnect B, stop sharing on A and disconnect OpenVPN. End any independent ordinary relay with **Ctrl+C** and use the bridge stop command above if needed. Stop automatic retries in OpenVPN.
 
 WGNI classifies unfragmented IPv4 TCP and UDP traffic with a verifiable socket owner in B’s current user profile. Apps sharing a UID share a route. System DNS and requests made on behalf of an app follow the actual socket owner. Browser checks sample only those requests. They cannot rule out every possible leak. [More device checks](aware-test.md#12-test-per-app-vpn)
 

@@ -66,7 +66,7 @@
     <string name="hint_drop">The VPN queue on B filled up. Reduce simultaneous transfers and see whether the drop count keeps rising.</string>
     <string name="hint_dns">A DNS query went at least 8 seconds without a matching reply. Check internet access on A and DNS settings on B.</string>
     <string name="hint_dns_error">The selected DNS server reported an error. Check the DNS settings on B. RCODE 2 means server failure and 5 means refusal.</string>
-    <string name="hint_route">Check whether WGNI on A used validated mobile data or an internet-capable VPN. To share the VPN, include Termux in it and verify the route on B.</string>
+    <string name="hint_route">Check mobile data on A. For per-app VPN, also check the Termux bridge and OpenVPN profile.</string>
     <string name="hint_unfinished">The app found no closing event when it reopened. It may have stopped unexpectedly. The time shown is when this was detected.</string>
     <string name="hint_service">The service ended without a stop request. Check Android battery settings and the other device’s log.</string>
     <string name="hint_vpn_revoked">On B, check other VPNs, including always-on VPN and automatic connections. Run the external VPN on A and reconnect WGNI on B.</string>

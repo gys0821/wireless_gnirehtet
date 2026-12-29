@@ -1,12 +1,11 @@
 <resources>
     <string name="app_routes_title">按应用使用 VPN</string>
     <string name="app_routes_allow">允许 B 请求按应用使用 VPN</string>
-    <string name="app_routes_provider_note">在 A 的外部 VPN 应用中开启分流，将此 WGNI 应用纳入 VPN，并排除 Termux。</string>
-    <string name="app_routes_confirm">允许 B 使用当前 VPN 吗？共享前请核对 A 上的 VPN 应用和服务器。</string>
-    <string name="app_routes_auto_reapprove">仅在本次共享期间自动重新授权 VPN</string>
+    <string name="app_routes_provider_note">将 NordVPN TCP 配置保存为 Download/nord.ovpn。在 Termux 中执行以下命令并按提示粘贴配对码。\npython3 -I ~/wgni-0.7.0/nord_bridge.py setup\n\n导入 WGNI-local.ovpn。在允许的应用中仅选择 WGNI Aware，排除 Termux，关闭绕过 VPN。\n\n连接 OpenVPN 前启动一次桥接。\npython3 -I ~/wgni-0.7.0/nord_bridge.py run</string>
+    <string name="app_routes_confirm">允许 B 通过 Termux 桥接使用 OpenVPN 吗？请核对 A 上导入的配置和服务器。</string>
     <string name="app_routes_auto_warning">如果 Android 隐藏了 VPN 应用的身份信息，覆盖相同 IPv4 地址范围的其他 VPN 也可能自动获得授权。</string>
-    <string name="app_routes_no_vpn">未检测到已连接的 VPN，目前只能使用普通网络。要解除对所选应用的限制，请在 A 上连接 VPN 并在“诊断”中授权。</string>
-    <string name="app_routes_wait_vpn">B 上所选应用的网络访问已被阻止。请在 A 上连接允许此 WGNI 应用使用的 VPN。</string>
+    <string name="app_routes_no_vpn">OpenVPN 未连接，所选应用将被阻止。请启动 Termux 桥接，连接已导入的配置，然后在 A 的设置 → 按应用使用 VPN 中授权。</string>
+    <string name="app_routes_wait_vpn">所选应用已被阻止。请检查 A 上的 Termux 桥接和 OpenVPN 配置。</string>
     <string name="app_routes_restored_vpn">之前授权的 VPN 已恢复。重新授权前，B 上所选应用的网络访问仍会被阻止。</string>
     <string name="app_routes_new_vpn">检测到新的 VPN。授权前，B 上所选应用的网络访问仍会被阻止。</string>
     <string name="app_routes_reapprove">授权当前 VPN</string>
@@ -15,7 +14,7 @@
     <string name="app_routes_receiver_note">VPN 断开时，所选应用的连接将被阻止。共享 UID 的应用使用同一路径。系统 DNS 和代发请求按实际套接字所有者分流。</string>
     <string name="app_routes_edit">选择使用 VPN 的应用</string>
     <string name="app_routes_disable">关闭按应用使用 VPN</string>
-    <string name="app_routes_disable_note">从下次连接起，B 上的所有应用都将使用 A 上的 Termux 中继。若要让所有共享流量都经过 VPN，请在 A 上将 Termux 纳入 VPN。</string>
+    <string name="app_routes_disable_note">下次连接时，所有应用（包括已阻止的应用）都将使用 A 的普通 Termux 中继。选择列表会保留。</string>
     <string name="app_routes_locked">请先结束共享或断开连接，再修改设置。</string>
     <string name="app_routes_invalid">请检查已安装的应用，重新选择并保存。</string>
     <string name="app_routes_off">已关闭按应用使用 VPN</string>
@@ -34,7 +33,7 @@
     <string name="app_route_shared">共享 UID · 一同选择</string>
     <string name="app_routes_enable">开启按应用使用 VPN</string>
     <string name="app_routes_off_saved">已关闭按应用使用 VPN · 已保存 %1$d 个应用</string>
-    <string name="app_routes_live_note">开关分应用 VPN 时 B 会重新连接。编辑列表后，路由改变的应用可能需要重新连接。A 上的外部 VPN 由 A 管理。</string>
+    <string name="app_routes_live_note">开关按应用使用 VPN 时 B 会重新连接。编辑列表后，路由改变的应用可能需要重新连接。A 上的外部 VPN 由 A 管理。</string>
     <string name="app_routes_disable_live">B 将重新连接，所有应用（包括当前被阻止的应用）都将通过 A 的 Termux 访问网络。所选应用会保留，A 上的外部 VPN 保持不变。</string>
     <string name="app_routes_apply_failed">无法应用更改，请检查所选应用后重试。</string>
     <string name="app_route_enable_after_save">保存后开启按应用使用 VPN</string>

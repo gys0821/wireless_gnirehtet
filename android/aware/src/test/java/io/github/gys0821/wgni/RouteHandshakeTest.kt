@@ -13,8 +13,8 @@ class RouteHandshakeTest {
     private val keys = setOf(APP_DIRECT_KEY, APP_VPN_KEY)
     private val d = byteArrayOf(6) + APP_DIRECT_KEY.toByteArray()
     private val v = byteArrayOf(11) + APP_VPN_KEY.toByteArray()
-    private val request = byteArrayOf(1, 2) + d + v // REQUEST already consumed
-    private val grant = byteArrayOf(11, 1, 2) + d + byteArrayOf(0, 0, 3) + v + byteArrayOf(0, 1, 3)
+    private val request = byteArrayOf(2, 2) + d + v // REQUEST already consumed
+    private val grant = byteArrayOf(11, 2, 2) + d + byteArrayOf(0, 0, 3) + v + byteArrayOf(0, 1, 3)
 
     private fun input(bytes: ByteArray) = DataInputStream(bytes.inputStream())
     private fun output() = DataOutputStream(ByteArrayOutputStream())
@@ -33,13 +33,39 @@ class RouteHandshakeTest {
         assertEquals(0x01020304, replies.readInt())
     }
 
+    @Test fun providerAcceptsLegacyReceiverAfterCheckingBothRouteKeys() {
+        val oldRequest = request.clone().apply { this[0] = 1 }
+        val oldGrant = grant.clone().apply { this[1] = 1 }
+        val provider = ByteArrayOutputStream()
+        val approved = RouteHandshake.accept(input(oldRequest), DataOutputStream(provider)) {
+            assertEquals(keys, it)
+            listOf(direct, vpn)
+        }
+        assertEquals(listOf(direct, vpn), approved)
+        assertArrayEquals(oldGrant, provider.toByteArray())
+        assertEquals(4, assertThrows(RouteHandshake.Rejected::class.java) {
+            RouteHandshake.accept(input(oldRequest), output()) { null }
+        }.reason)
+    }
+
+    @Test fun receiverRequestsBridgedVpnAndNeverRetriesWithAnUnbridgedProvider() {
+        val oldGrant = grant.clone().apply { this[1] = 1 }
+        for (reply in listOf(oldGrant, byteArrayOf(12, 2))) {
+            val receiver = ByteArrayOutputStream()
+            assertThrows(IOException::class.java) {
+                RouteHandshake.request(input(reply), DataOutputStream(receiver), keys)
+            }
+            assertArrayEquals(byteArrayOf(10) + request, receiver.toByteArray())
+        }
+    }
+
     @Test fun rejectionClosesNegotiationInBothDirections() {
         for (reason in 1..4) {
             val bytes = ByteArrayOutputStream()
             val out = DataOutputStream(bytes)
             val rejected = assertThrows(RouteHandshake.Rejected::class.java) {
                 when (reason) {
-                    2 -> RouteHandshake.accept(input(byteArrayOf(2)), out) { error("Bad version") }
+                    2 -> RouteHandshake.accept(input(byteArrayOf(3)), out) { error("Bad version") }
                     4 -> RouteHandshake.accept(input(request), out) { null }
                     else -> RouteHandshake.reject(out, reason)
                 }

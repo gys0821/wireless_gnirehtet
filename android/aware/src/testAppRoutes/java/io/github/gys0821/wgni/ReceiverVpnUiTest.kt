@@ -79,16 +79,16 @@ class ReceiverVpnUiTest {
         }
     }
 
-    @Test fun homeCanEnableSavedVpnAndOpenTheAppListDuringReception() {
+    @Test fun settingsCanEnableSavedVpnAndOpenTheAppListDuringReception() {
         val before = saved(false)
         val changes = mutableListOf<AppRouteSelection>()
         Link.transport = Transport.AWARE
         Link.show(R.string.active, false)
         Link.receiverRoutes = { changes.add(it) }
-        val panel = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         try {
             val screen = panel.get()
-            val quick = screen.findViewById<TextView>(R.id.receiver_vpn_toggle)
+            val quick = screen.findViewById<TextView>(R.id.app_routes_disable)
             assertTrue(quick.isShown)
             assertEquals(screen.getString(R.string.app_routes_enable), quick.text.toString())
             quick.performClick()
@@ -187,11 +187,9 @@ class ReceiverVpnUiTest {
         try {
             val screen = panel.get()
             val move = screen.findViewById<Button>(R.id.switch_transport)
-            val warning = screen.findViewById<View>(R.id.app_routes_warning)
-            assertEquals(View.VISIBLE, warning.visibility)
+            assertNull(screen.findViewById<View>(R.id.app_route_settings))
             Link.receiverRoutes = { true }
             Link.listener?.invoke()
-            assertEquals(View.GONE, warning.visibility)
             assertEquals(View.VISIBLE, move.visibility)
             Link.receiverChecking = true
             Link.listener?.invoke()

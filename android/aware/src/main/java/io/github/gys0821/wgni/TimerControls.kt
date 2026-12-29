@@ -183,7 +183,11 @@ internal class TimerControls(
             val automatic = settings.autoStart
             auto.isChecked = automatic
             instructions.setText(if (automatic) R.string.timer_auto_setup else R.string.timer_setup)
-            command.setText(if (automatic) R.string.timer_auto_command else R.string.timer_command)
+            command.setText(when {
+                automatic -> R.string.timer_auto_command
+                BuildConfig.APP_ROUTES && AppRouteStore(activity).providerAllowed() -> R.string.timer_bridge_command
+                else -> R.string.timer_command
+            })
             autoWarning.show(automatic)
             modes.show(!automatic)
             pin.setHint(if (saved) R.string.timer_pin_saved else R.string.timer_pin_hint)

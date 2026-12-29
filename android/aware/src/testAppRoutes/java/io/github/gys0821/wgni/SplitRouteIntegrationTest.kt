@@ -9,7 +9,7 @@ import android.net.RouteInfo
 import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.IOException
+import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -42,7 +42,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 class SplitRouteIntegrationTest {
     private val tun = TestTun()
     private var medium = Transport.AWARE
-    private var outer: TestOuter? = null
+    private val outer = TestOuter()
     private class TestOuter : OuterTunnel {
         lateinit var signal: (String?) -> Unit
         var stream: String? = "first"
@@ -56,8 +56,7 @@ class SplitRouteIntegrationTest {
         override fun close() { stream = null }
     }
     private fun registry(automatic: Boolean): RouteRegistry {
-        val bridge = outer ?: return app.registry(vpn.networkHandle, automatic) { history.add(it) }
-        val monitor = VpnEgressMonitor(cm, vpn.networkHandle, { history.add(it) }, automatic, bridge)
+        val monitor = VpnEgressMonitor(cm, vpn.networkHandle, { history.add(it) }, automatic, outer)
         return RouteRegistry(listOf(monitor), monitor::diagnostics, monitor)
     }
 
@@ -75,8 +74,7 @@ class SplitRouteIntegrationTest {
     private val selected = 32001
     private val fresh = 32002
 
-    // 33 IPv4 unicast routes, no default route. Only the last covers our echo.
-    private fun routes(local: InetAddress) = LinkProperties().apply {
+    private fun routes(partial: Boolean = false) = LinkProperties().apply {
         interfaceName = "tun0"
         val gateway = InetAddress.getByName("0.0.0.0")
         fun add(ip: InetAddress, prefix: Int) {
@@ -84,18 +82,12 @@ class SplitRouteIntegrationTest {
                 from(IpPrefix::class.java, IpPrefix(ip, prefix)), from(InetAddress::class.java, gateway),
                 from(String::class.java, interfaceName), from(Int::class.javaPrimitiveType!!, RouteInfo.RTN_UNICAST)))
         }
-        if (outer != null) {
-            add(InetAddress.getByName("0.0.0.0"), 1)
-            add(InetAddress.getByName("128.0.0.0"), 1)
-            return@apply
-        }
-        repeat(32) { add(InetAddress.getByName("198.18.${it * 2}.0"), 24) }
-        add(local, 32)
-        assertEquals(33, this.routes.size)
+        add(InetAddress.getByName("0.0.0.0"), 1)
+        if (!partial) add(InetAddress.getByName("128.0.0.0"), 1)
         assertFalse(this.routes.any { it.isDefaultRoute })
     }
 
-    private fun ready(network: Network, local: InetAddress, isVpn: Boolean = true) {
+    private fun ready(network: Network, isVpn: Boolean = true) {
         val caps = ShadowNetworkCapabilities.newInstance().also {
             if (isVpn) {
                 shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -103,7 +95,7 @@ class SplitRouteIntegrationTest {
             } else shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
-        val link = routes(local)
+        val link = routes()
         networks.current = network
         networks.caps = caps
         networks.link = link
@@ -196,7 +188,7 @@ class SplitRouteIntegrationTest {
             owner = { _, src, _ -> if (src.port == selected || src.port == fresh) 10101 else 10102 },
             nanoTime = { 0L }, status = { states.add(it) })
         registry(automatic).use { registry ->
-            ready(vpn, checkNotNull(local))
+            ready(vpn)
             DatagramSocket(0, checkNotNull(local)).use { echo ->
                 echo.soTimeout = 3000
                 TunnelSession(failed).use { tunnel ->
@@ -213,9 +205,78 @@ class SplitRouteIntegrationTest {
         }
     }
 
-    @Test fun classicRejectsExcludedDestinationsAndCoverageChanges() {
+    @Test fun ordinaryAndroidVpnNeverAuthorizesAnUnpairedProductionRegistry() {
+        installRouteApp("de.blinkt.openvpn", 10191)
+        app.registry(vpn.networkHandle, autoReapprove = true).use { registry ->
+            ready(vpn)
+            assertEquals("NOT_PAIRED", app.vpnProvider.status())
+            assertTrue(checkNotNull(registry.diagnostics).invoke().contains("WAIT_TERMUX_STREAM"))
+            val vpnGrant = checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY)))
+                .single { it.key == APP_VPN_KEY }
+            registry.source(vpnGrant).watch(states::add).use {
+                callback.onLost(vpn)
+                ready(vpn)
+                shadowOf(Looper.getMainLooper()).idleFor(30, SECONDS)
+                assertNull(registry.vpnReapproval!!.status()?.candidate)
+                assertEquals(listOf(false), states.toList())
+                assertNull(registry.source(vpnGrant).capture())
+                assertTrue(bound.udp.isEmpty() && bound.tcp.isEmpty())
+            }
+        }
+        assertEquals("NOT_PAIRED", app.vpnProvider.status())
+        assertNull(networks.callback)
+    }
+
+    @Test fun productionRegistryRequiresSignedTermuxStatusInAdditionToTheAndroidVpn() {
+        installRouteApp("de.blinkt.openvpn", 10191)
+        val directory = listOf(File("../../termux"), File("termux")).first { File(it, "nord_bridge.py").exists() }
+        // Use the actual production endpoint with a throwaway credential
+        // sent over stdin. A synthetic bridge reports an existing stream.
+        val code = """
+import asyncio, sys
+sys.path.insert(0,sys.argv[1])
+from nord_bridge import Bridge, CONTROL
+async def serve():
+    bridge = Bridge("127.0.0.1", 0, bytes.fromhex(sys.stdin.readline()))
+    bridge.state, bridge.epoch = "UP", "3"*32
+    bridge.sent, bridge.received = 1000, 400
+    async with await asyncio.start_server(bridge.control, "127.0.0.1", CONTROL):
+        print("ready", flush=True)
+        await asyncio.sleep(15)
+asyncio.run(serve())
+"""
+        val worker = ProcessBuilder("python3", "-IB", "-c", code, directory.canonicalPath).start()
+        try {
+            worker.outputStream.bufferedWriter().use { it.write(app.vpnProvider.pairingCode() + "\n") }
+            assertEquals("ready", worker.inputStream.bufferedReader().readLine())
+            app.registry(vpn.networkHandle).use { registry ->
+                ready(vpn)
+                val vpnGrant = checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY)))
+                    .single { it.key == APP_VPN_KEY }
+                val source = registry.source(vpnGrant)
+                source.watch(states::add).use {
+                    assertEquals(false, states.poll(1, SECONDS))
+                    assertEquals(true, states.poll(6, SECONDS))
+                    assertEquals("UP", app.vpnProvider.status())
+                    assertNotNull(source.capture())
+                    worker.destroyForcibly()
+                    assertEquals(false, states.poll(6, SECONDS))
+                    assertNull(source.capture())
+                    assertNull(registry.vpnReapproval!!.status()?.candidate)
+                    assertTrue(checkNotNull(registry.diagnostics).invoke().contains("BRIDGE_LOST"))
+                }
+            }
+            assertNull(networks.callback)
+            assertEquals("PAIRED", app.vpnProvider.status())
+        } finally {
+            worker.destroyForcibly()
+            worker.waitFor(3, SECONDS)
+        }
+    }
+
+    @Test fun classicBlocksTheWholeSelectedRouteOnPartialCoverage() {
         medium = Transport.CLASSIC
-        splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux()
+        partialCoverageWithdrawsEverySelectedFlowWithoutFallingBack()
     }
 
     @Test fun classicLossAndAutomaticReapprovalWithNewVpnKeepsTheSameStream() {
@@ -228,9 +289,9 @@ class SplitRouteIntegrationTest {
         reapprove(vpn)
     }
 
-    @Test fun codedRejectsExcludedDestinationsAndCoverageChanges() {
+    @Test fun codedBlocksTheWholeSelectedRouteOnPartialCoverage() {
         medium = Transport.CODED
-        splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux()
+        partialCoverageWithdrawsEverySelectedFlowWithoutFallingBack()
     }
 
     @Test fun codedLossAndAutomaticReapprovalWithNewVpnKeepsTheSameStream() {
@@ -296,29 +357,25 @@ class SplitRouteIntegrationTest {
         }
     }
 
-    @Test fun splitVpnCoversOnlyItsDestinationsAndNeverFallsBackToTermux() {
-        // Permit preflight and one local echo flow. Never connect off-host,
-        // even if the destination check regresses.
-        bound.onBind = {
-            if (bound.udp.size > 2 || bound.tcp.size > 1) throw IOException("Unexpected new socket")
-        }
-        connected { registry, host, peer, echo, relay ->
-            covered(echo, selected, bound)
-            tun.send(packet(outside, 443, selected, Random.nextBytes(16)))
-            covered(echo, selected, bound) // Same VPN worker, after rejecting the uncovered packet.
-            ordinary(relay) // Any direct fallback would be read first here.
-            assertEquals(1L, host.sample().filtered)
-            assertEquals(2, bound.udp.size) // Preflight plus one covered socket.
-            assertTrue(states.isEmpty())
-
-            callback.onLinkPropertiesChanged(vpn, routes(outside))
+    @Test fun partialCoverageWithdrawsEverySelectedFlowWithoutFallingBack() {
+        connected(automatic = true) { registry, _, peer, echo, relay ->
+            val previous = covered(echo, selected, bound)
+            // The tunnel remains UP while one /1 disappears. Both a
+            // previously admitted tuple and a fresh tuple must be filtered.
+            callback.onLinkPropertiesChanged(vpn, routes(partial = true))
             assertEquals(false, states.poll(3, SECONDS))
-            tun.send(packet(echo.localAddress, echo.localPort, selected, Random.nextBytes(16)))
-            ordinary(relay)
-            assertEquals(1L, peer.sample().filtered)
+            assertTrue(previous.isClosed)
+            shadowOf(Looper.getMainLooper()).idleFor(30, SECONDS)
+            assertNull(registry.vpnReapproval!!.status()?.candidate)
+            for (src in listOf(selected, fresh)) {
+                tun.send(packet(echo.localAddress, echo.localPort, src, Random.nextBytes(16)))
+                ordinary(relay)
+            }
+            assertEquals(2L, peer.sample().filtered)
+            assertEquals(2, bound.udp.size) // Preflight and the revoked flow.
+            assertTrue(states.isEmpty())
             val report = checkNotNull(registry.diagnostics).invoke()
-            assertTrue(report.contains("IPV4_CHANGED"))
-            assertTrue(report.contains("IPv4 33 · PARTIAL · OUTSIDE 1"))
+            assertTrue(report.contains("BRIDGE_PARTIAL"))
         }
     }
 
@@ -346,7 +403,7 @@ class SplitRouteIntegrationTest {
         assertEquals(false, states.poll(3, SECONDS))
         val report = checkNotNull(registry.diagnostics).invoke()
         assertTrue(report.contains("NETWORK_LOST"))
-        assertTrue(report.contains("IPv4 33 · PARTIAL · OUTSIDE 0"))
+        assertTrue(report.contains("IPv4 2 · FULL · OUTSIDE 0"))
         if (!automatic) assertNull(checkNotNull(recovery.status()).candidate)
         val deadline = System.nanoTime() + SECONDS.toNanos(3)
         while (!old.isClosed && System.nanoTime() < deadline) Thread.sleep(2)
@@ -363,7 +420,7 @@ class SplitRouteIntegrationTest {
         if (automatic) {
             // Identical coverage and INTERNET alone never authorize ordinary cellular.
             val cellular = ShadowNetwork.newInstance(43)
-            ready(cellular, echo.localAddress, isVpn = false)
+            ready(cellular, isVpn = false)
             main.idleFor(3, SECONDS)
             blocked(fresh)
             val direct = Shadow.extract<VpnEgressMonitorTest.Bindings>(cellular)
@@ -374,7 +431,7 @@ class SplitRouteIntegrationTest {
         val bindings = Shadow.extract<VpnEgressMonitorTest.Bindings>(next)
         val prior = bindings.udp.size
         assertSame(events, callback)
-        ready(next, echo.localAddress)
+        ready(next)
         blocked(fresh)
         assertEquals(prior, bindings.udp.size)
         assertFalse(peer.sample().routes.getValue(APP_VPN_KEY).ready)
@@ -405,7 +462,7 @@ class SplitRouteIntegrationTest {
 
     private fun outerLoss(method: Transport) {
         medium = method
-        val bridge = TestOuter().also { outer = it }
+        val bridge = outer
         connected(automatic = true) { registry, _, peer, echo, relay ->
             val live = covered(echo, selected, bound)
             bridge.change(null)

@@ -1,0 +1,13 @@
+<resources>
+    <string name="vpn_copy_code">Copy OpenVPN code</string>
+    <string name="vpn_copy_warning">This private code pairs WGNI with Termux on A. Paste it only at the setup prompt. Clear the clipboard and its history after use.</string>
+    <string name="vpn_open_client">Open OpenVPN for Android</string>
+    <string name="vpn_start_bridge">Start Termux bridge</string>
+    <string name="vpn_bridge_requested">Start requested. Check Termux before connecting the profile.</string>
+    <string name="vpn_pair_needed">Set up the Termux bridge</string>
+    <string name="vpn_pair_failed">Check the pairing code and run setup again.</string>
+    <string name="vpn_pair_saved">Code saved · Start the bridge before connecting OpenVPN</string>
+    <string name="vpn_stream_ready">Termux bridge connected</string>
+    <string name="vpn_stream_pending">Waiting for OpenVPN traffic</string>
+    <string name="vpn_stream_missing">Check the Termux bridge and reconnect OpenVPN.</string>
+</resources>

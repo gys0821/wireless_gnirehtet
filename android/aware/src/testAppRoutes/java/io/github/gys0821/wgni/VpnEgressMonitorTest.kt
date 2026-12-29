@@ -105,7 +105,7 @@ class VpnEgressMonitorTest {
     private val callback get() = requireNotNull(networks.callback)
 
     private fun monitor(handle: Long = vpn.networkHandle) =
-        VpnEgressMonitor(cm, handle).also { it.watch(states::add) }
+        VpnEgressMonitor(cm, handle, outer = Outer("live")).also { it.watch(states::add) }
 
     private fun caps(isVpn: Boolean = true, internet: Boolean = true) =
         ShadowNetworkCapabilities.newInstance().also {
@@ -227,61 +227,52 @@ class VpnEgressMonitorTest {
     }
 
     @Test @Config(sdk = [30, 35])
-    fun thirtyThreeUnicastPrefixesAllowOnlyCoveredDestinationsAndPinTheUnion() {
-        // Each /30 leaves a gap before the next. Both the allowed address
-        // and the first gap use loopback even if the filter regresses.
+    fun thirtyThreePartialPrefixesNeverAuthorizeEvenCoveredDestinations() {
+        // Old external-VPN profiles sometimes had 33 routes, including
+        // a route to this endpoint. No part of a partial grant is usable.
         val prefixes = List(32) { "127.0.0.${it * 8}" to 30 } + ("192.0.2.0" to 24)
         val link = routes(prefixes)
         assertEquals(33, link.routes.size)
-        assertFalse(link.routes.any { it.isDefaultRoute })
         monitor().use { source ->
-            val events = callback
-            events.ready(link = link)
-            assertEquals(listOf(false, true), states)
-            source.connector().use { connector ->
-                DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
-                    val port = server.localPort
-                    assertTrue(connector.trySend(packet(port)))
-                    val original = server.receiveOne()
-                    assertFalse(connector.trySend(packet(port, 0x7f000004)))
-                    assertFalse(connector.trySend(packet(port, 0x7f000004, tcp = true)))
-                    // A mutable LinkProperties instance cannot silently widen
-                    // the grant. Its next callback must revoke the old one.
-                    link.addRoute(routes(listOf("127.0.0.4" to 32)).routes.single())
-                    assertFalse(connector.trySend(packet(port, 0x7f000004)))
-                    events.onLinkPropertiesChanged(vpn, routes(prefixes.reversed()))
-                    assertTrue(connector.trySend(packet(port)))
-                    assertEquals(original, server.receiveOne())
-                    assertEquals(2, bound.udp.size) // preflight and one live socket
-                    assertEquals(1, bound.tcp.size) // preflight only
-                    assertEquals(listOf(false, true), states)
-                    events.onLinkPropertiesChanged(vpn, link)
-                    events.ready(link = routes(prefixes))
-                    assertFalse(connector.trySend(packet(port)))
-                    assertEquals(listOf(false, true, false), states)
-                    source.assertBlocked()
-                }
-            }
+            callback.ready(link = link)
+            source.assertBlocked()
+            assertTrue(source.diagnostics().contains("BRIDGE_PARTIAL"))
+            assertNull(source.status()?.candidate)
+            link.addRoute(routes().routes.single())
+            assertNull(source.status()?.candidate)
+            callback.onLinkPropertiesChanged(vpn, routes(prefixes.reversed()))
+            source.assertBlocked()
+            callback.onLinkPropertiesChanged(vpn, link)
+            source.assertBlocked()
+            assertNotNull(source.status()?.candidate)
+            assertEquals(listOf(false), states)
+            assertTrue(bound.udp.isEmpty() && bound.tcp.isEmpty())
         }
     }
 
     @Test @Config(sdk = [30, 35])
-    fun coveredTcpSynOpensOnlyTheBoundSocketAfterAnUncoveredSyn() {
-        val prefixes = List(32) { "192.0.2.${it * 4}" to 31 } + ("127.0.0.1" to 32)
+    fun onlyFreshTcpSynOnCompleteProfileCanOpenABoundSocket() {
         val replies = LinkedBlockingQueue<ByteArray>()
         monitor().use { source ->
-            callback.ready(link = routes(prefixes))
+            available(link = halves())
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                val original = source.connector()
+                callback.onLinkPropertiesChanged(vpn, routes(listOf("127.0.0.1" to 32)))
+                assertFalse(original.trySend(packet(server.localPort, tcp = true)))
+                assertNull(source.status()?.candidate)
+                server.soTimeout = 150
+                assertThrows(SocketTimeoutException::class.java) { server.accept().close() }
+                available(link = halves())
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
                 server.soTimeout = 3000
                 source.open(ref, { replies.add(it) }, { fail("Unexpected connector failure") }).use { connector ->
-                    assertFalse(connector.trySend(packet(server.localPort, 0x7f000002, tcp = true)))
                     assertTrue(connector.trySend(packet(server.localPort, tcp = true)))
                     server.accept().use { accepted ->
                         val response = checkNotNull(replies.poll(3, SECONDS))
-                        assertEquals(0x12, response[33].toInt()) // SYN-ACK
-                        assertEquals(2, bound.tcp.size) // Preflight and one admitted destination.
+                        assertEquals(0x12, response[33].toInt())
+                        assertEquals(3, bound.tcp.size) // Two preflights and one admitted SYN.
                         assertEquals(accepted.port, bound.tcp.last().localPort)
-                        assertTrue(source.diagnostics().contains("IPv4 33 · PARTIAL · OUTSIDE 1"))
+                        assertTrue(source.diagnostics().contains("IPv4 2 · FULL · OUTSIDE 0"))
                     }
                 }
             }
@@ -517,14 +508,16 @@ class VpnEgressMonitorTest {
 
     private val main get() = shadowOf(android.os.Looper.getMainLooper())
     private fun automatic(handle: Long = vpn.networkHandle) =
-        VpnEgressMonitor(cm, handle, autoReapprove = true).also { it.watch(states::add) }
+        VpnEgressMonitor(cm, handle, autoReapprove = true, outer = Outer("live")).also { it.watch(states::add) }
 
-    private class Outer : OuterTunnel {
+    private class Outer(var current: String? = null) : OuterTunnel {
         lateinit var changed: (String?) -> Unit
-        var current: String? = null
         var closed = false
-        override fun observe(changed: (String?) -> Unit) { this.changed = changed }
-        override fun matchesOwner(uid: Int) = uid < 0 || uid == 10191
+        override fun observe(changed: (String?) -> Unit) {
+            this.changed = changed
+            changed(current)
+        }
+        override fun matchesOwner(uid: Int) = uid < 0 || uid == 10191 || uid == 11001 || uid == 11002
         override fun fresh() = !closed && current != null
         fun set(epoch: String?) { current = epoch; changed(epoch) }
         override fun close() { closed = true }
@@ -590,6 +583,33 @@ class VpnEgressMonitorTest {
         }
     }
 
+    @Test fun delayedTermuxApprovalRechecksTheLiveAndroidDefaultAndVisibility() {
+        val changes = listOf<() -> Unit>(
+            { networks.current = replacement },
+            { networks.caps = caps().also { ReflectionHelpers.setField(it, "mOwnerUid", 10191) } },
+            { networks.link = routes(listOf("128.0.0.0" to 1)) },
+            { networks.beforeRead = { callback.onLost(vpn) } }
+        )
+        for (change in changes) {
+            val bridge = Outer()
+            VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+                source.watch(states::add)
+                available(link = halves())
+                assertFalse(source.automatic)
+                change()
+                bridge.set("one")
+                main.idleFor(20, SECONDS)
+                assertFalse(source.automatic)
+                assertNull(source.capture())
+                source.assertBlocked()
+            }
+            networks.beforeRead = {}
+            networks.current = vpn
+        }
+        assertEquals(List(changes.size) { false }, states)
+        assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+    }
+
     @Test fun aLiveBridgeWithOneMissingHalfCannotStartOrBeReapproved() {
         val bridge = Outer()
         VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
@@ -627,30 +647,27 @@ class VpnEgressMonitorTest {
     }
 
     @Test @Config(sdk = [30, 35])
-    fun automatedConsentUsesExactCoverageEvenAcrossHandleChangesAndRepeatedLoss() {
-        val partial = routes(listOf("127.0.0.0" to 8))
-        val split = routes(listOf("127.128.0.0" to 9, "127.0.0.0" to 9))
+    fun automatedConsentRequiresFullCoverageAcrossHandleChangesAndRepeatedLoss() {
         automatic().use { source ->
-            available(link = partial)
+            available(link = halves())
             val stale = checkNotNull(source.capture())
             available(replacement, routes(listOf("192.0.2.0" to 24)))
             callback.onLost(vpn) // Late callback after Android changed default.
             main.idleFor(10, SECONDS)
-            val prompt = checkNotNull(source.status()?.candidate)
+            assertNull(source.status()?.candidate)
             source.assertBlocked()
-            available(replacement, routes()) // A superset also requires a person.
+            available(replacement, routes(listOf("128.0.0.0" to 1)))
             main.idleFor(10, SECONDS)
             source.assertBlocked()
-            available(replacement, split)
-            assertFalse(source.approve(prompt))
-            assertNull(source.status()?.candidate)
+            available(replacement, routes())
+            assertTrue(checkNotNull(source.status()).autoPending)
             main.idleFor(1, SECONDS)
             assertNull(source.status())
             assertThrows(IllegalStateException::class.java) { stale.open(ref, {}, {}) }
             source.connector().close()
             repeat(5) {
                 callback.onLost(replacement)
-                available(replacement, partial)
+                available(replacement, halves())
                 main.idleFor(1, SECONDS)
                 assertNull(source.status())
                 source.connector().close()
@@ -808,11 +825,11 @@ class VpnEgressMonitorTest {
     @Test @Config(sdk = [30, 35])
     fun aLostGrantRequiresNewConsentEvenBeforeBConnects() {
         val log = mutableListOf<VpnRouteEvent>()
-        val link = routes(List(33) { "198.18.${it * 2}.0" to 24 })
-        VpnEgressMonitor(cm, vpn.networkHandle, log::add).use { source ->
+        val link = halves()
+        VpnEgressMonitor(cm, vpn.networkHandle, log::add, outer = Outer("live")).use { source ->
             available(link = link)
             callback.onLost(vpn)
-            assertEquals("A · VPN CHECK · NETWORK_LOST\nIPv4 33 · PARTIAL · OUTSIDE 0", source.diagnostics())
+            assertEquals("A · VPN CHECK · NETWORK_LOST\nIPv4 2 · FULL · OUTSIDE 0", source.diagnostics())
             assertNull(source.status()?.candidate)
             available(link = link)
             source.assertBlocked()

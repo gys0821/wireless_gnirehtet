@@ -35,8 +35,18 @@ class VpnReapprovalUiTest {
 
     private val approval = Approval()
     private val main get() = shadowOf(Looper.getMainLooper())
-    private val controller = Robolectric.buildActivity(DiagnosticsActivity::class.java)
-    private val screen get() = controller.get()
+    private val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java)
+    private var diagnostics: org.robolectric.android.controller.ActivityController<DiagnosticsActivity>? = null
+    private val screen get() = diagnostics?.get() ?: controller.get()
+
+    private fun showDiagnostics() {
+        controller.pause().stop()
+        stopped = true
+        diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+        assertNull(screen.findViewById<View>(R.id.vpn_reapprove))
+        assertNull(screen.findViewById<View>(R.id.vpn_recovery))
+    }
+
     private val status get() = screen.findViewById<TextView>(R.id.vpn_recovery)
     private val button get() = screen.findViewById<Button>(R.id.vpn_reapprove)
     private var stopped = false
@@ -49,9 +59,11 @@ class VpnReapprovalUiTest {
     }
 
     @After fun close() {
+        diagnostics?.pause()?.stop()?.destroy()
         if (!stopped) controller.pause().stop()
         controller.destroy()
         Link.vpnReapproval = null
+        Link.reportProbe = null
         Link.inspect = null
         Link.inspectRoutes = null
         Link.show(R.string.idle)
@@ -80,6 +92,7 @@ class VpnReapprovalUiTest {
 
     @Test @Config(qualifiers = "ko-rKR-w320dp-h640dp-night")
     fun performanceIsLiveOnlyAndNeverInheritsRatesFromThePreviousAttempt() {
+        showDiagnostics()
         val button = screen.findViewById<Button>(R.id.route_performance)
         val details = screen.findViewById<TextView>(R.id.route_performance_details)
         val stats = RouteMetrics()
@@ -136,7 +149,20 @@ class VpnReapprovalUiTest {
         assertTrue(details.text.isEmpty())
     }
 
+    @Test fun sharingTheVpnDoesNotOfferASeparateInternetRequestFromWgni() {
+        Link.reportProbe = { _, _ -> fail("Probe started") }
+        showDiagnostics()
+        val internet = screen.findViewById<View>(R.id.check_internet)
+        assertFalse(internet.isShown)
+        internet.performClick()
+        assertNull(ShadowAlertDialog.getLatestAlertDialog())
+        Link.vpnReapproval = null
+        refresh()
+        assertTrue(internet.isShown)
+    }
+
     @Test fun providerPanelSeparatesTheLiveGrantFromTheTransferSample() {
+        showDiagnostics()
         val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
         val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
         val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
@@ -156,11 +182,11 @@ class VpnReapprovalUiTest {
         assertEquals(screen.getColor(R.color.status_warn), vpn.currentTextColor)
         assertTrue(direct.text.contains(screen.getString(R.string.diag_app_ready)))
         assertEquals(screen.getColor(R.color.focus), direct.currentTextColor)
-        assertEquals(View.GONE, button.visibility)
     }
 
     @Test @Config(qualifiers = "ko-rKR-w320dp-h640dp")
     fun receiverSeesSeparateRoutesWithoutProviderControlsAndOrdinaryConnectionsHideThePanel() {
+        showDiagnostics()
         val panel = screen.findViewById<View>(R.id.vpn_diagnostics)
         val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
         Link.show(R.string.active, false)
@@ -173,8 +199,6 @@ class VpnReapprovalUiTest {
         assertTrue(screen.findViewById<TextView>(R.id.vpn_diagnostics_title).text.contains(
             screen.getString(R.string.receiver)))
         assertEquals(screen.getString(R.string.vpn_diag_receiver_blocked), note.text.toString())
-        assertEquals(View.GONE, status.visibility)
-        assertEquals(View.GONE, button.visibility)
         val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
         val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
         assertTrue(direct.width > 0 && direct.right < vpn.left)
@@ -283,7 +307,7 @@ class VpnReapprovalUiTest {
         assertTrue(approval.calls.isEmpty())
     }
 
-    @Test fun leavingDiagnosticsDismissesTheDialogAndInvalidatesItsCallback() {
+    @Test fun leavingVpnSettingsDismissesTheDialogAndInvalidatesItsCallback() {
         val old = prompt()
         controller.pause().stop()
         stopped = true

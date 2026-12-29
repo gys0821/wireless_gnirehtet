@@ -28,8 +28,8 @@ internal class AppRouteStore(context: Context) {
 
     fun providerAllowed() = prefs.all[PROVIDER] == true
 
-    // This preference only preselects a checkbox. No VPN grant, identity or
-    // session choice is restored from disk. Malformed settings opt out.
+    // A session still requires explicit approval of the current network.
+    // A stored preference cannot grant access. Malformed settings opt out.
     fun automaticDefault(): Boolean = prefs.all.let { AUTO_DEFAULT !in it || it[AUTO_DEFAULT] == true }
 
     fun setAutomaticDefault(enabled: Boolean) {
