@@ -1,6 +1,9 @@
 package io.github.gys0821.wgni
 
 import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
 import android.os.Looper
 import android.view.View
 import android.widget.Button
@@ -17,6 +20,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowVpnService
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ko-w320dp-h640dp-night")
@@ -76,6 +81,91 @@ class ReceiverVpnUiTest {
             assertFalse(store.providerAllowed())
         } finally {
             panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun idleActivationSurvivesBackAndRecreationWithoutSavingSpeculativeRules() {
+        val before = saved(false)
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val screen = panel.get()
+            screen.findViewById<View>(R.id.app_routes_disable).performClick()
+            val progress = ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(progress.isShowing)
+            assertTrue(ReceiverVpnToggle.verifying)
+            assertFalse(screen.findViewById<View>(R.id.app_routes_edit).isEnabled)
+            assertEquals(before, store.read())
+            screen.findViewById<View>(R.id.back).performClick()
+            assertFalse(screen.isFinishing)
+            panel.recreate()
+            assertFalse(progress.isShowing)
+            await { !ReceiverVpnToggle.verifying }
+            assertEquals(before.copy(enabled = true), store.read())
+            val toggle = panel.get().findViewById<Button>(R.id.app_routes_disable)
+            assertEquals(panel.get().getString(R.string.app_routes_disable), toggle.text.toString())
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun cancelAndReplacedSessionsRejectQueuedActivationResults() {
+        val before = saved(false)
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val toggle = panel.get().findViewById<Button>(R.id.app_routes_disable)
+            toggle.performClick()
+            val cancel = ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE)
+            cancel.performClick()
+            assertFalse(ReceiverVpnToggle.verifying)
+            assertEquals(before, store.read())
+            toggle.performClick()
+            cancel.performClick()
+            assertTrue(ReceiverVpnToggle.verifying)
+            Link.show(R.string.active, false)
+            Link.show(R.string.idle)
+            main.idle()
+            assertFalse(ReceiverVpnToggle.verifying)
+            assertEquals(before, store.read())
+            toggle.performClick()
+            val replacement = before.copy(rules = emptyList())
+            assertTrue(store.save(replacement))
+            await { !ReceiverVpnToggle.verifying }
+            assertEquals(replacement, store.read())
+        } finally {
+            panel.pause().stop().destroy()
+        }
+    }
+
+    @Test fun anotherHomeScreenCannotStartDirectDuringIdleVerification() {
+        val before = saved(false)
+        prefs.edit().putString("transport", Transport.CODED.name).apply()
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        shadowOf(checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)).apply {
+            setState(BluetoothAdapter.STATE_ON)
+            setIsLeCodedPhySupported(true)
+            setIsLeExtendedAdvertisingSupported(true)
+        }
+        shadowOf(app).grantPermissions(*app.setupPermissions(Transport.CODED, false).toTypedArray())
+        ShadowVpnService.setPrepareResult(null)
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        FixedCodes(app) { key }.save(false, PairCode.generate())
+        val home = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        try {
+            val connect = home.get().findViewById<Button>(R.id.toggle)
+            assertTrue(connect.isEnabled)
+            panel.get().findViewById<View>(R.id.app_routes_disable).performClick()
+            assertTrue(ReceiverVpnToggle.verifying)
+            connect.performClick()
+            assertNull(shadowOf(app).nextStartedService)
+            assertEquals(before, store.read())
+            await { !ReceiverVpnToggle.verifying }
+            assertEquals(before.copy(enabled = true), store.read())
+            connect.performClick()
+            assertNotNull(shadowOf(app).nextStartedService)
+        } finally {
+            panel.pause().stop().destroy()
+            home.pause().stop().destroy()
         }
     }
 

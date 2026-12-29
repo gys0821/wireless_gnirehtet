@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.CheckBox
 import android.widget.TextView
@@ -74,22 +76,71 @@ internal class ReceiverEdit(val saved: AppRouteSelection?) {
 
 // Disabling only changes the routing choice. The app list stays on B.
 internal class ReceiverVpnToggle(private val screen: WgniActivity, private val redraw: () -> Unit) {
+    // Keep only the edit in memory while Android recreates the UI. All
+    // ticket checks and commits run on the main thread.
+    companion object {
+        private var activation: ReceiverEdit? = null
+        val verifying get() = activation != null
+
+        private fun verify(app: Context, edit: ReceiverEdit, selection: AppRouteSelection) {
+            activation = edit
+            val main = Handler(Looper.getMainLooper())
+            thread(name = "WGNI VPN selection") {
+                val valid = runCatching { AppRouteResolver(app).resolve(selection) != null }.getOrDefault(false)
+                main.post {
+                    if (activation !== edit) return@post
+                    activation = null
+                    val receiver = !app.getSharedPreferences("choices", Context.MODE_PRIVATE).getBoolean("host", true)
+                    if (receiver && edit.current && (!valid || !edit.save(AppRouteStore(app), selection))) {
+                        Toast.makeText(AppLanguage.localized(app), R.string.app_routes_apply_failed, Toast.LENGTH_LONG).show()
+                    }
+                    Link.listener?.invoke()
+                }
+            }
+        }
+    }
+
     private val store by lazy { AppRouteStore(screen) }
     private var confirmation: AlertDialog? = null
     private var pending: ReceiverEdit? = null
+    private var progress: AlertDialog? = null
+
+    private fun showProgress(edit: ReceiverEdit?) {
+        if (edit == null) {
+            progress?.dismiss()
+            progress = null
+        } else if (progress == null && !screen.isFinishing && !screen.isDestroyed) {
+            val dialog = AlertDialog.Builder(screen)
+                .setTitle(R.string.app_route_verifying)
+                .setMessage(R.string.vpn_activation_pending)
+                .setCancelable(false)
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            progress = dialog
+            // Detach the ticket in this click, before a queued result can apply.
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                if (dialog === progress && activation === edit) {
+                    activation = null
+                    redraw()
+                }
+            }
+        }
+    }
 
     fun render(button: TextView, selection: AppRouteSelection?) {
         pending?.let { if (!it.current || selection != it.saved) dismiss() }
+        activation?.let { if (!it.current || selection != it.saved) activation = null }
+        showProgress(activation)
         val turnOn = selection?.enabled == false
         button.visibility = if (selection?.enabled == false && selection.rules.isEmpty()) View.GONE else View.VISIBLE
-        button.isEnabled = Link.canEditReceiverRoutes && pending == null
+        button.isEnabled = Link.canEditReceiverRoutes && pending == null && !verifying
         button.setText(when {
-            turnOn && pending != null -> R.string.app_route_verifying
+            turnOn && verifying -> R.string.app_route_verifying
             turnOn -> R.string.app_routes_enable
             else -> R.string.app_routes_disable
         })
         button.setOnClickListener {
-            if (pending != null || !Link.canEditReceiverRoutes || screen.isFinishing || screen.isDestroyed)
+            if (verifying || pending != null || !Link.canEditReceiverRoutes || screen.isFinishing || screen.isDestroyed)
                 return@setOnClickListener
             if (store.readForDisplay() != selection) return@setOnClickListener redraw()
             val edit = ReceiverEdit(selection)
@@ -103,13 +154,9 @@ internal class ReceiverVpnToggle(private val screen: WgniActivity, private val r
         // Live changes are verified again by the service against the current
         // packages. With no service, verify before enabling a saved list.
         if (Link.receiverRoutes != null) return complete(edit, selection)
+        pending = null
+        verify(screen.applicationContext, edit, selection)
         redraw()
-        thread(name = "WGNI VPN selection") {
-            val valid = runCatching {
-                AppRouteResolver(screen.applicationContext).resolve(selection) != null
-            }.getOrDefault(false)
-            screen.runOnUiThread { complete(edit, selection.takeIf { valid }) }
-        }
     }
 
     private fun confirmOff(edit: ReceiverEdit) {
@@ -141,6 +188,7 @@ internal class ReceiverVpnToggle(private val screen: WgniActivity, private val r
     }
 
     fun dismiss() {
+        showProgress(null)
         val dialog = confirmation
         pending = null
         confirmation = null
@@ -167,7 +215,7 @@ class VpnSettingsActivity : WgniActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         showScreen(R.layout.vpn_settings)
-        view(R.id.back).setOnClickListener { finish() }
+        view(R.id.back).setOnClickListener { if (provider || !ReceiverVpnToggle.verifying) finish() }
         view(R.id.app_routes_allow).setOnClickListener {
             if (provider && Link.canEditAppRoutes) store.setProviderAllowed((it as CheckBox).isChecked)
             render()
@@ -182,7 +230,8 @@ class VpnSettingsActivity : WgniActivity() {
         reapprove.setOnClickListener { confirmVpn() }
         bridge.bind()
         view(R.id.app_routes_edit).setOnClickListener {
-            if (!provider && Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
+            if (!provider && !ReceiverVpnToggle.verifying && Link.canEditReceiverRoutes)
+                startActivity(Intent(this, AppRouteActivity::class.java))
         }
     }
 
@@ -231,8 +280,8 @@ class VpnSettingsActivity : WgniActivity() {
             view(R.id.vpn_auto_default).isEnabled = false
             val selection = store.readForDisplay()
             text(R.id.app_routes_summary).showReceiverVpn(selection)
-            view(R.id.app_routes_edit).isEnabled = receiverEditable
             receiverToggle.render(text(R.id.app_routes_disable), selection)
+            view(R.id.app_routes_edit).isEnabled = receiverEditable && !ReceiverVpnToggle.verifying
             return
         }
         receiverToggle.dismiss()
@@ -275,9 +324,12 @@ class VpnSettingsActivity : WgniActivity() {
         val state = owner?.status()
         if (confirmation?.matches(owner, state) == false) dismissVpn()
         val automatic = owner?.automatic == true
-        text(R.id.live_summary).showText(if (owner != null) Link.inspectRoutes?.invoke() else null)
+        val summary = if (owner != null) Link.inspectRoutes?.invoke() else null
+        text(R.id.live_summary).apply {
+            if (text.toString() != summary.orEmpty()) showText(summary)
+        }
         bridge.render()
-        if (Link.provider == true) reapprove.postDelayed(live, 1000)
+        if (owner != null) reapprove.postDelayed(live, 1000)
         val message = when {
             state == null && automatic -> getString(R.string.vpn_auto_active)
             state == null -> null
@@ -316,11 +368,6 @@ class VpnSettingsActivity : WgniActivity() {
         confirmation = Confirmation(owner, state, prompt)
         prompt.setOnDismissListener { if (confirmation?.dialog === prompt) confirmation = null }
         prompt.show()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && active) bridge.onFocus()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

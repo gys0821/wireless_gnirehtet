@@ -590,6 +590,10 @@ class MainActivity : WgniActivity() {
     }
 
     private fun dispatchLink(intent: Intent) {
+        if (BuildConfig.APP_ROUTES && !host && ReceiverVpnToggle.verifying) {
+            Toast.makeText(this, R.string.app_route_verifying, Toast.LENGTH_SHORT).show()
+            return
+        }
         try {
             if (BuildConfig.APP_ROUTES) Link.reserveAppRoutes()
             startForegroundService(intent)

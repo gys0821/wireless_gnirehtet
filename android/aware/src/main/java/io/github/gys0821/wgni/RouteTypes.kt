@@ -48,6 +48,8 @@ internal sealed interface VpnRouteEvent {
 internal interface SharedVpnProvider {
     fun pairingCode(): String
     fun installed(): Boolean
+    // Live reads must never need disk or package-manager I/O.
+    fun liveStatus(): String?
     fun status(): String
 }
 

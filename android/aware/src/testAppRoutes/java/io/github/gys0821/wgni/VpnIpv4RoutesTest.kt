@@ -33,6 +33,20 @@ class VpnIpv4RoutesTest {
         assertFalse(full.coversDestination(packet(1).apply { this[0] = 0x60 }))
     }
 
+    @Test fun fullCoverageStillRequiresAnIpv4HeaderWithoutOptions() {
+        val both = VpnIpv4Routes.from(listOf(IpPrefix(address(0), 1), IpPrefix(address(Int.MIN_VALUE), 1)))
+        assertTrue(both.full)
+        for (ip in listOf(0, Int.MAX_VALUE, Int.MIN_VALUE, -1)) {
+            val data = packet(ip)
+            assertTrue(both.coversDestination(data))
+            assertFalse(both.coversDestination(data.copyOf(19)))
+            for (first in listOf(0x44, 0x46, 0x60)) {
+                data[0] = first.toByte()
+                assertFalse(both.coversDestination(data))
+            }
+        }
+    }
+
     @Test fun mergedLookupMatchesIndividualAndroidPrefixes() {
         val random = Random(33)
         val prefixes = (1..33).map { IpPrefix(address(random.nextInt()), random.nextInt(4, 33)) }

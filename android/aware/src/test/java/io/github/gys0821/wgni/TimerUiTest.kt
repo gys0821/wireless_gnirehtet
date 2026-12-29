@@ -132,6 +132,29 @@ class TimerUiTest {
         }
     }
 
+    @Test fun bridgeUsesOneShotInstructionsAndKeepsTheOriginalRelayMode() {
+        if (!BuildConfig.APP_ROUTES) return
+        val store = AppRouteStore(app)
+        store.setProviderAllowed(true)
+        tap(R.id.timer_setup_toggle)
+        val command = activity.findViewById<TextView>(R.id.timer_setup_command)
+        val instructions = activity.findViewById<TextView>(R.id.timer_instructions)
+        val modes = activity.findViewById<View>(R.id.timer_modes)
+        assertTrue(command.isShown)
+        assertTrue(command.text.endsWith(" --timer-openvpn"))
+        assertEquals(activity.getString(R.string.timer_bridge_setup), instructions.text.toString())
+        assertFalse(modes.isShown)
+        assertFalse(activity.getString(R.string.timer_relay_error).contains("--managed"))
+        auto.performClick()
+        assertTrue(command.text.endsWith(" --setup-auto"))
+        auto.performClick()
+        assertTrue(command.text.endsWith(" --timer-openvpn"))
+        store.setProviderAllowed(false)
+        Link.listener?.invoke()
+        assertEquals(app.getString(R.string.timer_command), command.text.toString())
+        assertTrue(modes.isShown)
+    }
+
     @Test fun automaticLaunchRequiresExplicitConsentEvenWithConfirmedManagedPin() {
         val settings = RelaySettings(app)
         codes.savePin("00012345")

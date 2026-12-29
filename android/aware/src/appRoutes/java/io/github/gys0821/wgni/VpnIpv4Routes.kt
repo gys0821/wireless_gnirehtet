@@ -6,12 +6,15 @@ import android.net.IpPrefix
 // compare equal, including overlapping entries and two complementary /1s.
 @ConsistentCopyVisibility
 internal data class VpnIpv4Routes private constructor(private val ranges: List<LongRange>) {
-    val full get() = ranges.size == 1 && ranges[0] == 0L..0xffff_ffffL
+    val full = ranges.size == 1 && ranges[0].first == 0L && ranges[0].last == 0xffff_ffffL
 
     // Only immutable packet bytes enter the relay. Never create a socket for
     // a hole in a split route table, even if the OS has a physical default.
     fun coversDestination(packet: ByteArray): Boolean {
         if (packet.size < 20 || packet[0] != 0x45.toByte()) return false
+        // Complete coverage is mandatory for the bridge. Keep the header
+        // gate for every packet, and retain range lookup for split tables.
+        if (full) return true
         val target = ipv4(packet, 16)
         var lo = 0
         var hi = ranges.lastIndex

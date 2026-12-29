@@ -23,6 +23,9 @@ from nord_profile import SERVER_PORTS, convert
 HOST = "127.0.0.1"
 CONTROL = 31419
 PORT = 31420
+READ_TIMEOUT = 150
+WRITE_TIMEOUT = 30
+CLOSE_TIMEOUT = 2
 # Keep preview credentials and bridge shutdown tickets separate. The regular
 # Termux relay also stores its PIN and launch mode in the parent directory.
 ROOT = Path.home() / ".config" / "wgni" / "openvpn"
@@ -123,18 +126,42 @@ class Bridge:
             writer.close()
 
     async def pump(self, src, dst, outbound):
-        while True:
-            data = await asyncio.wait_for(src.read(65536), 150)
-            if not data:
-                return
-            dst.write(data)
-            await asyncio.wait_for(dst.drain(), 30)
-            if outbound:
-                self.sent += len(data)
+        # Keep one idle watchdog per direction instead of scheduling and
+        # cancelling two timers for every chunk of a busy TCP stream.
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+        deadline = loop.time() + READ_TIMEOUT
+
+        def check_idle():
+            nonlocal watchdog
+            if loop.time() >= deadline:
+                task.cancel()
             else:
-                self.received += len(data)
-                self.active = True
-                self.state = "UP"
+                watchdog = loop.call_at(deadline, check_idle)
+
+        watchdog = loop.call_at(deadline, check_idle)
+        try:
+            while True:
+                data = await src.read(65536)
+                if not data:
+                    return
+                dst.write(data)
+                # An empty TCP transport buffer cannot be flow-controlled.
+                # Still drain to detect a closed transport on the fast path.
+                if dst.transport.get_write_buffer_size():
+                    deadline = loop.time() + WRITE_TIMEOUT
+                    await asyncio.wait_for(dst.drain(), WRITE_TIMEOUT)
+                else:
+                    await dst.drain()
+                deadline = loop.time() + READ_TIMEOUT
+                if outbound:
+                    self.sent += len(data)
+                else:
+                    self.received += len(data)
+                    self.active = True
+                    self.state = "UP"
+        finally:
+            watchdog.cancel()
 
     async def tunnel(self, reader, writer):
         self.pending += 1
@@ -170,20 +197,37 @@ class Bridge:
             asyncio.open_connection(self.remote, self.remote_port, family=socket.AF_INET), 15)
         self.epoch = secrets.token_hex(16)
         tasks = []
+        graceful = False
         try:
             out.write(first)
             await asyncio.wait_for(out.drain(), 10)
             self.sent += len(first)
             tasks = [asyncio.create_task(self.pump(reader, out, True)),
                      asyncio.create_task(self.pump(upstream, writer, False))]
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            # wait() returns normally even on watchdog cancellation or a
+            # failed drain. Only an orderly EOF may flush the last bytes.
+            graceful = all(not t.cancelled() and t.exception() is None for t in done)
         finally:
             self.active = False
             self.state = "WAIT"
-            out.close()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # Retire the upstream before releasing busy. Never let an old
+            # queue keep flushing behind the replacement OpenVPN stream.
+            if graceful:
+                out.close()
+            else:
+                out.transport.abort()
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if graceful:
+                    await asyncio.wait_for(out.wait_closed(), CLOSE_TIMEOUT)
+            except IO_ERRORS:
+                out.transport.abort()
+            except asyncio.CancelledError:
+                out.transport.abort()
+                raise
 
 
 def atomic_write(path, data):
@@ -252,8 +296,30 @@ async def run(bridge):
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    async with await asyncio.start_server(bridge.control, HOST, CONTROL, limit=256, backlog=8), \
-            await asyncio.start_server(bridge.tunnel, HOST, PORT, limit=8192, backlog=8):
+    # Server.close() closes listeners only. In Python 3.12+ wait_closed()
+    # then waits for every accepted socket, including a live VPN or a client
+    # that never finished the initial request. Retire those sessions first.
+    clients = {}
+
+    def track(handler):
+        async def connected(reader, writer):
+            if stop.is_set():
+                writer.transport.abort()
+                return
+            task = asyncio.current_task()
+            clients[task] = writer
+            try:
+                await handler(reader, writer)
+                # Keep a stalled close visible to shutdown until it completes.
+                await asyncio.wait_for(writer.wait_closed(), CLOSE_TIMEOUT)
+            except IO_ERRORS:
+                writer.transport.abort()
+            finally:
+                clients.pop(task, None)
+        return connected
+
+    async with await asyncio.start_server(track(bridge.control), HOST, CONTROL, limit=256, backlog=8) as control, \
+            await asyncio.start_server(track(bridge.tunnel), HOST, PORT, limit=8192, backlog=8) as tunnel:
         token = secrets.token_hex(16)
         # Always publish a new inode. A managed relay may still hold the
         # previous session open and signal it by truncating that old file.
@@ -275,6 +341,13 @@ async def run(bridge):
                 except asyncio.TimeoutError:
                     pass
         finally:
+            stop.set()
+            control.close()
+            tunnel.close()
+            for task, writer in clients.items():
+                writer.transport.abort()
+                task.cancel()
+            await asyncio.gather(*clients, return_exceptions=True)
             with contextlib.suppress(FileNotFoundError):
                 TICKET.unlink()
 

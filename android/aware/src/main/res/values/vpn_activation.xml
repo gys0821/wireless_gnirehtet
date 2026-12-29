@@ -1,0 +1,3 @@
+<resources>
+    <string name="vpn_activation_pending">Wait for verification before connecting. If you cancel, per-app VPN stays off and all apps can use the regular connection.</string>
+</resources>

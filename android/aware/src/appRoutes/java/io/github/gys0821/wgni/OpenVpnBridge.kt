@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicReference
@@ -77,8 +78,10 @@ internal class OpenVpnProvider(private val context: Context) : VpnProviderBacken
         return tunnel
     }
 
+    override fun liveStatus() = live.get()?.status
+
     @Synchronized override fun status(): String {
-        live.get()?.let { return it.status }
+        liveStatus()?.let { return it }
         return try {
             if (readKey() == null) "NOT_PAIRED" else "PAIRED"
         } catch (_: Exception) {
@@ -92,10 +95,20 @@ internal class OpenVpnProvider(private val context: Context) : VpnProviderBacken
 internal class BridgeProbe(private val key: ByteArray, private val port: Int = 31419) : Closeable {
     data class Sample(val state: String, val epoch: String, val sent: Long, val received: Long)
 
-    private fun sign(text: String): String = Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(key, "HmacSHA256"))
-        doFinal(text.toByteArray(Charsets.US_ASCII)).hex()
+    private companion object {
+        const val MAX_LINE = 220
+        const val READ_TIMEOUT = 700
+        const val DEADLINE_MS = 1500L
+        val EPOCH = Regex("[0-9a-f]{32}")
     }
+
+    // The active-socket guard serializes access. doFinal resets the MAC for
+    // the next message. Reuse only per probe, never across pairing keys.
+    private val signer by lazy {
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
+    }
+    private fun sign(text: String) = signer.doFinal(text.toByteArray(Charsets.US_ASCII)).hex()
+    private val response = ByteArray(MAX_LINE + 1)
 
     private val active = AtomicReference<Socket?>()
     @Volatile private var closed = false
@@ -116,31 +129,50 @@ internal class BridgeProbe(private val key: ByteArray, private val port: Int = 3
         }
     }
 
+    // Replies fit in a single small buffer. Bound a fragmented reply by a
+    // single elapsed-time deadline, including connect, write and suspension.
+    private fun readLine(socket: Socket, deadline: Long): String {
+        val input = socket.getInputStream()
+        var offset = 0
+        var timeout = 0
+        while (offset < response.size) {
+            val left = deadline - SystemClock.elapsedRealtime()
+            if (left <= 0L) throw SocketTimeoutException()
+            val limit = minOf(READ_TIMEOUT, left.toInt())
+            if (timeout != limit) {
+                socket.soTimeout = limit
+                timeout = limit
+            }
+            val n = input.read(response, offset, response.size - offset)
+            if (SystemClock.elapsedRealtime() >= deadline) throw SocketTimeoutException()
+            if (n <= 0) throw SecurityException()
+            for (i in offset until offset + n) {
+                val ch = response[i].toInt()
+                if (ch == 10) return String(response, 0, i, Charsets.US_ASCII)
+                if (ch !in 32..126) throw SecurityException()
+            }
+            offset += n
+        }
+        throw SecurityException()
+    }
+
     private fun receive(socket: Socket): Sample {
         val challenge = "WG1 " + ByteArray(16).also(rng::nextBytes).hex()
-        val start = SystemClock.elapsedRealtime()
+        val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
         socket.connect(InetSocketAddress("127.0.0.1", port), 650)
-        socket.soTimeout = 700
         socket.getOutputStream().write(("$challenge ${sign(challenge)}\n").toByteArray(Charsets.US_ASCII))
-        val input = socket.getInputStream().buffered()
-        val line = StringBuilder()
-        while (true) {
-            val ch = input.read()
-            if (SystemClock.elapsedRealtime() - start > 1500) throw IOException()
-            if (ch == 10) break
-            if (ch !in 32..126 || line.length >= 220) throw SecurityException()
-            line.append(ch.toChar())
-        }
-        val body = line.toString().substringBeforeLast(' ')
-        val signature = line.toString().substringAfterLast(' ')
+        val line = readLine(socket, deadline)
+        val body = line.substringBeforeLast(' ')
+        val signature = line.substringAfterLast(' ')
         if (!body.startsWith("$challenge ") ||
             !MessageDigest.isEqual(signature.toByteArray(), sign(body).toByteArray())) throw SecurityException()
         val parts = body.split(' ')
-        require(parts.size == 6 && parts[2] in setOf("UP", "WAIT", "DIAL"))
-        require(parts[3].matches(Regex("[0-9a-f]{32}")))
+        require(parts.size == 6 && (parts[2] == "UP" || parts[2] == "WAIT" || parts[2] == "DIAL"))
+        require(EPOCH.matches(parts[3]))
         val value = Sample(parts[2], parts[3], parts[4].toLong(), parts[5].toLong())
         require(value.sent >= 0 && value.received >= 0)
         if (value.state == "UP") require(value.epoch.any { it != '0' } && value.received > 0 && value.sent > 0)
+        if (SystemClock.elapsedRealtime() >= deadline) throw SocketTimeoutException()
         return value
     }
 }
@@ -196,8 +228,9 @@ internal class OpenVpnTunnel(
     // AOSP often redacts the owner for every caller other than the VPN app.
     // Keep the approved Network + IPv4 scope checks in either case.
     override fun matchesOwner(uid: Int): Boolean {
-        ownerMismatch = this.uid == null || (uid != -1 && uid != this.uid)
-        return !ownerMismatch
+        val matches = this.uid != null && (uid == -1 || uid == this.uid)
+        ownerMismatch = !matches
+        return matches
     }
     override fun fresh() = !closed && continuity.fresh(SystemClock.elapsedRealtime())
 

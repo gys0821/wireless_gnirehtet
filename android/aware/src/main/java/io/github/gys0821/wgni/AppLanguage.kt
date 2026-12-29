@@ -72,6 +72,11 @@ abstract class WgniActivity : Activity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && BuildConfig.APP_ROUTES) OpenVpnClipboard.onFocus(this)
+    }
+
     protected fun showScreen(layout: Int) {
         setContentView(layout)
         val root = findViewById<View>(R.id.root)

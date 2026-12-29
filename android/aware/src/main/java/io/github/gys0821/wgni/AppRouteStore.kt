@@ -26,11 +26,18 @@ internal class AppRouteStore(context: Context) {
         val digest = Regex("[a-f0-9]{64}")
     }
 
-    fun providerAllowed() = prefs.all[PROVIDER] == true
+    // Do not clone the entire preferences map on each status refresh.
+    private fun flag(key: String, default: Boolean) = try {
+        prefs.getBoolean(key, default)
+    } catch (_: ClassCastException) {
+        false
+    }
+
+    fun providerAllowed() = flag(PROVIDER, false)
 
     // A session still requires explicit approval of the current network.
     // A stored preference cannot grant access. Malformed settings opt out.
-    fun automaticDefault(): Boolean = prefs.all.let { AUTO_DEFAULT !in it || it[AUTO_DEFAULT] == true }
+    fun automaticDefault() = flag(AUTO_DEFAULT, true)
 
     fun setAutomaticDefault(enabled: Boolean) {
         if (Link.canEditAppRoutes && providerAllowed()) {
@@ -60,9 +67,9 @@ internal class AppRouteStore(context: Context) {
     // Only an absent setting means a new installation. Do not interpret a
     // corrupt or unsupported policy as consent to send everything directly.
     fun read(): AppRouteSelection {
-        val raw = prefs.all[RECEIVER] ?: return AppRouteSelection()
         try {
-            val data = JSONObject(raw as String)
+            val raw = prefs.getString(RECEIVER, null) ?: return AppRouteSelection()
+            val data = JSONObject(raw)
             val array = data.getJSONArray("rules")
             val rules = List(array.length()) { index ->
                 val row = array.getJSONObject(index)

@@ -15,6 +15,7 @@
     <string name="timer_help">대기 시간도 포함됩니다. 공유 중 시간을 바꾸거나 타이머를 끌 수 있습니다.</string>
     <string name="timer_duration">공유 시간(분)</string>
     <string name="timer_range">1~1440분</string>
+    <string name="timer_bridge_setup">Termux 중계를 시작하고 OpenVPN을 연결한 뒤 공유할 때마다 아래 명령을 실행하세요. PIN 설정 요청이 나오면 릴레이 PIN을 정하고 여기에 같은 PIN을 입력하세요. 공유가 끝나면 릴레이와 PIN 인증 당시 실행 중이던 중계가 종료됩니다. 기존 실행 방식은 유지됩니다.</string>
     <string name="timer_setup">A의 Termux에서 처음 한 번 <tt>pkg install python</tt>으로 Python을 설치하세요. 공유를 시작할 때마다 아래 명령을 실행하세요. 처음에는 Enter로 앱 제어를 선택하고 PIN을 정한 뒤 여기에 입력하고 ‘연결 허용’을 누르세요. 타이머가 꺼져 있어도 공유를 끝내면 릴레이가 종료됩니다.</string>
     <string name="timer_pin_label">릴레이 PIN</string>
     <string name="timer_pin_hint">Termux에서 설정한 숫자 8자리</string>
@@ -37,7 +38,7 @@
     <string name="timer_notification">타이머 사용 중 · 공유가 끝나면 릴레이도 종료됩니다.</string>
     <string name="timer_invalid">릴레이 PIN과 타이머 설정을 확인하세요.</string>
     <string name="timer_alarm_error">타이머를 설정할 수 없습니다. WGNI Aware의 ‘알람 및 리마인더’ 권한을 허용하고 다시 시도하세요.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">A의 릴레이 PIN을 확인하세요. 자동 실행을 껐다면 Termux에서 relay.sh --managed를 실행한 뒤 다시 시도하세요.</string>
+    <string name="timer_relay_error">A의 릴레이 PIN을 확인하세요. 자동 실행을 껐다면 릴레이 설정에 표시된 명령을 Termux에서 실행한 뒤 다시 시도하세요.</string>
     <string name="timer_relay_lost">릴레이와 연결이 끊겼습니다. 자동 실행을 껐다면 A의 Termux에서 릴레이를 다시 실행하세요. ‘연결 허용’을 다시 누르세요.</string>
     <string name="timer_expired">설정한 시간이 지나 공유가 종료되었습니다.</string>
 </resources>

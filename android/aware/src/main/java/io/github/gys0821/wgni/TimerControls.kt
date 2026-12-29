@@ -24,6 +24,7 @@ internal class TimerControls(
 ) {
     private val controls = activity.findViewById<View>(R.id.timer_controls)
     private val settings = RelaySettings(activity)
+    private val routes by lazy { AppRouteStore(activity) }
     private val setupToggle = activity.findViewById<Button>(R.id.timer_setup_toggle)
     private val mode = activity.findViewById<Button>(R.id.timer_mode)
     private var expanded = false
@@ -182,14 +183,19 @@ internal class TimerControls(
             renderMode(saved)
             val automatic = settings.autoStart
             auto.isChecked = automatic
-            instructions.setText(if (automatic) R.string.timer_auto_setup else R.string.timer_setup)
+            val bridge = !automatic && BuildConfig.APP_ROUTES && routes.providerAllowed()
+            instructions.setText(when {
+                automatic -> R.string.timer_auto_setup
+                bridge -> R.string.timer_bridge_setup
+                else -> R.string.timer_setup
+            })
             command.setText(when {
                 automatic -> R.string.timer_auto_command
-                BuildConfig.APP_ROUTES && AppRouteStore(activity).providerAllowed() -> R.string.timer_bridge_command
+                bridge -> R.string.timer_bridge_command
                 else -> R.string.timer_command
             })
             autoWarning.show(automatic)
-            modes.show(!automatic)
+            modes.show(!automatic && !bridge)
             pin.setHint(if (saved) R.string.timer_pin_saved else R.string.timer_pin_hint)
             forget.show(saved)
             setupToggle.isSelected = expanded

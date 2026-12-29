@@ -364,7 +364,7 @@ asyncio.run(serve())
             // previously admitted tuple and a fresh tuple must be filtered.
             callback.onLinkPropertiesChanged(vpn, routes(partial = true))
             assertEquals(false, states.poll(3, SECONDS))
-            assertTrue(previous.isClosed)
+            assertWithdrawn(registry, previous)
             shadowOf(Looper.getMainLooper()).idleFor(30, SECONDS)
             assertNull(registry.vpnReapproval!!.status()?.candidate)
             for (src in listOf(selected, fresh)) {
@@ -405,9 +405,7 @@ asyncio.run(serve())
         assertTrue(report.contains("NETWORK_LOST"))
         assertTrue(report.contains("IPv4 2 · FULL · OUTSIDE 0"))
         if (!automatic) assertNull(checkNotNull(recovery.status()).candidate)
-        val deadline = System.nanoTime() + SECONDS.toNanos(3)
-        while (!old.isClosed && System.nanoTime() < deadline) Thread.sleep(2)
-        assertTrue(old.isClosed)
+        assertWithdrawn(registry, old)
 
         var drops = 0L
         fun blocked(src: Int) {
@@ -460,6 +458,17 @@ asyncio.run(serve())
         assertTrue(states.isEmpty())
     }
 
+    private fun assertWithdrawn(registry: RouteRegistry, socket: DatagramSocket) {
+        // Revocation is synchronous. VpnRelay.close() deliberately leaves
+        // channel cleanup to the selector worker so it never stalls Direct.
+        val grant = checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY)))
+            .single { it.key == APP_VPN_KEY }
+        assertNull(registry.source(grant).capture())
+        val deadline = System.nanoTime() + SECONDS.toNanos(3)
+        while (!socket.isClosed && System.nanoTime() < deadline) Thread.sleep(2)
+        assertTrue("The retired UDP flow must close", socket.isClosed)
+    }
+
     private fun outerLoss(method: Transport) {
         medium = method
         val bridge = outer
@@ -467,7 +476,7 @@ asyncio.run(serve())
             val live = covered(echo, selected, bound)
             bridge.change(null)
             assertEquals(false, states.poll(3, SECONDS))
-            assertTrue(live.isClosed)
+            assertWithdrawn(registry, live)
             shadowOf(Looper.getMainLooper()).idleFor(45, SECONDS)
             assertNull(registry.vpnReapproval!!.status()?.candidate)
             tun.send(packet(echo.localAddress, echo.localPort, selected, Random.nextBytes(16)))
@@ -483,7 +492,7 @@ asyncio.run(serve())
             // Same Android network and interface, a different external stream.
             bridge.change("third")
             assertEquals(false, states.poll(3, SECONDS))
-            assertTrue(replacement.isClosed)
+            assertWithdrawn(registry, replacement)
             ordinary(relay)
         }
     }

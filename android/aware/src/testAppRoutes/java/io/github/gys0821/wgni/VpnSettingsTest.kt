@@ -267,6 +267,16 @@ class VpnSettingsTest {
         home.pause().stop().destroy()
     }
 
+    private fun await(condition: () -> Boolean) {
+        val main = shadowOf(Looper.getMainLooper())
+        repeat(600) {
+            main.idle()
+            if (condition()) return
+            Thread.sleep(5)
+        }
+        fail("Timed out waiting for asynchronous setup")
+    }
+
     @Test fun pairingIsExplicitAndClearOnlyRemovesOurOwnClipOnReturn() {
         val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         val screen = controller.get()
@@ -291,6 +301,7 @@ class VpnSettingsTest {
         assertFalse(clipboard.hasPrimaryClip())
         Link.show(R.string.idle)
         accept(prompt())
+        await { clipboard.hasPrimaryClip() }
         val clip = checkNotNull(clipboard.primaryClip)
         assertTrue(clip.description.extras.getBoolean("android.content.extra.IS_SENSITIVE"))
         assertEquals(64, clip.getItemAt(0).text.length)
@@ -300,12 +311,44 @@ class VpnSettingsTest {
         screen.onWindowFocusChanged(true)
         assertFalse(clipboard.hasPrimaryClip())
         accept(prompt())
+        await { clipboard.hasPrimaryClip() }
         assertEquals(clip.getItemAt(0).text, clipboard.primaryClip!!.getItemAt(0).text)
         controller.pause()
         clipboard.setPrimaryClip(ClipData.newPlainText("Other", "keep me"))
         controller.resume()
         screen.onWindowFocusChanged(true)
         assertEquals("keep me", clipboard.primaryClip!!.getItemAt(0).text)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun rotationKeepsOnlyTheMarkerAndClearsTheOwnedClipOnReturn() {
+        store.setProviderAllowed(true)
+        val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        controller.get().findViewById<View>(R.id.vpn_copy_code).performClick()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        await { clipboard.hasPrimaryClip() }
+        assertFalse(prefs.all.values.contains(clipboard.primaryClip!!.getItemAt(0).text.toString()))
+        controller.recreate()
+        controller.get().onWindowFocusChanged(true)
+        assertFalse(clipboard.hasPrimaryClip())
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun anOldCopyResultCannotReachTheClipboardAfterSharingStarts() {
+        store.setProviderAllowed(true)
+        val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        val provider = checkNotNull((app as AppRoutePlatform).vpnProvider)
+        synchronized(provider) {
+            controller.get().findViewById<View>(R.id.vpn_copy_code).performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            Link.show(R.string.active, true)
+        }
+        await { Thread.getAllStackTraces().keys.none { it.name == "WGNI OpenVPN setup" } }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(clipboard.hasPrimaryClip())
         controller.pause().stop().destroy()
     }
 
@@ -319,10 +362,11 @@ class VpnSettingsTest {
         assertFalse(start.isShown)
         screen.findViewById<View>(R.id.vpn_copy_code).performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        shadowOf(Looper.getMainLooper()).idle()
+        await { start.isShown }
         assertTrue(start.isShown)
         assertNull(shadowOf(app).nextStartedService)
         start.performClick()
+        await { shadowOf(app).peekNextStartedService() != null }
         assertBridgeCommand(checkNotNull(shadowOf(app).nextStartedService))
         Link.show(R.string.active, true)
         assertFalse(start.isShown)
@@ -338,6 +382,7 @@ class VpnSettingsTest {
         checkNotNull((app as AppRoutePlatform).vpnProvider).pairingCode()
         val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         val screen = controller.get()
+        await { screen.findViewById<View>(R.id.vpn_start_bridge).isShown }
         screen.findViewById<View>(R.id.vpn_start_bridge).performClick()
         val request = shadowOf(screen).lastRequestedPermission
         assertEquals(listOf(TermuxRelay.PERMISSION), request.requestedPermissions.toList())

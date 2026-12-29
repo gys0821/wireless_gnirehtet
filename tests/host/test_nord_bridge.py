@@ -204,6 +204,176 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await bounded(client.readexactly(5)), b"\x00\x03\x40ab")
         return client, sender, peer, receiver
 
+    async def test_pump_reuses_its_timeout_and_preserves_every_drain(self):
+        # Keep the stream buffered to measure scheduled work, not wall time
+        # or the host kernel's socket buffer size.
+        data = bytes(range(256)) * 8192
+        source = asyncio.StreamReader()
+        source.feed_data(data)
+        source.feed_eof()
+
+        class Sink:
+            def __init__(self):
+                self.transport = self
+                self.output = bytearray()
+                self.drains = 0
+
+            def get_write_buffer_size(self):
+                return 0
+
+            def write(self, part):
+                self.output.extend(part)
+
+            async def drain(self):
+                self.drains += 1
+
+        sink = Sink()
+        loop = asyncio.get_running_loop()
+        with patch.object(loop, "call_at", wraps=loop.call_at) as timers:
+            await self.bridge.pump(source, sink, True)
+        self.assertEqual(sink.output, data)
+        self.assertEqual(self.bridge.sent, len(data))
+        self.assertEqual(sink.drains, 32)
+        self.assertLessEqual(timers.call_count, 2)
+
+    async def test_pump_bounds_idle_reads_and_backpressured_writes(self):
+        class Blocked:
+            def __init__(self):
+                self.transport = self
+
+            def get_write_buffer_size(self):
+                return 100000
+
+            def write(self, part):
+                pass
+
+            async def drain(self):
+                await asyncio.Event().wait()
+
+        for outbound in (False, True):
+            with self.subTest(outbound=outbound), \
+                    patch.object(nord_bridge, "READ_TIMEOUT", 150 if outbound else .05), \
+                    patch.object(nord_bridge, "WRITE_TIMEOUT", .05):
+                source = asyncio.StreamReader()
+                if outbound:
+                    source.feed_data(b"blocked")
+                task = asyncio.create_task(self.bridge.pump(source, Blocked(), outbound))
+                try:
+                    done, _ = await asyncio.wait([task], timeout=1)
+                    self.assertTrue(done, "Blocked pump did not stop")
+                    self.assertTrue(task.cancelled() or isinstance(task.exception(), asyncio.TimeoutError))
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                self.assertEqual((self.bridge.sent, self.bridge.received), (0, 0))
+                self.assertFalse(self.bridge.active)
+
+    async def test_stalled_upstream_cannot_flush_after_the_next_stream_starts(self):
+        class Upstream:
+            def __init__(self):
+                self.transport = self
+                self.sent = bytearray()
+                self.aborted = False
+                self.closed = False
+
+            def write(self, data):
+                self.sent.extend(data)
+
+            def get_write_buffer_size(self):
+                return len(self.sent) - len(RESET)
+
+            async def drain(self):
+                if self.get_write_buffer_size():
+                    await asyncio.Event().wait()
+
+            def close(self):
+                self.closed = True
+
+            async def wait_closed(self):
+                await asyncio.Event().wait()
+
+            def abort(self):
+                self.aborted = True
+
+        for eof in (False, True):
+            with self.subTest(eof=eof):
+                out = Upstream()
+                client, sender = await self.connect(self.tunnel)
+                with patch.object(asyncio, "open_connection", return_value=(asyncio.StreamReader(), out)), \
+                        patch.object(nord_bridge, "WRITE_TIMEOUT", .05), \
+                        patch.object(nord_bridge, "CLOSE_TIMEOUT", .05):
+                    if eof:
+                        # Drain was below the high water mark but queued bytes
+                        # prevent a graceful close from finishing.
+                        async def below_limit():
+                            pass
+                        out.drain = below_limit
+                    sender.write(self.request + RESET + b"pending")
+                    if eof:
+                        sender.write_eof()
+                    self.assertIn(b" 200 ", await bounded(client.readuntil(b"\r\n\r\n")))
+                    self.assertEqual(await until_closed(client), b"")
+                self.assertEqual(out.sent, RESET + b"pending")
+                self.assertTrue(out.aborted)
+                self.assertEqual(out.closed, eof)
+                self.assertFalse(self.bridge.active or self.bridge.busy)
+                self.assertEqual(self.bridge.state, "WAIT")
+        await self.establish()
+        self.assertEqual((await self.status())[0], b"UP")
+
+    async def test_managed_stop_closes_live_stream_and_partial_clients_before_return(self):
+        # Python 3.12+ waits for accepted streams on server shutdown. Exercise
+        # a live OpenVPN session and incomplete control/proxy requests together.
+        ports = {}
+        start_server = asyncio.start_server
+        async def ephemeral(handler, host, port, **options):
+            server = await start_server(handler, host, 0, **options)
+            ports[port] = server.sockets[0].getsockname()[1]
+            return server
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(asyncio, "start_server", ephemeral), \
+                patch.object(asyncio.get_running_loop(), "add_signal_handler"), \
+                patch.object(nord_bridge, "TICKET", Path(tmp) / "bridge.session"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runner = asyncio.create_task(nord_bridge.run(self.bridge))
+            writers = []
+            try:
+                for _ in range(200):
+                    if nord_bridge.TICKET.exists() or runner.done():
+                        break
+                    await asyncio.sleep(.01)
+                self.assertTrue(nord_bridge.TICKET.exists())
+                self.tunnel = ports[nord_bridge.PORT]
+                self.control = ports[nord_bridge.CONTROL]
+                client, sender, peer, receiver = await self.establish()
+                writers.extend([sender, receiver])
+                pending, incomplete = await self.connect(self.tunnel)
+                writers.append(incomplete)
+                incomplete.write(b"CONN")
+                probe, partial = await self.connect(self.control)
+                writers.append(partial)
+                partial.write(b"WG1 ")
+                self.assertEqual((await self.status())[0], b"UP")
+                self.assertEqual((self.bridge.pending, self.bridge.control_pending), (2, 1))
+                # The timer supervisor truncates the authenticated session's inode.
+                nord_bridge.TICKET.write_bytes(b"")
+                done, _ = await asyncio.wait([runner], timeout=2.5)
+                self.assertTrue(done, "Bridge shutdown stalled with open clients")
+                await runner
+                self.assertFalse(self.bridge.active or self.bridge.busy)
+                self.assertEqual((self.bridge.pending, self.bridge.control_pending), (0, 0))
+                self.assertFalse(nord_bridge.TICKET.exists())
+                for stream in (client, peer, pending, probe):
+                    self.assertEqual(await until_closed(stream), b"")
+                for port in (self.control, self.tunnel):
+                    with self.assertRaises(ConnectionRefusedError):
+                        await bounded(asyncio.open_connection(LOCAL, port))
+            finally:
+                for writer in writers:
+                    writer.close()
+                runner.cancel()
+                await asyncio.gather(runner, return_exceptions=True)
+
     async def test_dial_uses_only_the_selected_tcp_port(self):
         for port in (80, 443):
             reader, writer = await self.open_tunnel()

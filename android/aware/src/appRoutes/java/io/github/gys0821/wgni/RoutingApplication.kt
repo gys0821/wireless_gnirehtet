@@ -92,8 +92,10 @@ internal class VpnEgressMonitor(
     // OpenVPN keeps the same Android TUN open across a TCP reconnect.
     private fun streamChanged(next: String?) {
         val notify = synchronized(this) {
-            if (closed || next == stream) return
-            stream = next
+            if (closed) return
+            val authenticated = next?.takeIf { outer.fresh() }
+            if (authenticated == stream) return
+            stream = authenticated
             checkingInitial = null
             invalidate()
             if (lease != null) return@synchronized withdraw(VpnBlockReason.BRIDGE_LOST)
@@ -102,7 +104,7 @@ internal class VpnEgressMonitor(
                 schedule()
                 return
             }
-            if (!ready() || current == null || !current.complete || confirmed != current.vpn) return
+            if (!checkProof() || current == null || !current.complete || confirmed != current.vpn) return
             // Two authenticated samples can take several seconds. The Android
             // default may already have changed while its callback is queued.
             val expected = Lease(current.vpn, current.scope())
@@ -119,10 +121,13 @@ internal class VpnEgressMonitor(
             if (checkingInitial !== expected || closed || blockedBy != null) return
             checkingInitial = null
             val current = observed
-            if (!valid || !ready() || current == null || !current.complete ||
+            if (!valid || current == null || !current.complete ||
                 current.vpn != expected.vpn || current.scope() != expected.scope) {
                 return@synchronized withdraw(VpnBlockReason.DEFAULT_CHANGED)
             }
+            // A slow Android read can outlive the bridge proof. Keep waiting
+            // for the same scope and repeat the entire check on a fresh sample.
+            if (!checkProof()) return
             activateInitial(current)
         }
         notify?.invoke()
@@ -277,7 +282,7 @@ internal class VpnEgressMonitor(
             lastRoutes = current.routes
             prefixCount = current.count
             if (old != null || !current.complete || checkingInitial != null) return
-            if (ready()) activateInitial(current) else {
+            if (checkProof()) activateInitial(current) else {
                 waitingScope = current.scope()
                 null
             }
@@ -302,11 +307,22 @@ internal class VpnEgressMonitor(
         if (resetAttempts) attempts = 0
     }
 
+    // Only called without an active lease. A stale snapshot cannot hold a
+    // one-use token or leave a consumed timer marked as pending. Requiring
+    // another observer update also handles a reconnect to the same stream.
+    private fun checkProof(): Boolean {
+        if (stream == null) return false
+        if (outer.fresh()) return true
+        stream = null
+        invalidate()
+        return false
+    }
+
     private fun schedule() {
         val timer = handler ?: return
         val current = observed ?: return
-        if (!ready() || closed || !registered || withdrawing || blockedBy == null || pending != null ||
-            attempts >= 4 || !current.complete || current.scope() != initialScope) return
+        if (closed || !registered || withdrawing || blockedBy == null || !checkProof() ||
+            pending != null || attempts >= 4 || !current.complete || current.scope() != initialScope) return
         // Android can redact the VPN owner. Equality includes redaction state,
         // and compares the actual IPv4 coverage, not the number of prefixes.
         val ticket = VpnCandidate()
@@ -321,7 +337,8 @@ internal class VpnEgressMonitor(
     @Synchronized override fun status(): VpnRecoveryState? {
         if (closed || !registered || blockedBy == null) return null
         val current = observed
-        if (!ready() || withdrawing || current == null || !current.complete) return VpnRecoveryState(null, false)
+        if (!checkProof() || withdrawing || current == null || !current.complete)
+            return VpnRecoveryState(null, false)
         val same = current.vpn.networkHandle == lastHandle
         if (pending != null) return VpnRecoveryState(null, same, autoPending = true)
         if (token == null) token = VpnCandidate()
@@ -346,18 +363,18 @@ internal class VpnEgressMonitor(
     // approval paths recheck the one-use token after the unlocked IPC calls.
     private fun approveChecked(candidate: VpnCandidate, auto: Boolean): Boolean {
         val expected = synchronized(this) {
-            if (!ready() || candidate !== token || closed || withdrawing || blockedBy == null ||
-                auto != (pending != null)) return false
+            if (candidate !== token || closed || withdrawing || blockedBy == null ||
+                auto != (pending != null) || !checkProof()) return false
             val current = observed ?: return false
             if (!current.complete || (auto && current.scope() != initialScope)) return false
             Lease(current.vpn, current.scope())
         }
         val valid = liveScopeMatches(expected)
         val notify = synchronized(this) {
-            if (candidate !== token) return false
+            if (candidate !== token || !checkProof()) return false
             invalidate(resetAttempts = false)
             val current = observed ?: return false
-            if (!ready() || !valid || closed || withdrawing || blockedBy == null || !current.complete ||
+            if (!valid || closed || withdrawing || blockedBy == null || !current.complete ||
                 current.vpn != expected.vpn || current.scope() != expected.scope) {
                 if (auto) schedule()
                 return false
@@ -369,8 +386,11 @@ internal class VpnEgressMonitor(
             lastHandle = current.vpn.networkHandle
             lastRoutes = current.routes
             prefixCount = current.count
-            event(if (auto) VpnRouteEvent.AutoReapproved else VpnRouteEvent.Reapproved)
-            activate(current)
+            // Commit first. A synchronous loss or close reported by a
+            // listener must never be followed by restoring this lease.
+            val refresh = activate(current)
+            report(if (auto) VpnRouteEvent.AutoReapproved else VpnRouteEvent.Reapproved)
+            refresh
         }
         notify()
         return true
@@ -388,6 +408,16 @@ internal class VpnEgressMonitor(
         lease = Lease(current.vpn, current.scope())
         val targets = observers.toList()
         return { targets.forEach { it.refresh() } }
+    }
+
+    // Diagnostics are advisory. They cannot interrupt a revocation before
+    // its sockets are retired, or terminate the tunnel observation thread.
+    private fun report(value: VpnRouteEvent) {
+        try {
+            event(value)
+        } catch (_: RuntimeException) {
+            // The service may already have stopped.
+        }
     }
 
     // Access is revoked before releasing the lock. Finish publishing BLOCKED
@@ -415,7 +445,7 @@ internal class VpnEgressMonitor(
         retiredCapacityDrops = capacityDrops()
         active.clear()
         val targets = observers.toList()
-        if (why == null) observers.clear() else event(VpnRouteEvent.Blocked(why, previous))
+        if (why == null) observers.clear() else report(VpnRouteEvent.Blocked(why, previous))
         return {
             connectors.forEach { it.close() }
             targets.forEach { it.refresh() }
@@ -443,7 +473,12 @@ internal class VpnEgressMonitor(
             val current = lease != null && outer.fresh()
             if (removed || last == current) return
             last = current
-            changed(current)
+            try {
+                changed(current)
+            } catch (_: RuntimeException) {
+                // One retiring attempt cannot suppress notifications to
+                // other attempts or strand the monitor in withdrawal.
+            }
         }
 
         override fun close() {

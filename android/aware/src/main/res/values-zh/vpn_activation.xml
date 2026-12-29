@@ -1,0 +1,3 @@
+<resources>
+    <string name="vpn_activation_pending">请等验证完成后再连接。如果取消，按应用使用 VPN 将保持关闭，所有应用都可以使用普通连接。</string>
+</resources>

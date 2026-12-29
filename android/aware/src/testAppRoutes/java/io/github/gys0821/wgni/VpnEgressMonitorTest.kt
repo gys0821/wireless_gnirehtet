@@ -610,6 +610,136 @@ class VpnEgressMonitorTest {
         assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
     }
 
+    @Test fun expiredProofDuringInitialReadWaitsForFreshProofAndRechecksTheOriginalScope() {
+        val bridge = Outer()
+        VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+            source.watch(states::add)
+            available(link = halves())
+            var reads = 0
+            networks.beforeRead = {
+                // The Android IPC on the bridge worker outlives its sample.
+                if (++reads == 1) bridge.current = null
+            }
+            bridge.set("one")
+            assertNull(source.capture())
+            assertFalse(source.automatic)
+            assertTrue(source.diagnostics().contains("WAIT_TERMUX_STREAM"))
+            // The next proof is visible just before the observer runs.
+            // A duplicate Android callback must not skip the live check.
+            bridge.current = "one"
+            callback.onBlockedStatusChanged(vpn, false)
+            assertNull(source.capture())
+            bridge.set("one")
+            assertEquals(2, reads)
+            assertTrue(source.automatic)
+            assertNotNull(source.capture())
+            assertEquals(listOf(false, true), states)
+        }
+    }
+
+    @Test fun proofExpiryBeforeAndroidIsReadyRequiresAnotherObserverUpdate() {
+        for (recovery in listOf(false, true)) {
+            val bridge = Outer("one")
+            VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+                if (recovery) {
+                    available()
+                    callback.onLost(vpn)
+                }
+                bridge.current = null
+                available()
+                // A fresh sample is visible, but has not been published yet.
+                bridge.current = "one"
+                callback.onBlockedStatusChanged(vpn, false)
+                main.idleFor(1, SECONDS)
+                assertNull(source.capture())
+                bridge.set("one")
+                if (recovery) main.idleFor(1, SECONDS)
+                assertNotNull(source.capture())
+            }
+        }
+    }
+
+    @Test fun expiredProofBeforeOrDuringAnAutomaticCheckCannotStrandTheTimer() {
+        for (expireDuringRead in listOf(false, true)) {
+            val bridge = Outer("one")
+            VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+                available()
+                callback.onLost(vpn)
+                available()
+                assertTrue(checkNotNull(source.status()).autoPending)
+                if (expireDuringRead) networks.beforeRead = { bridge.current = null }
+                else bridge.current = null
+                main.idleFor(1, SECONDS)
+                networks.beforeRead = {}
+                assertNull(source.capture())
+                bridge.set("one")
+                assertTrue(checkNotNull(source.status()).autoPending)
+                main.idleFor(999, MILLISECONDS)
+                assertNull(source.capture())
+                main.idleFor(1, MILLISECONDS)
+                assertNull(source.status())
+                source.connector().close()
+            }
+        }
+    }
+
+    @Test fun expiredManualTicketCannotBeReplayedWhenTheSameStreamReturns() {
+        val bridge = Outer("one")
+        VpnEgressMonitor(cm, 0L, outer = bridge).use { source ->
+            available()
+            val stale = checkNotNull(source.status()?.candidate)
+            bridge.current = null
+            assertFalse(source.approve(stale))
+            bridge.set("one")
+            assertFalse(source.approve(stale))
+            assertNull(source.capture())
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            source.connector().close()
+        }
+    }
+
+    @Test fun synchronousLossOnReapprovalCannotRestoreTheRevokedLease() {
+        val events = mutableListOf<VpnRouteEvent>()
+        VpnEgressMonitor(cm, 0L, event = {
+            events.add(it)
+            if (it == VpnRouteEvent.Reapproved) callback.onLost(vpn)
+        }, outer = Outer("one")).use { source ->
+            source.watch(states::add)
+            available()
+            source.approve(checkNotNull(source.status()?.candidate))
+            assertEquals(VpnRouteEvent.Blocked(VpnBlockReason.NETWORK_LOST, VpnStage.WAIT_RECEIVER),
+                events.last())
+            assertNull(source.capture())
+            source.assertBlocked()
+            assertEquals(listOf(false), states)
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+        }
+    }
+
+    @Test fun failedListenersCannotBlockCleanupOrTheNextAuthenticatedStream() {
+        val bridge = Outer("one")
+        VpnEgressMonitor(cm, vpn.networkHandle, event = { error("diagnostics stopped") },
+            autoReapprove = true, outer = bridge).use { source ->
+            available()
+            source.watch { if (!it) error("attempt closed") }
+            source.watch(states::add)
+            val stale = checkNotNull(source.capture())
+            val old = source.connector()
+            bridge.set(null)
+            assertNull(source.capture())
+            assertFalse(old.trySend(packet(1234)))
+            assertEquals(listOf(true, false), states)
+            bridge.set("two")
+            main.idleFor(1, SECONDS)
+            assertThrows(IllegalStateException::class.java) { stale.open(ref, {}, {}) }
+            assertFalse(old.trySend(packet(1234)))
+            assertEquals(listOf(true, false, true), states)
+            source.connector(RouteRef(1, 4)).close()
+        }
+        assertTrue(bridge.closed)
+        assertEquals(listOf(true, false, true, false), states)
+    }
+
     @Test fun aLiveBridgeWithOneMissingHalfCannotStartOrBeReapproved() {
         val bridge = Outer()
         VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->

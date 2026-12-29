@@ -16,6 +16,7 @@
     <string name="timer_help">Count from now, including standby. Change or turn off the timer while sharing.</string>
     <string name="timer_duration">Duration (minutes)</string>
     <string name="timer_range">1–1440 minutes</string>
+    <string name="timer_bridge_setup">Start the Termux bridge and connect OpenVPN. Run the command below for each session. Set a relay PIN if prompted, then enter the same PIN here. Ending sharing stops the relay and the bridge that was running when the PIN was verified. Your usual launch mode stays unchanged.</string>
     <string name="timer_setup">Install Python once with <tt>pkg install python</tt> in Termux on A. Run the command below before each session. The first time, press Enter to allow app control, set a PIN, then enter it here and tap Allow connections. The relay stops when sharing ends, even without a timer.</string>
     <string name="timer_bridge_command" translatable="false">bash ~/wgni-0.7.0/relay.sh --timer-openvpn</string>
     <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh</string>
@@ -40,7 +41,7 @@
     <string name="timer_notification">Timed sharing · The relay will stop when sharing ends.</string>
     <string name="timer_invalid">Check the relay PIN and timer settings.</string>
     <string name="timer_alarm_error">Could not schedule the timer. Allow alarms and reminders for WGNI Aware and try again.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the relay PIN on A. If automatic start is off, run relay.sh --managed in Termux before you retry.</string>
+    <string name="timer_relay_error">Check the relay PIN on A. If automatic start is off, run the command shown in Relay settings in Termux and retry.</string>
     <string name="timer_relay_lost">Lost contact with the relay. If automatic start is off, restart the relay in Termux on A. Tap Allow connections again.</string>
     <string name="timer_expired">Time is up. Sharing has ended.</string>
 </resources>

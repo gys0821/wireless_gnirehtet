@@ -94,6 +94,66 @@ class OpenVpnBridgeTest {
         }
     }
 
+    @Test fun fragmentedRepliesAndRejectedFramesCannotContaminateTheNextPoll() {
+        // A single probe is reused by the observer. Alternate valid, invalid
+        // and oversized replies, including a valid MAC for an old challenge.
+        val key = ByteArray(32) { it.toByte() }
+        fun sign(text: String): String {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+            return mac.doFinal(text.toByteArray(Charsets.US_ASCII))
+                .joinToString("") { "%02x".format(it) }
+        }
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            BridgeProbe(key, server.localPort).use { probe ->
+                fun exchange(reply: (String) -> String): Result<BridgeProbe.Sample> {
+                    val read = FutureTask { runCatching { probe.read() } }
+                    Thread(read).start()
+                    server.accept().use { peer ->
+                        peer.soTimeout = 3000
+                        val challenge = peer.getInputStream().bufferedReader().readLine().substringBeforeLast(' ')
+                        val bytes = reply(challenge).toByteArray(Charsets.US_ASCII)
+                        val out = peer.getOutputStream()
+                        out.write(bytes, 0, 3)
+                        out.flush()
+                        Thread.sleep(10)
+                        out.write(bytes, 3, bytes.size - 3)
+                    }
+                    return read.get(3, TimeUnit.SECONDS)
+                }
+                var previous = ""
+                fun valid(challenge: String): String {
+                    val body = "$challenge UP ${"a".repeat(32)} 101 99"
+                    return "$body ${sign(body)}\n"
+                }
+                assertEquals(101L, exchange { valid(it).also { value -> previous = value } }.getOrThrow().sent)
+                assertTrue(exchange { previous }.exceptionOrNull() is SecurityException)
+                assertTrue(exchange { "x".repeat(221) + "\n" }.exceptionOrNull() is SecurityException)
+                assertTrue(exchange { "abc\u0000\n" }.exceptionOrNull() is SecurityException)
+                assertTrue(exchange { valid(it).trimEnd() }.exceptionOrNull() is SecurityException)
+                assertEquals(99L, exchange(::valid).getOrThrow().received)
+            }
+        }
+    }
+
+    @Test fun theDeadlineIncludesTimeSpentWaitingForTheReply() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            BridgeProbe(ByteArray(32), server.localPort).use { probe ->
+                val read = FutureTask { runCatching { probe.read() }.exceptionOrNull() }
+                Thread(read).start()
+                server.accept().use { peer ->
+                    peer.soTimeout = 3000
+                    peer.getInputStream().bufferedReader().readLine()
+                    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1500))
+                    peer.getOutputStream().write("late\n".toByteArray())
+                    assertTrue(read.get(3, TimeUnit.SECONDS) is java.net.SocketTimeoutException)
+                }
+            }
+        }
+    }
+
     @Test fun authenticatedLoopbackProtocolInteroperatesWithShippedPython() {
         val dir = listOf(File("../../termux"), File("termux")).first { File(it,"nord_bridge.py").exists() }
         val code = """
