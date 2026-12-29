@@ -4,6 +4,8 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 [Install or update](#install-or-update) · [Quick start](#quick-start) · [Termux setup](#termux-setup-on-a) · [Relay commands](#relay-commands) · [Per-app VPN](#per-app-vpn) · [VPN setup guide](docs/per-app-vpn.md) · [Bluetooth tests](docs/bluetooth-test.md)
 
+**Relay app experiment.** This branch adds [optional VPN data usage separation](docs/per-app-vpn.md#optional-wgni-relay-on-a) to 0.7.0. The public 0.7.0 downloads below predate the feature. Use the [paired test build](#build-from-source) on A. B needs only WGNI Aware. [한국어 사용법](docs/per-app-vpn.ko.md#선택-기능-wgni-relay로-데이터-사용량-분리)
+
 **New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default** and works across all three connection methods. To let B switch methods, set A to **Auto · B chooses**. A can also [start the relay automatically](#start-the-relay-automatically) and stop it when sharing ends.
 
 The official 0.7.0 APK supports an in-place update from [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2). You can keep your existing Termux relay for manual startup.
@@ -17,7 +19,7 @@ flowchart LR
     B["B · Local VPN"] <-->|"Wi-Fi Aware or Bluetooth"| A["A · WGNI"]
     A <-->|"Direct · 127.0.0.1:31416"| R["A · Termux relay"]
     R <-->|"Termux network route"| S["Internet"]
-    A <-->|"Selected apps · any supported method"| V["A · WGNI sockets bound to external VPN"]
+    A <-->|"Selected apps · any supported method"| V["A · VPN sockets in WGNI Aware or WGNI Relay"]
     V <-->|"VPN route"| S
 ```
 
@@ -285,6 +287,8 @@ Use this option only with a trusted receiver. A can see the requested route but 
 4. **B** — In **Per-app VPN → B · Receiver**, tap **Choose apps to use the VPN**. Search by name or package in **All apps**. Clear the search, review your choices in **Selected**, then tap **Save and enable**. Return to the main screen, tap **Connect** and grant Android VPN permission.
 5. **Both phones** — Check the per-app VPN panel at the top of **Diagnostics**. Once B shows **Ready** for **Direct** and **VPN**, open fresh connections from one selected and one unselected app and [check their public IPv4 addresses](docs/aware-test.md#12-test-per-app-vpn).
 
+**Optional on this branch.** To have WGNI Relay own the VPN sockets on A, install the matching relay APK on A, include both WGNI apps in the same external VPN and enable **Separate VPN data usage** before sharing. Keep Termux excluded. The relay starts on demand. If it is unavailable, selected traffic stays blocked until recovery. [Check the data counters on your phone](docs/aware-test.md#optional-wgni-relay-on-a).
+
 **When A’s VPN disconnects**, WGNI blocks the selected traffic while B’s WGNI VPN stays active. Other apps can continue through Termux if the relay and wireless link are working. For manual recovery, reconnect the external VPN on A, check its server and tap **Diagnostics → Approve current VPN**. Start a new request on B. Some apps need a restart. If A starts sharing without a VPN, selected apps stay blocked until A approves one.
 
 **Automatic reapproval by default** is on in the **A · Provider** section. Change it while sharing is stopped to set the initial choice for future sessions. Changing the checkbox in the confirmation dialog affects only that session. Stopping sharing or approving a VPN manually ends automatic reapproval for that session.
@@ -443,6 +447,14 @@ fi
 
 For a local debug APK, use JDK 17 and the Android SDK with platform 35 and Build Tools 35.0.0. Run `./gradlew :aware:assembleDebug` at the repository root. The APK is at `android/aware/build/outputs/apk/debug/aware-debug.apk`.
 
+Build the pair with isolated package IDs to keep the installed release and its settings. Use the same preview ID and signing key for updates. Install both output APKs on A. The preview of WGNI Aware appears as **WGNI Aware Test**. Stop other copies of WGNI before sharing.
+
+```sh
+./gradlew -PwgniPreview=relayapp :aware:assembleDebug :relay-app:assembleDebug
+python3 scripts/check_apk.py --preview relayapp android/aware/build/outputs/apk/debug/aware-debug.apk \
+    --relay-apk android/relay-app/build/outputs/apk/debug/relay-app-debug.apk
+```
+
 ### Local debug APK and relay bundle
 
 Run these commands at the repository root on Linux x86-64. Install JDK 17, the Android SDK command-line tools, Rustup, Git, Python 3.10+, Bash, curl, zip and unzip. Set `ANDROID_HOME` to the Android SDK directory.
@@ -460,12 +472,13 @@ bash scripts/package.sh
 | Local build output | Use |
 | --- | --- |
 | `dist/WGNI-Aware-0.7.0-debug.apk` | Install on both devices for development. |
-| `dist/wgni-aware-0.7.0.zip` | Includes the ARM64 relay, debug APK, guides and licenses for A. |
-| `dist/SHA256SUMS-0.7.0` | Verify the locally built debug APK and ZIP. |
+| `dist/WGNI-Relay-0.7.0-debug.apk` | Optional companion for A. |
+| `dist/wgni-aware-0.7.0.zip` | Includes the ARM64 relay, both debug APKs, guides and licenses for A. |
+| `dist/SHA256SUMS-0.7.0` | Verify both locally built APKs and the ZIP. |
 
-The package script signs the APK with a local debug key. Keep that key for updates to your own build. Install the official [release APK](#install-or-update) for updates to public releases.
+The package script signs both APKs with a local debug key. Keep that key for updates to your own build. Install the official [release APK](#install-or-update) for updates to public releases.
 
-**Side-by-side testing.** Run the [apk workflow](https://github.com/gys0821/wireless_gnirehtet/actions/workflows/apk.yml) and download `wgni-aware-apk`. Install the same `aware-debug.apk` from the ZIP on both phones. The app appears as **WGNI LR Test**. Each run and rerun of the apk workflow uses a separate application ID because hosted runners generate new signing keys. You can keep the installed release and its settings. Stop the other WGNI app before testing, as both use the same relay ports and Android allows only one active VPN per user. Set up permissions and codes separately in the test app.
+**Side-by-side testing.** Run the [apk workflow](https://github.com/gys0821/wireless_gnirehtet/actions/workflows/apk.yml) and download `wgni-aware-apk`. Install the same `aware-debug.apk` from the ZIP on both phones. The app appears as **WGNI Aware Test**. For data usage separation install the matching `relay-app-debug.apk` on A as well. Each run and rerun of the apk workflow uses a separate application ID because hosted runners generate new signing keys. You can keep the installed release and its settings. Stop the other WGNI app before testing, as both use the same relay ports and Android allows only one active VPN per user. Set up permissions and codes separately in the test app.
 
 For a local test build, use `./gradlew -PwgniPreview=lrtest :aware:assembleDebug`. Reuse the same preview identifier and signing key for future updates to that local installation.
 
@@ -473,22 +486,28 @@ For a local test build, use `./gradlew -PwgniPreview=lrtest :aware:assembleDebug
 
 ### Same-key release update
 
-Build `./gradlew :aware:assembleRelease` and sign the resulting aligned APK on the machine holding the existing release key. The example assumes Android Build Tools 35.0.0 are on PATH. Keep the keystore outside the checkout. Use a trusted copy of the previous release as the reference.
+Build `./gradlew :aware:assembleRelease :relay-app:assembleRelease` and sign both aligned APKs with the same certificate on the machine holding the existing release key. The example assumes Android Build Tools 35.0.0 are on PATH. Keep the keystore outside the checkout. Use a trusted copy of the previous release as the reference.
 
 ```sh
 apksigner sign --ks "$KEYSTORE" --ks-key-alias "$ALIAS" \
   --out WGNI-Aware-0.7.0-release.apk \
   android/aware/build/outputs/apk/release/aware-release-unsigned.apk
-python3 scripts/check_apk.py --update-from WGNI-Aware-0.6.2-release.apk WGNI-Aware-0.7.0-release.apk
+apksigner sign --ks "$KEYSTORE" --ks-key-alias "$ALIAS" \
+  --out WGNI-Relay-0.7.0-release.apk \
+  android/relay-app/build/outputs/apk/release/relay-app-release-unsigned.apk
+python3 scripts/check_apk.py --update-from WGNI-Aware-0.6.2-release.apk WGNI-Aware-0.7.0-release.apk \
+  --relay-apk WGNI-Relay-0.7.0-release.apk
 ```
 
-The check verifies both APKs, requires the same app ID and signing certificates, and checks that the version code increased. It does not evaluate key rotation. Install the checked APK on A and B. An existing 0.6.2 Termux installation can stay in place.
+The check verifies the relay pairing, compares WGNI Aware’s app ID and certificates with the previous release and checks that its version code increased. It does not evaluate key rotation. Install the checked APK on A and B. An existing 0.6.2 Termux installation can stay in place.
 
 ### Tests
 
 ```sh
-./gradlew :relay-java:test :aware:assembleDebug :aware:testDebugUnitTest :aware:lintDebug
-python3 scripts/check_apk.py android/aware/build/outputs/apk/debug/aware-debug.apk
+./gradlew :relay-java:test :aware:assembleDebug :aware:testDebugUnitTest :aware:lintDebug \
+    :relay-app:assembleDebug :relay-app:testDebugUnitTest :relay-app:lintDebug
+python3 scripts/check_apk.py android/aware/build/outputs/apk/debug/aware-debug.apk \
+    --relay-apk android/relay-app/build/outputs/apk/debug/relay-app-debug.apk
 bash tests/host/run.sh
 ```
 

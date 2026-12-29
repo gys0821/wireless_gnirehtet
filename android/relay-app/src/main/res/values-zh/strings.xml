@@ -1,0 +1,8 @@
+<resources>
+    <string name="missing">请安装由同一发布者签名的 WGNI Aware。</string>
+    <string name="visible">WGNI Relay 已检测到外部 VPN。</string>
+    <string name="unavailable">WGNI Relay 没有可用的 VPN。</string>
+    <string name="role">本应用在提供端 A 上转发 B 所选应用的流量，由 WGNI Aware 自动启动和停止。</string>
+    <string name="setup">在外部 VPN 中包含 WGNI Aware 和 WGNI Relay，排除 Termux。在 WGNI Aware 的按应用 VPN 设置中启用单独统计 VPN 流量，然后在诊断页面检查路由。</string>
+    <string name="open">打开 WGNI Aware</string>
+</resources>

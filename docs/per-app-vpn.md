@@ -4,6 +4,18 @@ Choose which apps on **B (Receiver)** use the external VPN on **A (Provider)**. 
 
 **B always uses WGNI’s local Android VPN to capture traffic.** Run the external VPN client on A only. If B’s WGNI VPN stops, Android can use B’s other networks, including for selected apps. Stop sensitive activity before disconnecting or letting a sharing timer expire.
 
+## Optional WGNI Relay on A
+
+The `feature/relay-app` test build adds **Separate VPN data usage**. Leave it off for the original 0.7.0 behavior with no extra APK. The official 0.7.0 downloads do not include this option.
+
+1. Stop sharing. On A, install WGNI Aware and WGNI Relay from the [same build](../README.md#build-from-source) in the same Android user profile. B only needs WGNI Aware. The isolated **WGNI Aware Test** installation needs its own permissions and fixed code.
+2. On A, include **both WGNI apps** in the external VPN, exclude **Termux** and reconnect that VPN. Keep using the normal Termux relay for Direct.
+3. In **Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B** and **Separate VPN data usage**. Approve the VPN when sharing and select apps on B as usual. WGNI binds to the helper automatically. There is no additional PIN, VPN profile or start button.
+
+WGNI Relay opens the selected TCP and UDP sockets under its own Android UID. [Measure the result on your device](aware-test.md#optional-wgni-relay-on-a). Android data attribution can vary with the OS and VPN. The external VPN can retain tunnel overhead and WGNI Aware can still use mobile data for diagnostics.
+
+If the companion becomes unavailable, selected traffic stays blocked while the ordinary Termux path can continue. Restore the matching app and VPN, then wait for automatic reapproval or use **Diagnostics → Approve current VPN** on A. Removing the APK preserves the setting. To use the internal relay again, stop sharing and disable **Separate VPN data usage** explicitly.
+
 ## Install or update
 
 1. Disconnect B and stop sharing on A. Stop any separate WGNI Routes or P0 test sessions.
@@ -20,6 +32,7 @@ The **Direct** route follows whatever network Termux uses on A. For separate exi
 | Ordinary internet sharing | Turn the external VPN off or exclude both WGNI Aware and Termux | Off |
 | Share A’s VPN for all forwarded traffic | Include both WGNI Aware and Termux | Off |
 | Only selected apps use A’s VPN | **Include WGNI Aware and exclude Termux** | Allow requests on A and enable on B |
+| Use a separate app for selected VPN traffic | **Include WGNI Aware and WGNI Relay and exclude Termux** | Also enable **Separate VPN data usage** on A |
 
 When all traffic follows Termux, it can switch to mobile data if A’s external VPN drops. The blocking behavior for selected apps requires per-app VPN to be on.
 

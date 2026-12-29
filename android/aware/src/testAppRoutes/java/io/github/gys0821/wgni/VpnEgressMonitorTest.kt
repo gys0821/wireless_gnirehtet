@@ -519,6 +519,91 @@ class VpnEgressMonitorTest {
     private fun automatic(handle: Long = vpn.networkHandle) =
         VpnEgressMonitor(cm, handle, autoReapprove = true).also { it.watch(states::add) }
 
+    @Test fun missingSelectedHelperNeverOpensAnInProcessSocket() {
+        val app = RuntimeEnvironment.getApplication()
+        VpnEgressMonitor(cm, vpn.networkHandle, helper = RelayBinding(app)).use { source ->
+            source.watch(states::add)
+            available()
+            assertThrows(IllegalStateException::class.java) { source.connector() }
+            assertTrue(source.diagnostics().contains("HELPER_OPEN"))
+            assertEquals(listOf(false, true, false), states)
+            assertNull(source.capture())
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+        }
+    }
+
+    @Test fun helperLossBlocksOnlyVpnAndReapprovalUsesFreshStream() {
+        val streams = LinkedBlockingQueue<Socket>()
+        val local = InetAddress.getByName("127.0.0.1")
+        val dialer = RelayDialer { handle, fingerprint, classic, permitted ->
+            assertTrue(permitted())
+            assertFalse(classic)
+            assertEquals(vpn.networkHandle, handle)
+            val scope = VpnIpv4Routes.from(listOf(IpPrefix(local, 0)))
+            assertArrayEquals(scope.fingerprint(), fingerprint)
+            ServerSocket(0, 1, local).use { server ->
+                val sock = Socket(local, server.localPort)
+                val remote = server.accept()
+                streams.add(remote)
+                java.io.DataOutputStream(remote.getOutputStream()).apply {
+                    writeShort(RelayFrame.READY)
+                    writeInt(RelayContract.VERSION)
+                }
+                RelayStream(sock.getInputStream(), sock.getOutputStream(), sock::close)
+            }
+        }
+        VpnEgressMonitor(cm, vpn.networkHandle, helper = dialer).use { source ->
+            available()
+            val registry = RouteRegistry(listOf(source))
+            val table = RouteTable(checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY))))
+            val changes = LinkedBlockingQueue<Pair<RouteRef, Boolean>>()
+            val ordinary = LinkedBlockingQueue<ByteArray>()
+            val faults = LinkedBlockingQueue<Fault>()
+            val direct = object : RouteConnector {
+                override val ref = RouteRef(0, 1)
+                override fun trySend(packet: OwnedPacket) = ordinary.offer(packet.bytes)
+                override fun close() = Unit
+            }
+            RelayMux(registry, table, { route, up ->
+                table.update(route, up)
+                if (route.id == 1) changes.add(route to up)
+            }, { _, _, _ -> true }, { fault, _ -> faults.add(fault) }).use { mux ->
+                fun change(up: Boolean): RouteRef {
+                    val state = checkNotNull(changes.poll(3, SECONDS))
+                    assertEquals(up, state.second)
+                    return state.first
+                }
+                mux.start(direct)
+                change(false)
+                val old = change(true)
+                streams.remove().close()
+                change(false)
+                assertTrue(source.diagnostics().contains("HELPER_LOST"))
+                val stale = packet(445, 0xc0000201.toInt()).bytes
+                mux.submit(old, stale, stale.size)
+                val regular = packet(446, 0xc0000201.toInt()).bytes
+                mux.submit(direct.ref, regular, regular.size)
+                assertArrayEquals(regular, ordinary.poll(3, SECONDS))
+                assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+                val fresh = change(true)
+                assertTrue(fresh.epoch > old.epoch)
+                streams.remove().use { remote ->
+                    remote.soTimeout = 3000
+                    mux.submit(old, stale, stale.size)
+                    val current = packet(447, 0xc0000201.toInt()).bytes
+                    mux.submit(fresh, current, current.size)
+                    val input = java.io.DataInputStream(remote.getInputStream())
+                    assertArrayEquals(current, RelayFrame.readPacket(input, input.readUnsignedShort()))
+                    callback.onLost(vpn)
+                    change(false)
+                    assertEquals(-1, input.read())
+                }
+                assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+                assertTrue(faults.isEmpty() && ordinary.isEmpty())
+            }
+        }
+    }
+
     @Test fun automaticRecoveryRequiresAnInitiallyConfirmedAndUsableVpn() {
         for (handle in listOf(0L, replacement.networkHandle, vpn.networkHandle)) {
             automatic(handle).use { source ->

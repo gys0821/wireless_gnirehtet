@@ -1,0 +1,229 @@
+package io.github.gys0821.wgni
+
+import android.net.IpPrefix
+import io.github.gys0821.wgni.relay.VpnRelay
+import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+// Same client, framing, server, Java selector and real destination sockets as
+// production. Substitute a local stream for Binder's AF_UNIX descriptor and
+// record the binding calls rather than relying on an Android VPN on the host.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class RemoteRelayTest {
+    private val local = InetAddress.getByName("127.0.0.1")
+    private val routes = VpnIpv4Routes.from(listOf(IpPrefix(local, 32)))
+    private val tcp = AtomicInteger()
+    private val udp = AtomicInteger()
+    private val binder = object : VpnRelay.Binder {
+        override fun valid() = true
+        override fun bind(socket: Socket) {
+            check(!socket.isConnected)
+            tcp.incrementAndGet()
+        }
+        override fun bind(socket: DatagramSocket) {
+            check(!socket.isConnected)
+            udp.incrementAndGet()
+        }
+    }
+    private val outside = AtomicLong()
+    private val lost = CountDownLatch(1)
+    private val hostClosed = CountDownLatch(1)
+    private val active = AtomicBoolean(true)
+    private val replies = LinkedBlockingQueue<ByteArray>()
+    private val tickets = LinkedBlockingQueue<ClassicReplies.Receipt>()
+
+    private fun sockets(test: (Socket, Socket) -> Unit) {
+        ServerSocket(0, 1, local).use { listener ->
+            Socket(local, listener.localPort).use { client ->
+                listener.accept().use { helper ->
+                    client.tcpNoDelay = true
+                    helper.tcpNoDelay = true
+                    test(client, helper)
+                }
+            }
+        }
+    }
+
+    private fun Socket.stream() = RelayStream(getInputStream(), getOutputStream(), ::close)
+
+    private fun client(pipe: RelayStream, classic: Boolean = false): RemoteVpnConnector {
+        val reply: (ByteArray) -> Unit = if (classic) ClassicReplies { packet, receipt ->
+            if (receipt != null) tickets.add(receipt)
+            replies.add(packet)
+        } else { packet -> replies.add(packet) }
+        return RemoteVpnConnector(RouteRef(1, 2), routes, outside, active::get, reply,
+            { _, broken -> if (broken) lost.countDown() }, pipe)
+    }
+
+    private fun connected(classic: Boolean = false, test: (RemoteVpnConnector, RelayHost) -> Unit) {
+        sockets { a, b ->
+            RelayHost(b.stream(), binder, classic, routes::coversDestination, hostClosed::countDown).use { host ->
+                host.start()
+                client(a.stream(), classic).use { client ->
+                    client.start()
+                    test(client, host)
+                }
+                assertTrue(hostClosed.await(3, SECONDS))
+            }
+        }
+    }
+
+    private fun request(port: Int, tcp: Boolean = false, ack: Int? = null) =
+        ByteBuffer.allocate(if (tcp) 40 else 32).apply {
+            put(0, 0x45)
+            putShort(2, capacity().toShort())
+            put(8, 64)
+            put(9, if (tcp) 6 else 17)
+            putInt(12, 0x0a000002)
+            putInt(16, 0x7f000001)
+            putShort(20, 31234)
+            putShort(22, port.toShort())
+            if (tcp) {
+                putInt(24, if (ack == null) 99 else 100)
+                putInt(28, ack ?: 0)
+                put(32, 0x50)
+                put(33, if (ack == null) 2 else 16)
+                putShort(34, (-1).toShort())
+            } else {
+                putShort(24, 12)
+                putInt(28, 0x12345678)
+            }
+        }.array()
+
+    private fun waitUntil(test: () -> Boolean) {
+        val deadline = System.nanoTime() + SECONDS.toNanos(3)
+        while (!test()) {
+            assertTrue("Timed out", System.nanoTime() < deadline)
+            Thread.sleep(5)
+        }
+    }
+
+    @Test fun udpRoundTripAndStatisticsStayWithinApprovedGeneration() = connected { client, host ->
+        DatagramSocket(0, local).use { echo ->
+            echo.soTimeout = 3000
+            val request = request(echo.localPort)
+            assertFalse(client.trySend(OwnedPacket(request.clone().apply { this[19] = 2 })))
+            assertEquals(1L, outside.get())
+            assertTrue(client.trySend(OwnedPacket(request)))
+            val wire = DatagramPacket(ByteArray(32), 32)
+            echo.receive(wire)
+            assertEquals(4, wire.length)
+            echo.send(wire)
+            val response = checkNotNull(replies.poll(3, SECONDS))
+            assertArrayEquals(request.copyOfRange(28, 32), response.copyOfRange(28, 32))
+            assertEquals(1, udp.get())
+            assertEquals(0, tcp.get())
+            waitUntil { client.relayStats()?.udp == 1 }
+            host.close()
+            assertTrue(lost.await(3, SECONDS))
+            assertTrue(client.closed)
+            assertFalse(client.trySend(OwnedPacket(request)))
+        }
+    }
+
+    @Test fun bluetoothWriteReceiptAndRemoteFlowControlSurviveThePipe() = connected(true) { client, _ ->
+        ServerSocket(0, 1, local).use { server ->
+            server.soTimeout = 3000
+            val port = server.localPort
+            assertTrue(client.trySend(OwnedPacket(request(port, true))))
+            server.accept().use { socket ->
+                val syn = ByteBuffer.wrap(checkNotNull(replies.poll(3, SECONDS)))
+                assertEquals(0x12, syn.get(33).toInt())
+                val first = checkNotNull(tickets.poll(3, SECONDS))
+                assertTrue(first.current())
+                first.finish(true)
+                assertFalse(first.current())
+                val next = syn.getInt(24) + 1
+                client.setReadPaused(true)
+                assertTrue(client.trySend(OwnedPacket(request(port, true, next))))
+                socket.getOutputStream().write(byteArrayOf(1, 2, 3))
+                assertNull(replies.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS))
+                client.setReadPaused(false)
+                val body = checkNotNull(replies.poll(3, SECONDS))
+                assertArrayEquals(byteArrayOf(1, 2, 3), body.copyOfRange(40, body.size))
+                val data = checkNotNull(tickets.poll(3, SECONDS))
+                assertTrue(data.current())
+                // A late ACK for a queued copy invalidates its handoff at the writer.
+                assertTrue(client.trySend(OwnedPacket(request(port, true, next + 3))))
+                waitUntil { !data.current() }
+                data.finish(false)
+                assertEquals(1, tcp.get())
+                active.set(false)
+                assertFalse(client.trySend(OwnedPacket(request(port, true))))
+            }
+        }
+    }
+
+    @Test fun helperRejectsOutOfScopeInputEvenIfClientValidationWasSkipped() = sockets { a, b ->
+        RelayHost(b.stream(), binder, false, routes::coversDestination, hostClosed::countDown).use { host ->
+            host.start()
+            DataOutputStream(a.getOutputStream()).apply {
+                val bytes = request(443).apply { this[19] = 2 }
+                writeShort(bytes.size)
+                write(bytes)
+            }
+            assertTrue(hostClosed.await(3, SECONDS))
+            assertEquals(0, udp.get())
+        }
+    }
+
+    @Test fun stalledChannelReservesSpaceForTcpAndControlThenClosesOnControlOverflow() {
+        val count = AtomicInteger()
+        RelayStream(java.io.ByteArrayInputStream(byteArrayOf()), java.io.ByteArrayOutputStream(),
+            { count.incrementAndGet() }).use { stream ->
+            // No writer started, the queue cannot drain during this test.
+            repeat(56) { assertTrue(stream.packet(request(53))) }
+            assertFalse(stream.packet(request(53)))
+            repeat(8) { assertTrue(stream.packet(request(443, true))) }
+            assertFalse(stream.packet(request(443, true)))
+            repeat(64) { stream.control(RelayFrame.PAUSE) }
+            assertTrue(stream.open)
+            stream.control(RelayFrame.RESUME)
+            assertFalse(stream.open)
+        }
+        assertEquals(1, count.get())
+    }
+
+    @Test fun badVersionAndUnexpectedFrameFailClosed() {
+        sockets { a, b ->
+            DataOutputStream(b.getOutputStream()).apply {
+                writeShort(RelayFrame.READY)
+                writeInt(RelayContract.VERSION + 1)
+            }
+            client(a.stream()).use { client ->
+                assertThrows(java.io.IOException::class.java) { client.start() }
+                assertTrue(client.closed)
+            }
+        }
+        sockets { a, b ->
+            val writer = DataOutputStream(b.getOutputStream())
+            writer.writeShort(RelayFrame.READY)
+            writer.writeInt(RelayContract.VERSION)
+            val ended = CountDownLatch(1)
+            RemoteVpnConnector(RouteRef(1, 2), routes, outside, { true }, { fail() },
+                { _, broken -> if (broken) ended.countDown() }, a.stream()).use { client ->
+                client.start()
+                writer.writeShort(1600)
+                assertTrue(ended.await(3, SECONDS))
+                assertTrue(client.closed)
+            }
+        }
+    }
+}

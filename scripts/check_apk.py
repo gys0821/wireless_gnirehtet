@@ -11,6 +11,7 @@ import zipfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("apk", type=Path)
+parser.add_argument("--relay-apk", type=Path, help="verify the matching signed WGNI Relay APK")
 parser.add_argument("--update-from", type=Path, metavar="OLD_APK",
                     help="require a higher version code and the same package and signing certificates")
 variant = parser.add_mutually_exclusive_group()
@@ -26,7 +27,12 @@ if args.preview is not None and (
 namespace = "io.github.gys0821.wgni"
 preview = "routeprobe" if args.route_probe else "approutes" if args.app_routes else args.preview
 expected_package = f"{namespace}.preview.{preview}" if preview else namespace
+relay_namespace = f"{namespace}.helper"
+relay_package = f"{expected_package}.helper"
+relay_permission = f"{relay_package}.BIND_RELAY"
 routing = not args.route_probe
+if args.relay_apk and not routing:
+    parser.error("P0 does not use WGNI Relay")
 
 
 def android_tool(name):
@@ -39,6 +45,16 @@ def android_tool(name):
     return tool
 
 
+def signers(apk):
+    result = subprocess.run([android_tool("apksigner"), "verify", "--print-certs", apk],
+                            stdout=subprocess.PIPE, text=True)
+    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})$",
+                       result.stdout, re.MULTILINE)
+    if result.returncode or not certs:
+        sys.exit(f"Expected a verified APK signature: {apk}")
+    return sorted(certs)
+
+
 def check_update(previous, candidate):
     # Check same-key updates only. Do not infer continuity from an APK name
     # or accept a new signing key without separately verifying its lineage.
@@ -47,13 +63,7 @@ def check_update(previous, candidate):
         meta = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)'", info, re.MULTILINE)
         if not meta or meta[1] != expected_package:
             sys.exit(f"Wrong package for update: {apk}")
-        result = subprocess.run([android_tool("apksigner"), "verify", "--print-certs", apk],
-                                stdout=subprocess.PIPE, text=True)
-        certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})$",
-                           result.stdout, re.MULTILINE)
-        if result.returncode or not certs:
-            sys.exit(f"Update requires a verified signature: {apk}")
-        return int(meta[2]), sorted(certs)
+        return int(meta[2]), signers(apk)
 
     old, before = identity(previous)
     new, after = identity(candidate)
@@ -64,32 +74,54 @@ def check_update(previous, candidate):
     print(f"{expected_package} · Matching signing certificates · versionCode {old} → {new}")
 
 
-def check_installation():
+def read_manifest(apk, package_name):
     # A shared class namespace cannot identify the installed application.
     # Read the actual package, activity flags and visibility scope from the
     # compiled manifest using the same Android Build Tools as package.sh.
     aapt = android_tool("aapt")
     tree = subprocess.check_output(
-        [aapt, "dump", "xmltree", args.apk, "AndroidManifest.xml"], text=True
+        [aapt, "dump", "xmltree", apk, "AndroidManifest.xml"], text=True
     )
     package = re.search(r'^ +A: package="([^"]+)"', tree, re.MULTILINE)
-    if not package or package[1] != expected_package:
-        sys.exit(f"Expected application ID {expected_package}")
+    if not package or package[1] != package_name:
+        sys.exit(f"Expected application ID {package_name}")
+    if "android:sharedUserId(" in tree:
+        sys.exit(f"Expected a separate application UID: {apk}")
+    return tree
 
-    def sections(tag):
-        # AAPT indents the child attributes and elements of each XML node.
-        for node in re.finditer(rf"^( +)E: {tag} .*(?:\n\1 +.*)*", tree, re.MULTILINE):
-            yield node.group()
+
+def sections(tree, tag):
+    # AAPT indents the child attributes and elements of each XML node.
+    return [m.group() for m in re.finditer(rf"^( +)E: (?:{tag}) .*(?:\n\1 +.*)*", tree, re.MULTILINE)]
+
+
+def attribute(section, key):
+    # Ignore attributes on nested elements, e.g. a service's metadata.
+    node = section.split("E: ", 2)[1]
+    value = re.search(rf'android:{key}\(0x[0-9a-f]+\)=(?:"([^"]*)"|\(type 0x[0-9a-f]+\)(0x[0-9a-f]+))',
+                      node)
+    if value:
+        return value[1] if value[1] is not None else int(value[2], 16)
+    return None
+
+
+def check_installation():
+    tree = read_manifest(args.apk, expected_package)
+
+    permissions = [attribute(node, "name") for node in sections(tree, r"uses-permission[^ ]*")]
+    relay_permissions = [name for name in permissions if name and name.endswith(".BIND_RELAY")]
+    if relay_permissions != ([relay_permission] if routing else []):
+        sys.exit("Unexpected WGNI Relay binding permission")
 
     activities = ["RouteProbeActivity"] if args.route_probe else ["AppRouteActivity", "VpnSettingsActivity"]
     for activity in activities:
-        nodes = [node for node in sections("activity") if f'"{namespace}.{activity}"' in node]
+        nodes = [node for node in sections(tree, "activity") if f'"{namespace}.{activity}"' in node]
         if len(nodes) != 1 or not re.search(
             r"android:exported\(0x[0-9a-f]+\)=\(type 0x12\)0x0\b", nodes[0]
         ):
             sys.exit(f"Expected one non-exported {activity}")
 
-    queries = list(sections("queries"))
+    queries = sections(tree, "queries")
     if len(queries) != 1:
         sys.exit("Expected one package visibility declaration")
     elements = sorted(re.findall(r" +E: ([^ ]+) ", queries[0]))
@@ -99,10 +131,10 @@ def check_installation():
             f"{namespace}.probe.x", f"{namespace}.probe.y"
         ]:
             sys.exit("P0 must query only the two probe clients")
-    elif elements != ["action", "category", "intent", "package", "queries"] or names != [
-        "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux"
+    elif elements != ["action", "category", "intent", "package", "package", "queries"] or names != [
+        "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "com.termux", relay_package
     ]:
-        sys.exit("Only launcher activities and Termux may be queried")
+        sys.exit("Only launcher activities, Termux and WGNI Relay may be queried")
 
 
 def check_manifest(manifest, expected, *names):
@@ -118,6 +150,58 @@ def check_code(code, expected, *symbols):
     for symbol in symbols:
         if (symbol in code) != expected:
             sys.exit(f"Wrong code contents · {symbol!r}")
+
+
+def check_notices(apk, required):
+    notices = {
+        "gnirehtet/LICENSE.txt": "upstream/LICENSE.gnirehtet",
+        "gnirehtet/NOTICE.txt": "android/relay-java/src/main/resources/gnirehtet/NOTICE.txt",
+    }
+    for name, original_path in notices.items():
+        if (name in apk.namelist()) != required:
+            sys.exit(f"Wrong relay attribution contents · {name}")
+        if required:
+            original = Path(__file__).resolve().parents[1] / original_path
+            if apk.read(name) != original.read_bytes():
+                sys.exit(f"Unexpected relay attribution text · {name}")
+
+
+def check_relay():
+    tree = read_manifest(args.relay_apk, relay_package)
+    if signers(args.apk) != signers(args.relay_apk):
+        sys.exit("WGNI Aware and WGNI Relay must have matching signing certificates")
+    permissions = {attribute(node, "name") for node in sections(tree, r"uses-permission[^ ]*")}
+    if permissions != {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"}:
+        sys.exit("WGNI Relay must request only internet and network state access")
+    declared = sections(tree, "permission")
+    if (len(declared) != 1 or attribute(declared[0], "name") != relay_permission
+            or attribute(declared[0], "protectionLevel") != 2):  # PROTECTION_SIGNATURE
+        sys.exit("WGNI Relay must declare a signature-only binding permission")
+    queries = sections(tree, "queries")
+    if (len(queries) != 1 or re.findall(r" +E: ([^ ]+) ", queries[0]) != ["queries", "package"]
+            or attribute(sections(queries[0], "package")[0], "name") != expected_package):
+        sys.exit("WGNI Relay must query only its paired WGNI Aware app")
+    services = sections(tree, "service")
+    if (len(services) != 1 or attribute(services[0], "name") != f"{relay_namespace}.RelayService"
+            or attribute(services[0], "permission") != relay_permission
+            or attribute(services[0], "exported") != 0xffffffff or attribute(services[0], "enabled") == 0
+            or attribute(services[0], "isolatedProcess") or "E: intent-filter " in services[0]):
+        sys.exit("Expected one protected WGNI Relay service for explicit binding")
+    metadata = {attribute(item, "name"): attribute(item, "value") for item in sections(services[0], "meta-data")}
+    if metadata != {f"{namespace}.RELAY_CLIENT": expected_package, f"{namespace}.RELAY_PROTOCOL": 1}:
+        sys.exit("WGNI Relay has a mismatched client ID or protocol")
+    activities = sections(tree, "activity")
+    if (sections(tree, "receiver|provider|activity-alias") or "android.net.VpnService" in tree
+            or len(activities) != 1 or attribute(activities[0], "name") != f"{relay_namespace}.StatusActivity"
+            or attribute(activities[0], "exported") != 0xffffffff or attribute(activities[0], "enabled") == 0
+            or "android.intent.action.MAIN" not in activities[0] or "android.intent.category.LAUNCHER" not in activities[0]):
+        sys.exit("Unexpected WGNI Relay manifest components")
+    with zipfile.ZipFile(args.relay_apk) as apk:
+        check_notices(apk, True)
+        code = b"".join(apk.read(name) for name in apk.namelist() if name.endswith(".dex"))
+        check_code(code, True, b"RelayService;", b"RelayHost;", b"VpnRelay;", b"bindSocket")
+        check_code(code, False, b"VpnService;", b"com.termux.RUN_COMMAND", b"Shizuku")
+    print(f"{relay_package} · Signed relay verified for {expected_package}")
 
 
 with zipfile.ZipFile(args.apk) as apk:
@@ -144,21 +228,11 @@ with zipfile.ZipFile(args.apk) as apk:
     check_code(code, args.route_probe, b"RouteProbeApplication;", b"RouteProbeActivity;",
                b"VpnBindProbe;", b"ConnectionOwnerProbe;", b"WGNI-P0 ")
     check_code(code, routing, b"RoutingApplication;", b"VpnRelay;", b"AndroidVpnConnector;",
-               b"VpnEgressMonitor;", b"VpnIpv4Routes;")
+               b"VpnEgressMonitor;", b"VpnIpv4Routes;", b"RemoteVpnConnector;", b"RelayBinding;")
     if routing:
-        check_code(code, True, b"AppRouteActivity;", b"FlowClassifier;", b"RelayMux;",
+        check_code(code, True, b"AppRouteActivity;", b"FlowClassifier;", b"RelayMux;", b"RelayInstallation;",
                    b"VPN_AUTO_REAPPROVED", b"appRouteAutoReapprove")
-    notices = {
-        "gnirehtet/LICENSE.txt": "upstream/LICENSE.gnirehtet",
-        "gnirehtet/NOTICE.txt": "android/relay-java/src/main/resources/gnirehtet/NOTICE.txt",
-    }
-    for name, original_path in notices.items():
-        if (name in apk.namelist()) != routing:
-            sys.exit(f"Wrong relay attribution contents · {name}")
-        if routing:
-            original = Path(__file__).resolve().parents[1] / original_path
-            if apk.read(name) != original.read_bytes():
-                sys.exit(f"Unexpected relay attribution text · {name}")
+    check_notices(apk, routing)
     # Older fixed-code peers use this exact public advertisement label for
     # Classic role discovery. No authentication or code selection uses it.
     if b"/once/" in code.replace(b"WGB2/CLASSIC/once/service/", b""):
@@ -241,6 +315,8 @@ with zipfile.ZipFile(args.apk) as apk:
             sys.exit(f"Missing transport component · {symbol!r}")
 if args.update_from:
     check_update(args.update_from, args.apk)
+if args.relay_apk:
+    check_relay()
 print(expected_package, "·", "Per-app VPN and relay notices verified." if routing else "Isolated P0 verified.")
 print(
     "Aware, saved Classic devices, RFCOMM, range-first LE Coded, WGB2, automatic switching, "

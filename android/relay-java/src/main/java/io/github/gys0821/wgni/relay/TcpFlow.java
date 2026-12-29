@@ -255,6 +255,13 @@ final class TcpFlow extends Flow {
         selection.interestOps(ops);
     }
 
+    @Override void close() {
+        super.close();
+        for (Sent segment : unacked) {
+            if (segment.handoff != null) segment.handoff.cancel();
+        }
+    }
+
     @Override void aborted() {
         close();
         relay.emit(key.tcp(sendNext, receiveNext, RST | ACK, 0, null));

@@ -39,8 +39,12 @@
                         <CheckBox android:id="@+id/vpn_auto_default" style="@style/Option" android:layout_marginTop="8dp"
                             android:text="@string/vpn_auto_default" android:saveEnabled="false"/>
                         <TextView android:id="@+id/vpn_default_note" style="@style/Body" android:layout_marginTop="8dp"/>
+                        <CheckBox android:id="@+id/vpn_separate_relay" style="@style/Option" android:layout_marginTop="12dp"
+                            android:text="@string/vpn_separate_relay" android:saveEnabled="false"/>
+                        <TextView android:id="@+id/vpn_relay_status" style="@style/Body" android:layout_marginTop="8dp"
+                            android:accessibilityLiveRegion="polite"/>
                     </LinearLayout>
-                    <TextView style="@style/Label" android:text="@string/app_routes_provider_note"
+                    <TextView android:id="@+id/vpn_provider_note" style="@style/Label" android:text="@string/app_routes_provider_note"
                         android:layout_marginTop="12dp"/>
                     <Button android:id="@+id/vpn_android_settings" style="@style/Control" android:layout_marginTop="12dp"
                         android:text="@string/vpn_android_settings" android:drawableEnd="@drawable/ic_next"

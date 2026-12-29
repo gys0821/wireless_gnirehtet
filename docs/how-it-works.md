@@ -83,7 +83,7 @@ flowchart LR
     T -->|"Route ID and generation over Aware or Bluetooth"| M["A · WGNI"]
     T -->|"Unknown owner or blocked route"| D["Drop"]
     M -->|"Direct · 0"| R["A · Termux Rust relay"]
-    M -->|"VPN · 1"| J["A · WGNI Java relay"]
+    M -->|"VPN · 1"| J["A · Java relay inside WGNI Aware or WGNI Relay"]
     R --> N["Termux network"]
     J -->|"Bound TCP and UDP sockets"| V["Approved external VPN"]
 ```
@@ -121,6 +121,16 @@ flowchart LR
 The external client must restore the VPN first. After Android reports a usable candidate, WGNI compares its IPv4 coverage and available owner UID with the initial approval. WGNI checks again after about one second. If checks or binding fail, the next waits are two, four and eight seconds. After repeated failures, manual approval or a change in network conditions may be needed. Successful manual approval and stopping sharing both end automatic reapproval for the current session.
 
 Android can hide a VPN’s owner. When it does so for both observations, a different VPN with the same IPv4 coverage can qualify. WGNI cannot verify the server, account or routing inside the external VPN. **B’s protection ends when its WGNI VPN closes**, including after permission loss or process termination. See [the two-device tests](aware-test.md#12-test-per-app-vpn) before relying on either exit.
+
+### Separate socket ownership on A
+
+The provider fixes the relay choice at the start of sharing. Direct and the wireless protocol stay unchanged. By default the VPN Java relay runs in WGNI Aware. With **Separate VPN data usage**, the same engine runs in a bound service in the optional WGNI Relay APK. Its Android UID owns the outbound TCP and UDP sockets. Moving the sockets changes what Android can attribute to each UID. The OS and external VPN determine the final counters.
+
+WGNI Aware checks the paired package, signature, service permission, protocol version and distinct UID. A signature permission protects the service. The service checks the calling UID against the expected signed client for each request. A single Binder transaction transfers a private socket endpoint, the approved network handle, a digest of the normalized IPv4 ranges and the Bluetooth Classic mode flag. No listening port or additional VPN service is involved.
+
+The companion checks its own default VPN, internet capability, block status and IPv4 coverage, then binds a TCP and a UDP test socket before reporting readiness. Both apps filter destinations against the approved ranges. The helper binds every outbound socket to that VPN and watches for loss or changes independently. Disconnection, invalid framing or revoked approval retires the channel. The existing reapproval rules apply to a fresh channel. No packet falls back to another backend.
+
+The duplex channel carries framed IPv4 packets and control messages. Each direction has a bounded write queue with space reserved for control. Classic read pauses and wireless write completions cross the channel so the TCP engine can account for local queuing. An ACK or a closed flow cancels the corresponding pending write. Relay statistics are sampled asynchronously and may trail the current flow counts.
 
 ### Receiver selection and switching
 

@@ -23,10 +23,21 @@ internal class AppRouteStore(context: Context) {
         const val RECEIVER = "receiver_app_routes_v2"
         const val PROVIDER = "provider_app_routes_allowed"
         const val AUTO_DEFAULT = "provider_vpn_reapproval_default"
+        const val SEPARATE_RELAY = "provider_separate_vpn_relay"
         val digest = Regex("[a-f0-9]{64}")
     }
 
     fun providerAllowed() = prefs.all[PROVIDER] == true
+
+    // Keep the choice if the helper disappears. Never silently switch the
+    // user's VPN sockets back to the WGNI Aware UID on package removal.
+    fun separateRelay() = prefs.all[SEPARATE_RELAY] == true
+
+    fun setSeparateRelay(enabled: Boolean) {
+        if (Link.canEditAppRoutes && providerAllowed()) {
+            prefs.edit().putBoolean(SEPARATE_RELAY, enabled).apply()
+        }
+    }
 
     // This preference only preselects a checkbox. No VPN grant, identity or
     // session choice is restored from disk. Malformed settings opt out.

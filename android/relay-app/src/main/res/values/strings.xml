@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name" translatable="false">WGNI Relay</string>
+    <string name="missing">Install WGNI Aware signed by the same publisher.</string>
+    <string name="visible">WGNI Relay can see the external VPN.</string>
+    <string name="unavailable">WGNI Relay has no available VPN.</string>
+    <string name="role">On provider A, this app forwards traffic for the apps selected on B. WGNI Aware starts and stops it automatically.</string>
+    <string name="setup">Include WGNI Aware and WGNI Relay in the external VPN. Exclude Termux. In WGNI Aware, enable Separate VPN data usage under Per-app VPN and check the route in Diagnostics.</string>
+    <string name="open">Open WGNI Aware</string>
+</resources>

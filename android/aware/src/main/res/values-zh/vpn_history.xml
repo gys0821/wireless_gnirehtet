@@ -27,5 +27,7 @@
     <string name="vpn_history_relay">A 的 VPN 中继意外停止。</string>
     <string name="vpn_history_open">A 无法启动 VPN 中继。</string>
     <string name="hint_vpn_blocked">如果仍被阻止，请在 A 上确认 VPN，然后在诊断页面点按“授权当前 VPN”。VPN 路径就绪前，B 上选定的应用仍无法通信。</string>
-    <string name="hint_route_per_app">按应用使用 VPN 时，请检查 A 的外部 VPN 应用中的分流设置。请将此 WGNI 应用纳入 VPN，并排除 Termux。</string>
+    <string name="hint_route_per_app">按应用使用 VPN 时，请检查 A 的外部 VPN 应用中的分流设置。请将此 WGNI 应用纳入 VPN，并排除 Termux。若已开启单独统计 VPN 流量，请同时纳入 WGNI Relay。</string>
+    <string name="vpn_helper_open">无法启动 WGNI Relay。请在 A 上安装配套的 APK，将两个 WGNI 应用加入同一个 VPN，并排除 Termux。</string>
+    <string name="vpn_helper_lost">A 上的 WGNI Relay 已断开。请检查其 VPN 访问权限。重新连接前，所选应用将保持阻止状态。</string>
 </resources>

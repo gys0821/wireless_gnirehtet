@@ -183,7 +183,19 @@ public final class VpnRelay implements Closeable {
             if (pending()) result = sent ? now() : DROPPED;
         }
 
-        void cancel() { canceled = true; }
+        // Registered and invoked on the selector only. A remote radio writer
+        // also needs to invalidate queued retransmissions on ACK or flow close.
+        private Runnable onCancel;
+        public void onCancel(Runnable listener) {
+            if (canceled) listener.run();
+            else onCancel = listener;
+        }
+
+        void cancel() {
+            if (canceled) return;
+            canceled = true;
+            if (onCancel != null) onCancel.run();
+        }
         boolean pending() { return result == PENDING; }
         long expires() { return queuedAt + LOCAL_WRITE_MS; }
         long writtenAt() { return result; }

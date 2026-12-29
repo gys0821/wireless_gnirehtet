@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Optional on A only. The isolated P0 build does not contain this permission. -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <uses-permission android:name="${applicationId}.helper.BIND_RELAY"/>
     <queries>
         <package android:name="com.termux"/>
+        <package android:name="${applicationId}.helper"/>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>

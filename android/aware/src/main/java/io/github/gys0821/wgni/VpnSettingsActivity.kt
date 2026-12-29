@@ -160,6 +160,7 @@ class VpnSettingsActivity : WgniActivity() {
     private val classic by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
     private val coded by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
     private val receiverToggle = ReceiverVpnToggle(this, ::render)
+    private var relayAvailable = false
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
 
@@ -169,6 +170,13 @@ class VpnSettingsActivity : WgniActivity() {
         view(R.id.back).setOnClickListener { finish() }
         view(R.id.app_routes_allow).setOnClickListener {
             store.setProviderAllowed((it as CheckBox).isChecked)
+            if (store.providerAllowed()) relayAvailable = RelayInstallation.available(this)
+            render()
+        }
+        view(R.id.vpn_separate_relay).setOnClickListener {
+            val enabled = (it as CheckBox).isChecked
+            relayAvailable = RelayInstallation.available(this)
+            if (!enabled || relayAvailable) store.setSeparateRelay(enabled)
             render()
         }
         view(R.id.vpn_auto_default).setOnClickListener {
@@ -254,6 +262,21 @@ class VpnSettingsActivity : WgniActivity() {
             isEnabled = editable && allowed
             text(R.id.vpn_default_note).setText(if (isChecked) R.string.vpn_default_on else R.string.vpn_default_off)
         }
+        val separate = allowed && store.separateRelay()
+        findViewById<CheckBox>(R.id.vpn_separate_relay).apply {
+            isChecked = separate
+            isEnabled = editable && allowed && (relayAvailable || separate)
+        }
+        text(R.id.vpn_relay_status).apply {
+            setText(when {
+                !relayAvailable && separate -> R.string.vpn_relay_unavailable
+                !relayAvailable -> R.string.vpn_relay_install
+                separate -> R.string.vpn_relay_selected
+                else -> R.string.vpn_relay_installed
+            })
+            setTextColor(getColor(if (separate && !relayAvailable) R.color.status_warn else R.color.secondary))
+        }
+        text(R.id.vpn_provider_note).setText(if (separate) R.string.vpn_relay_setup else R.string.app_routes_provider_note)
         val selection = store.readForDisplay()
         text(R.id.app_routes_summary).showReceiverVpn(selection)
         view(R.id.app_routes_edit).isEnabled = receiverEditable
@@ -262,6 +285,7 @@ class VpnSettingsActivity : WgniActivity() {
 
     override fun onResume() {
         super.onResume()
+        relayAvailable = store.providerAllowed() && RelayInstallation.available(this)
         Link.listener = ::render
         render()
     }

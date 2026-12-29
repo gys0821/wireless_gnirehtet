@@ -1,0 +1,8 @@
+<resources>
+    <string name="missing">같은 배포자가 서명한 WGNI Aware를 설치하세요.</string>
+    <string name="visible">WGNI Relay에서 외부 VPN이 확인됩니다.</string>
+    <string name="unavailable">WGNI Relay가 사용할 수 있는 VPN이 없습니다.</string>
+    <string name="role">제공 기기 A에서 B가 선택한 앱의 통신을 중계합니다. WGNI Aware가 자동으로 시작하고 종료합니다.</string>
+    <string name="setup">외부 VPN에 WGNI Aware와 WGNI Relay를 포함하고 Termux는 제외하세요. WGNI Aware의 앱별 VPN에서 VPN 데이터 사용량 분리를 켜고 진단 화면에서 경로를 확인하세요.</string>
+    <string name="open">WGNI Aware 열기</string>
+</resources>

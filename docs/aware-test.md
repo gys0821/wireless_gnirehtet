@@ -244,3 +244,14 @@ Record request start and finish times and compare the logs on both devices. A se
 **Scope.** These HTTPS checks cover only the requests observed. To check UDP or look for packets that left without a reply, compare request identifiers and source addresses in logs on an authorized test endpoint. System DNS can use the ordinary route. Android can hide the VPN owner, so another VPN with matching IPv4 coverage may be approved automatically. WGNI cannot detect a server or account change inside the same VPN app. Stopping B’s WGNI VPN ends its protection.
 
 After testing, disconnect B and stop sharing on A. Restore the original per-app VPN settings on both phones, including A’s default for reapproval. Restore the original external VPN and browser settings.
+
+### Optional WGNI Relay on A
+
+Use [the paired APKs](per-app-vpn.md#optional-wgni-relay-on-a) and X, Y, V and D from the split test above. Keep mobile data as A’s uplink. Use non-sensitive test transfers within your data allowance.
+
+1. With separation **off**, record the mobile data counters on A for WGNI Aware, WGNI Relay, Termux and the external VPN. Download a known-size file over a fresh connection in X. Record elapsed time, public exit and counter changes after Android refreshes its statistics.
+2. Stop sharing and turn separation **on**. Include both WGNI apps in the VPN and exclude Termux. Repeat the transfer in X. Look for the increase to move from WGNI Aware to WGNI Relay. Compare Y separately with the same file. Expect V for X and D for Y, with Y using Termux. Record device model, Android build, VPN app, timings and actual counter deltas. Tunnel overhead, diagnostic checks and reporting delays can affect totals.
+3. Disable automatic reapproval for the session. Force-stop WGNI Relay during a transfer. Verify that new requests in X fail and Y keeps D. Restore the companion and reapprove on A. Verify fresh TCP and UDP requests. Repeat with WGNI Relay excluded from the VPN while WGNI Aware is included. X must stay blocked.
+4. Remove the companion with separation enabled. Check that the choice persists and no internal relay takes over. Turn separation off explicitly while idle and repeat the original split test. Then reinstall the matching companion, enable separation and repeat with Bluetooth Classic, LE Long Range and a wireless switch.
+
+For a comparison with a Termux VPN build, keep the endpoint, file, radio, mobile signal and number of trials consistent. Record different VPN servers or protocols as additional variables. Compare setup steps, first connection time, throughput, recovery time and failed requests as well as the data counters.

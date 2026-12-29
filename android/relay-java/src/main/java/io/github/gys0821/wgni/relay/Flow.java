@@ -26,7 +26,7 @@ abstract class Flow {
         close();
     }
 
-    final void close() {
+    void close() {
         selection.cancel();
         try {
             selection.channel().close();
