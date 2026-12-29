@@ -37,7 +37,8 @@ internal class RoutingApplication : Application(), AppRoutePlatform {
 internal class VpnEgressMonitor(
     private val cm: ConnectivityManager, handle: Long,
     private val event: (VpnRouteEvent) -> Unit = {},
-    autoReapprove: Boolean = false
+    autoReapprove: Boolean = false,
+    private val outer: OuterTunnel? = null
 ) : RouteSource, VpnReapproval {
     override val grant = RouteGrant(APP_VPN_KEY, 1, 3)
     private data class Scope(val routes: VpnIpv4Routes, val ownerUid: Int)
@@ -75,6 +76,29 @@ internal class VpnEgressMonitor(
     private var confirmed: Network? = null
     @Volatile private var lease: Lease? = null
 
+    private var stream: String? = null
+    private var waitingScope: Scope? = null
+    private fun ready() = outer == null || (stream != null && outer.fresh())
+
+    // No new inner connection can inherit an earlier stream, even when
+    // OpenVPN keeps the same Android TUN open across a TCP reconnect.
+    private fun streamChanged(next: String?) {
+        val notify = synchronized(this) {
+            if (closed || next == stream) return
+            stream = next
+            invalidate()
+            if (lease != null) return@synchronized withdraw(VpnBlockReason.BRIDGE_LOST)
+            val current = observed
+            if (blockedBy != null) {
+                schedule()
+                return
+            }
+            if (!ready() || current == null || !current.complete || confirmed != current.vpn) return
+            activate(current)
+        }
+        notify?.invoke()
+    }
+
     // Count drops for this sharing session, including earlier VPN epochs.
     private fun capacityDrops() = retiredCapacityDrops + active.sumOf { it.capacityDrops }
 
@@ -86,6 +110,7 @@ internal class VpnEgressMonitor(
             observed?.internet != true -> "WAIT_CAPS"
             observed?.routes == null -> "WAIT_IPV4"
             observed?.allowed != true -> "WAIT_BLOCK_STATUS"
+            !ready() -> "WAIT_TERMUX_STREAM"
             active.isEmpty() -> "WAIT_RECEIVER"
             else -> "SOCKETS_OK"
         }
@@ -100,6 +125,7 @@ internal class VpnEgressMonitor(
     private fun capabilityError(caps: NetworkCapabilities): VpnBlockReason? = when {
         !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> VpnBlockReason.NOT_VPN
         !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> VpnBlockReason.NO_INTERNET_CAP
+        outer?.matchesOwner(caps.ownerUid) == false -> VpnBlockReason.BRIDGE_OWNER
         else -> null
     }
 
@@ -122,8 +148,12 @@ internal class VpnEgressMonitor(
 
         override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
             val entries = ipv4(link)
-            val error = routeError(entries)
-            val next = if (error == null) VpnIpv4Routes.from(entries.map { it.destination }) else null
+            val invalid = routeError(entries)
+            val coverage = if (invalid == null) VpnIpv4Routes.from(entries.map { it.destination }) else null
+            // A bridge profile must cover all IPv4. Other VPN providers can
+            // still offer a split route with the existing destination checks.
+            val error = if (outer != null && coverage?.full == false) VpnBlockReason.BRIDGE_PARTIAL else invalid
+            val next = coverage.takeIf { error == null }
             update(network) {
                 if (routes != next) invalidate()
                 count = entries.size
@@ -160,6 +190,7 @@ internal class VpnEgressMonitor(
         }
         if (initial != null) withdraw(initial)?.invoke()
         try {
+            outer?.observe(::streamChanged)
             cm.registerDefaultNetworkCallback(callback)
             synchronized(this) {
                 registered = true
@@ -205,10 +236,11 @@ internal class VpnEgressMonitor(
             if (confirmed != network) return@synchronized withdraw(VpnBlockReason.DEFAULT_CHANGED)
             if (error != null) return@synchronized withdraw(error)
             val old = lease
-            if (old != null && old.scope.ownerUid != current.ownerUid) {
+            val prior = old?.scope ?: waitingScope
+            if (prior != null && prior.ownerUid != current.ownerUid) {
                 return@synchronized withdraw(VpnBlockReason.DEFAULT_CHANGED)
             }
-            if (old != null && old.scope.routes != current.routes) {
+            if (prior != null && prior.routes != current.routes) {
                 return@synchronized withdraw(VpnBlockReason.IPV4_CHANGED)
             }
             lastRoutes = current.routes
@@ -216,7 +248,10 @@ internal class VpnEgressMonitor(
             if (old != null || !current.complete) return
             // Only the explicitly confirmed, initially usable VPN can arm recovery.
             if (handler != null) initialScope = current.scope()
-            activate(current)
+            if (ready()) activate(current) else {
+                waitingScope = current.scope()
+                null
+            }
         }
         notify?.invoke()
     }
@@ -241,7 +276,7 @@ internal class VpnEgressMonitor(
     private fun schedule() {
         val timer = handler ?: return
         val current = observed ?: return
-        if (closed || !registered || withdrawing || blockedBy == null || pending != null ||
+        if (!ready() || closed || !registered || withdrawing || blockedBy == null || pending != null ||
             attempts >= 4 || !current.complete || current.scope() != initialScope) return
         // Android can redact the VPN owner. Equality includes redaction state,
         // and compares the actual IPv4 coverage, not the number of prefixes.
@@ -257,7 +292,7 @@ internal class VpnEgressMonitor(
     @Synchronized override fun status(): VpnRecoveryState? {
         if (closed || !registered || blockedBy == null) return null
         val current = observed
-        if (withdrawing || current == null || !current.complete) return VpnRecoveryState(null, false)
+        if (!ready() || withdrawing || current == null || !current.complete) return VpnRecoveryState(null, false)
         val same = current.vpn.networkHandle == lastHandle
         if (pending != null) return VpnRecoveryState(null, same, autoPending = true)
         if (token == null) token = VpnCandidate()
@@ -270,7 +305,7 @@ internal class VpnEgressMonitor(
     // approval paths recheck the one-use token after the unlocked IPC calls.
     private fun approveChecked(candidate: VpnCandidate, auto: Boolean): Boolean {
         val expected = synchronized(this) {
-            if (candidate !== token || closed || withdrawing || blockedBy == null ||
+            if (!ready() || candidate !== token || closed || withdrawing || blockedBy == null ||
                 auto != (pending != null)) return false
             val current = observed ?: return false
             if (!current.complete || (auto && current.scope() != initialScope)) return false
@@ -291,7 +326,7 @@ internal class VpnEgressMonitor(
             if (candidate !== token) return false
             invalidate(resetAttempts = false)
             val current = observed ?: return false
-            if (!valid || closed || withdrawing || blockedBy == null || !current.complete ||
+            if (!ready() || !valid || closed || withdrawing || blockedBy == null || !current.complete ||
                 current.vpn != expected.vpn || current.scope() != expected.scope) {
                 if (auto) schedule()
                 return false
@@ -311,6 +346,7 @@ internal class VpnEgressMonitor(
     }
 
     private fun activate(current: Observation): () -> Unit {
+        waitingScope = null
         lease = Lease(current.vpn, current.scope())
         val targets = observers.toList()
         return { targets.forEach { it.refresh() } }
@@ -330,6 +366,7 @@ internal class VpnEgressMonitor(
         }
         // A sustained recovery gets a fresh budget for a later relay failure.
         // A grant alone cannot reset it, as binding may fail on every attempt.
+        waitingScope = null
         val boundAt = lease?.boundAt
         lease = null
         confirmed = null
@@ -385,6 +422,7 @@ internal class VpnEgressMonitor(
 
     override fun capture(attemptActive: () -> Boolean): RouteOpener? {
         val owner = lease ?: return null
+        if (outer?.fresh() == false) return null
         return RouteOpener { ref, reply, failed -> open(owner, ref, reply, failed, attemptActive) }
     }
 
@@ -395,7 +433,7 @@ internal class VpnEgressMonitor(
                      attemptActive: () -> Boolean = { true }): RouteConnector {
         // A native bind can finish after its mux has closed. A replacement
         // mux can already be using the same lease and numeric route epoch.
-        val permitted = { lease === owner && attemptActive() }
+        val permitted = { lease === owner && attemptActive() && outer?.fresh() != false }
         check(permitted() && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
         val bindError = AtomicReference<VpnBlockReason?>()
         val connector = try {
@@ -430,6 +468,7 @@ internal class VpnEgressMonitor(
             retiredNetworks.clear()
             withdraw(null)
         }
+        outer?.close()
         if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
         cleanup?.invoke()
     }

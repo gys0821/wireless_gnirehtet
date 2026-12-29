@@ -52,7 +52,10 @@ internal enum class VpnBlockReason(val message: Int) {
     BIND_TCP(R.string.vpn_history_tcp),
     BIND_UDP(R.string.vpn_history_udp),
     RELAY_FAILURE(R.string.vpn_history_relay),
-    OPEN_CONNECTOR(R.string.vpn_history_open)
+    OPEN_CONNECTOR(R.string.vpn_history_open),
+    BRIDGE_LOST(R.string.vpn_history_bridge_lost),
+    BRIDGE_OWNER(R.string.vpn_history_bridge_owner),
+    BRIDGE_PARTIAL(R.string.vpn_history_bridge_partial)
 }
 
 internal enum class VpnStage(val label: Int) {

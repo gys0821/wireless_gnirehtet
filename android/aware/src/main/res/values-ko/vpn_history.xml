@@ -25,6 +25,9 @@
     <string name="vpn_history_tcp">A에서 TCP 소켓을 VPN에 바인딩하지 못했습니다.</string>
     <string name="vpn_history_udp">A에서 UDP 소켓을 VPN에 바인딩하지 못했습니다.</string>
     <string name="vpn_history_relay">A의 VPN 릴레이가 예기치 않게 종료되었습니다.</string>
+    <string name="vpn_history_bridge_lost">A의 인증된 Termux 중계기 연결이 끊기거나 변경되었습니다.</string>
+    <string name="vpn_history_bridge_owner">A에서 VPN을 제공하는 앱이 OpenVPN for Android인지 확인할 수 없습니다.</string>
+    <string name="vpn_history_bridge_partial">A의 OpenVPN 프로필이 모든 IPv4 목적지를 포함해야 합니다. 두 /1 경로를 확인하세요.</string>
     <string name="vpn_history_open">A에서 VPN 릴레이를 시작하지 못했습니다.</string>
     <string name="hint_vpn_blocked">차단이 계속되면 A에서 VPN을 확인한 뒤 진단 화면에서 ‘현재 VPN 허용’을 누르세요. VPN 경로가 준비될 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
     <string name="hint_route_per_app">앱별 VPN을 사용하려면 A의 외부 VPN 앱에서 분할 터널링 설정을 확인하세요. 이 WGNI 앱을 VPN에 포함하고 Termux는 제외하세요.</string>

@@ -519,6 +519,93 @@ class VpnEgressMonitorTest {
     private fun automatic(handle: Long = vpn.networkHandle) =
         VpnEgressMonitor(cm, handle, autoReapprove = true).also { it.watch(states::add) }
 
+    private class Outer : OuterTunnel {
+        lateinit var changed: (String?) -> Unit
+        var current: String? = null
+        var closed = false
+        override fun observe(changed: (String?) -> Unit) { this.changed = changed }
+        override fun matchesOwner(uid: Int) = uid < 0 || uid == 10191
+        override fun fresh() = !closed && current != null
+        fun set(epoch: String?) { current = epoch; changed(epoch) }
+        override fun close() { closed = true }
+    }
+
+    private fun halves() = routes(listOf("0.0.0.0" to 1, "128.0.0.0" to 1))
+
+    @Test fun outerStreamCannotAuthorizeChangedScopeOrUseAStaleApproval() {
+        val bridge = Outer()
+        VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = false, outer = bridge).use { source ->
+            source.watch(states::add)
+            available(link = halves())
+            source.assertBlocked()
+            assertTrue(source.diagnostics().contains("WAIT_TERMUX_STREAM"))
+            val reduced = routes(listOf("127.0.0.0" to 8))
+            networks.link = reduced
+            callback.onLinkPropertiesChanged(vpn, reduced)
+            bridge.set("one")
+            main.idleFor(20, SECONDS)
+            source.assertBlocked()
+            assertNull(source.status()?.candidate)
+            assertTrue(source.diagnostics().contains("BRIDGE_PARTIAL"))
+            networks.link = halves()
+            callback.onLinkPropertiesChanged(vpn, halves())
+            val old = checkNotNull(source.status()?.candidate)
+            bridge.set(null)
+            assertNull(source.status()?.candidate)
+            bridge.set("two")
+            assertFalse(source.approve(old))
+            assertTrue(source.approve(checkNotNull(source.status()?.candidate)))
+            source.connector()
+            bridge.set(null)
+            assertTrue(bound.allClosed())
+            assertEquals(listOf(false, true, false), states.toList())
+            bridge.set("three")
+            main.idleFor(20, SECONDS)
+            source.assertBlocked()
+        }
+        assertTrue(bridge.closed)
+        bridge.set("after")
+        assertEquals(listOf(false, true, false), states.toList())
+    }
+
+    @Test fun readyVpnNeedsLiveOuterStreamAndKeepsItsOriginalScope() {
+        val bridge = Outer()
+        VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+            source.watch(states::add)
+            available(link = halves())
+            assertNull(source.capture { true })
+            bridge.set("one")
+            source.connector()
+            bridge.set("one")
+            assertEquals(listOf(false, true), states.toList())
+            callback.onCapabilitiesChanged(vpn, caps().also {
+                ReflectionHelpers.setField(it, "mOwnerUid", 10192)
+            })
+            assertTrue(bound.allClosed())
+            source.assertBlocked()
+            assertNull(source.status()?.candidate)
+            bridge.set("two")
+            main.idleFor(20, SECONDS)
+            source.assertBlocked()
+        }
+    }
+
+    @Test fun aLiveBridgeWithOneMissingHalfCannotStartOrBeReapproved() {
+        val bridge = Outer()
+        VpnEgressMonitor(cm, vpn.networkHandle, autoReapprove = true, outer = bridge).use { source ->
+            source.watch(states::add)
+            bridge.set("one")
+            available(link = routes(listOf("0.0.0.0" to 1)))
+            main.idleFor(20, SECONDS)
+            assertFalse(source.automatic)
+            assertNull(source.status()?.candidate)
+            assertNull(source.capture { true })
+            source.assertBlocked()
+            assertTrue(bound.tcp.isEmpty() && bound.udp.isEmpty())
+            assertEquals(listOf(false), states.toList())
+        }
+    }
+
     @Test fun automaticRecoveryRequiresAnInitiallyConfirmedAndUsableVpn() {
         for (handle in listOf(0L, replacement.networkHandle, vpn.networkHandle)) {
             automatic(handle).use { source ->

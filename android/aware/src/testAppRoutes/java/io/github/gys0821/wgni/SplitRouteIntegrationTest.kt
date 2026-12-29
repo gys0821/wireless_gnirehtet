@@ -42,6 +42,25 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 class SplitRouteIntegrationTest {
     private val tun = TestTun()
     private var medium = Transport.AWARE
+    private var outer: TestOuter? = null
+    private class TestOuter : OuterTunnel {
+        lateinit var signal: (String?) -> Unit
+        var stream: String? = "first"
+        override fun observe(changed: (String?) -> Unit) {
+            signal = changed
+            changed(stream)
+        }
+        fun change(value: String?) { stream = value; signal(value) }
+        override fun fresh() = stream != null
+        override fun matchesOwner(uid: Int) = true
+        override fun close() { stream = null }
+    }
+    private fun registry(automatic: Boolean): RouteRegistry {
+        val bridge = outer ?: return app.registry(vpn.networkHandle, automatic) { history.add(it) }
+        val monitor = VpnEgressMonitor(cm, vpn.networkHandle, { history.add(it) }, automatic, bridge)
+        return RouteRegistry(listOf(monitor), monitor::diagnostics, monitor)
+    }
+
     private val vpn = ShadowNetwork.newInstance(41)
     private val bound = Shadow.extract<VpnEgressMonitorTest.Bindings>(vpn)
     private val app = RuntimeEnvironment.getApplication() as RoutingApplication
@@ -64,6 +83,11 @@ class SplitRouteIntegrationTest {
             addRoute(ReflectionHelpers.callConstructor(RouteInfo::class.java,
                 from(IpPrefix::class.java, IpPrefix(ip, prefix)), from(InetAddress::class.java, gateway),
                 from(String::class.java, interfaceName), from(Int::class.javaPrimitiveType!!, RouteInfo.RTN_UNICAST)))
+        }
+        if (outer != null) {
+            add(InetAddress.getByName("0.0.0.0"), 1)
+            add(InetAddress.getByName("128.0.0.0"), 1)
+            return@apply
         }
         repeat(32) { add(InetAddress.getByName("198.18.${it * 2}.0"), 24) }
         add(local, 32)
@@ -171,7 +195,7 @@ class SplitRouteIntegrationTest {
         val receiver = ReceiverRoutes(RoutePolicy(mapOf(10101 to APP_VPN_KEY)),
             owner = { _, src, _ -> if (src.port == selected || src.port == fresh) 10101 else 10102 },
             nanoTime = { 0L }, status = { states.add(it) })
-        app.registry(vpn.networkHandle, autoReapprove = automatic) { history.add(it) }.use { registry ->
+        registry(automatic).use { registry ->
             ready(vpn, checkNotNull(local))
             DatagramSocket(0, checkNotNull(local)).use { echo ->
                 echo.soTimeout = 3000
@@ -378,4 +402,36 @@ class SplitRouteIntegrationTest {
         assertEquals(0L, host.sample().filtered)
         assertTrue(states.isEmpty())
     }
+
+    private fun outerLoss(method: Transport) {
+        medium = method
+        val bridge = TestOuter().also { outer = it }
+        connected(automatic = true) { registry, _, peer, echo, relay ->
+            val live = covered(echo, selected, bound)
+            bridge.change(null)
+            assertEquals(false, states.poll(3, SECONDS))
+            assertTrue(live.isClosed)
+            shadowOf(Looper.getMainLooper()).idleFor(45, SECONDS)
+            assertNull(registry.vpnReapproval!!.status()?.candidate)
+            tun.send(packet(echo.localAddress, echo.localPort, selected, Random.nextBytes(16)))
+            ordinary(relay)
+            assertEquals(1L, peer.sample().filtered)
+            assertTrue(states.isEmpty())
+            bridge.change("second")
+            shadowOf(Looper.getMainLooper()).idleFor(2, SECONDS)
+            assertEquals(true, states.poll(3, SECONDS))
+            val replacement = covered(echo, fresh, bound)
+            assertNotSame(live, replacement)
+            ordinary(relay)
+            // Same Android network and interface, a different external stream.
+            bridge.change("third")
+            assertEquals(false, states.poll(3, SECONDS))
+            assertTrue(replacement.isClosed)
+            ordinary(relay)
+        }
+    }
+
+    @Test fun awareLosesOnlyOuterRoute() = outerLoss(Transport.AWARE)
+    @Test fun classicLosesOnlyOuterRoute() = outerLoss(Transport.CLASSIC)
+    @Test fun longRangeLosesOnlyOuterRoute() = outerLoss(Transport.CODED)
 }

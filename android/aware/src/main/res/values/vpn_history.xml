@@ -25,6 +25,9 @@
     <string name="vpn_history_tcp">A could not bind a TCP socket to the VPN.</string>
     <string name="vpn_history_udp">A could not bind a UDP socket to the VPN.</string>
     <string name="vpn_history_relay">The VPN relay on A stopped unexpectedly.</string>
+    <string name="vpn_history_bridge_lost">The authenticated Termux bridge on A stopped or changed connections.</string>
+    <string name="vpn_history_bridge_owner">A could not match the VPN owner to OpenVPN for Android.</string>
+    <string name="vpn_history_bridge_partial">The OpenVPN profile on A must cover all IPv4 destinations. Check both /1 routes.</string>
     <string name="vpn_history_open">A could not start the VPN relay.</string>
     <string name="hint_vpn_blocked">If the route is still blocked, check the VPN on A and tap “Approve current VPN” in Diagnostics. Selected apps on B stay blocked until the VPN route is ready.</string>
     <string name="hint_route_per_app">For per-app VPN, check the split tunneling settings in the VPN app on A. Include this WGNI app in the VPN and exclude Termux.</string>
