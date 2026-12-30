@@ -30,4 +30,15 @@
     <string name="hint_route_per_app">按应用使用 VPN 时，请检查 A 的外部 VPN 应用中的分流设置。请将此 WGNI 应用纳入 VPN，并排除 Termux。若已开启单独统计 VPN 流量，请同时纳入 WGNI Relay。</string>
     <string name="vpn_helper_open">无法启动 WGNI Relay。请在 A 上安装配套的 APK，将两个 WGNI 应用加入同一个 VPN，并排除 Termux。</string>
     <string name="vpn_helper_lost">A 上的 WGNI Relay 已断开。请检查其 VPN 访问权限。重新连接前，所选应用将保持阻止状态。</string>
+    <string name="vpn_helper_default_changed">A 上 WGNI Relay 的默认网络已更改。</string>
+    <string name="vpn_helper_capabilities">WGNI Relay 无法继续验证 VPN 所属应用或互联网访问能力。</string>
+    <string name="vpn_helper_routes">WGNI Relay 无法继续验证已批准的 IPv4 路由。</string>
+    <string name="vpn_helper_blocked">Android 已阻止 A 上的 WGNI Relay 访问 VPN。请检查其后台数据和电池设置。</string>
+    <string name="vpn_helper_network_lost">A 上的 WGNI Relay 已失去与获批 VPN 的连接。</string>
+    <string name="vpn_helper_bind_tcp">WGNI Relay 无法将 TCP 套接字绑定到 VPN。</string>
+    <string name="vpn_helper_bind_udp">WGNI Relay 无法将 UDP 套接字绑定到 VPN。</string>
+    <string name="vpn_helper_engine">WGNI Relay 的套接字中继意外停止。</string>
+    <string name="vpn_helper_channel">A 上两个 WGNI 应用之间的本地通道已关闭。</string>
+    <string name="vpn_helper_service">Android 报告 WGNI Relay 服务已断开。</string>
+    <string name="vpn_helper_control">两个 WGNI 应用之间的控制消息队列已满。</string>
 </resources>

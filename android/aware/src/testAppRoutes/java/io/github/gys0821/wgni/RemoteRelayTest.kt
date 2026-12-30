@@ -2,7 +2,9 @@ package io.github.gys0821.wgni
 
 import android.net.IpPrefix
 import io.github.gys0821.wgni.relay.VpnRelay
+import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.FilterOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -245,21 +247,165 @@ class RemoteRelayTest {
         }
     }
 
-    @Test fun stalledChannelReservesSpaceForTcpAndControlThenClosesOnControlOverflow() {
+    @Test fun stalledHelperPausesFourDownloadsAndResumesWithoutRetransmissions() = sockets { a, b ->
+        val block = AtomicBoolean()
+        val release = CountDownLatch(1)
+        val output = object : FilterOutputStream(b.getOutputStream()) {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (block.get()) check(release.await(5, SECONDS))
+                out.write(bytes, offset, length)
+            }
+        }
+        val stream = RelayStream(b.getInputStream(), output, b::close)
+        val remotes = mutableListOf<Socket>()
+        try {
+            RelayHost(stream, binder, false, routes::coversDestination, hostClosed::countDown).use { host ->
+                host.start()
+                client(a.stream()).use { client ->
+                    client.start()
+                    ServerSocket(0, 4, local).use { server ->
+                        server.soTimeout = 3000
+                        val next = IntArray(4)
+                        fun send(i: Int, ack: Int? = null) {
+                            val packet = request(server.localPort, true, ack)
+                            ByteBuffer.wrap(packet).putShort(20, (31000 + i).toShort())
+                            assertTrue(client.trySend(OwnedPacket(packet)))
+                        }
+                        for (i in next.indices) {
+                            send(i)
+                            remotes.add(server.accept())
+                            val syn = ByteBuffer.wrap(checkNotNull(replies.poll(3, SECONDS)))
+                            assertEquals(0x12, syn.get(33).toInt())
+                            next[i] = syn.getInt(24) + 1
+                            send(i, next[i])
+                        }
+                        // No download has reached the client yet, so the
+                        // wireless mux cannot signal pressure on its own.
+                        block.set(true)
+                        val size = 32 * 1024
+                        remotes.forEach { it.getOutputStream().write(ByteArray(size)) }
+                        waitUntil { stream.locallyPaused }
+                        assertTrue(replies.isEmpty())
+                        release.countDown()
+                        val received = IntArray(next.size)
+                        while (received.any { it < size }) {
+                            val packet = ByteBuffer.wrap(checkNotNull(replies.poll(3, SECONDS)))
+                            val i = packet.getShort(22).toInt() - 31000
+                            assertEquals(next[i], packet.getInt(24))
+                            val count = packet.capacity() - 40
+                            assertTrue(count > 0)
+                            next[i] += count
+                            val before = received[i]
+                            received[i] += count
+                            if (before / 8192 != received[i] / 8192) send(i, next[i])
+                        }
+                        assertArrayEquals(IntArray(next.size) { size }, received)
+                        waitUntil { client.relayStats() != null }
+                        assertEquals(0L, checkNotNull(client.relayStats()).retransmissions)
+                        assertFalse(stream.locallyPaused)
+                    }
+                }
+            }
+        } finally {
+            release.countDown()
+            remotes.forEach { it.close() }
+        }
+    }
+
+    @Test fun localDrainAndPeerResumeCannotOverrideEachOthersPause() = sockets { a, b ->
+        b.soTimeout = 3000
+        val input = DataInputStream(b.getInputStream())
+        a.stream().use { stream ->
+            val changes = LinkedBlockingQueue<Boolean>()
+            stream.onReadPressure { changes.add(it) }
+            val packet = request(443, true)
+            repeat(47) { assertTrue(stream.packet(packet)) }
+            assertTrue(changes.isEmpty())
+            assertTrue(stream.packet(packet))
+            assertTrue(changes.remove())
+            stream.setPeerPaused(true)
+            stream.setPeerPaused(false)
+            assertTrue(changes.isEmpty())
+            stream.setPeerPaused(true)
+            stream.start({ _, _ -> }, {})
+            repeat(48) { RelayFrame.readPacket(input, input.readUnsignedShort()) }
+            waitUntil { !stream.locallyPaused }
+            assertTrue(changes.isEmpty())
+            stream.setPeerPaused(false)
+            assertFalse(changes.remove())
+            assertTrue(changes.isEmpty())
+        }
+    }
+
+    @Test fun stalledWriterKeepsLatestPressureWithoutLosingPacketsOrBluetoothReceipts() = sockets { a, b ->
+        b.soTimeout = 3000
+        val input = DataInputStream(b.getInputStream())
+        a.stream().use { stream ->
+            // Hold the writer at startup so all transitions occur with the
+            // data queue full. A second reader can still be draining replies.
+            val packet = request(443, true)
+            repeat(64) { assertTrue(stream.packet(packet)) }
+            repeat(256) {
+                stream.control(RelayFrame.PAUSE)
+                stream.control(RelayFrame.RESUME)
+            }
+            stream.control(RelayFrame.SENT) { it.writeInt(7) }
+            stream.control(RelayFrame.DROPPED) { it.writeInt(8) }
+            assertTrue(stream.open)
+            stream.start({ _, _ -> }, {})
+            repeat(64) {
+                assertArrayEquals(packet, RelayFrame.readPacket(input, input.readUnsignedShort()))
+            }
+            assertEquals(RelayFrame.RESUME, input.readUnsignedShort())
+            assertEquals(RelayFrame.SENT, input.readUnsignedShort())
+            assertEquals(7, input.readInt())
+            assertEquals(RelayFrame.DROPPED, input.readUnsignedShort())
+            assertEquals(8, input.readInt())
+            // Once the update was written, a later transition needs its own frame.
+            stream.control(RelayFrame.PAUSE)
+            assertEquals(RelayFrame.PAUSE, input.readUnsignedShort())
+            assertTrue(stream.open)
+        }
+    }
+
+    @Test fun stalledChannelReservesSpaceForTcpAndControlThenClosesOnReceiptOverflow() {
         val count = AtomicInteger()
         RelayStream(java.io.ByteArrayInputStream(byteArrayOf()), java.io.ByteArrayOutputStream(),
             { count.incrementAndGet() }).use { stream ->
             // No writer started, the queue cannot drain during this test.
-            repeat(56) { assertTrue(stream.packet(request(53))) }
+            stream.onReadPressure {}
+            repeat(55) { assertTrue(stream.packet(request(53))) }
+            assertFalse(stream.locallyPaused)
+            assertTrue(stream.packet(request(53)))
+            assertTrue(stream.locallyPaused)
             assertFalse(stream.packet(request(53)))
             repeat(8) { assertTrue(stream.packet(request(443, true))) }
             assertFalse(stream.packet(request(443, true)))
-            repeat(64) { stream.control(RelayFrame.PAUSE) }
+            repeat(64) { id -> stream.control(RelayFrame.SENT) { it.writeInt(id + 1) } }
             assertTrue(stream.open)
-            stream.control(RelayFrame.RESUME)
+            stream.control(RelayFrame.DROPPED) { it.writeInt(65) }
             assertFalse(stream.open)
         }
         assertEquals(1, count.get())
+    }
+
+    @Test fun onlyKnownStatusCodesSurviveAndTheFirstCloseWins() {
+        assertNull(RelayFailure.decode(null))
+        assertNull(RelayFailure.decode("Remote error: 10.0.0.1"))
+        assertNull(RelayFailure.decode("WGNI/BLOCKED extra"))
+        for (reason in RelayFailure.entries) {
+            assertEquals(reason, RelayFailure.decode("Remote error: " + reason.tag))
+            var released = false
+            val stream = RelayStream(java.io.ByteArrayInputStream(byteArrayOf()),
+                java.io.ByteArrayOutputStream(), { released = true }) {
+                check(!released)
+                reason
+            }
+            stream.close()
+            stream.abort(RelayFailure.SERVICE)
+            assertTrue(released)
+            assertEquals(reason, stream.failure)
+        }
     }
 
     @Test fun badVersionAndUnexpectedFrameFailClosed() {

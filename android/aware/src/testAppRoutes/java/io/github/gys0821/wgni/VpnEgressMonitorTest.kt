@@ -532,7 +532,13 @@ class VpnEgressMonitorTest {
         }
     }
 
-    @Test fun helperLossBlocksOnlyVpnAndReapprovalUsesFreshStream() {
+    @Test fun helperLossBlocksOnlyVpnAndReapprovalUsesFreshStream() =
+        disconnect(null, VpnBlockReason.HELPER_LOST)
+
+    @Test fun helperReportsUidBlockBeforeEofAndReapprovalRequiresNewSockets() =
+        disconnect(RelayFailure.BLOCKED, VpnBlockReason.HELPER_BLOCKED)
+
+    private fun disconnect(status: RelayFailure?, expected: VpnBlockReason) {
         val streams = LinkedBlockingQueue<Socket>()
         val local = InetAddress.getByName("127.0.0.1")
         val dialer = RelayDialer { handle, fingerprint, classic, permitted ->
@@ -549,7 +555,7 @@ class VpnEgressMonitorTest {
                     writeShort(RelayFrame.READY)
                     writeInt(RelayContract.VERSION)
                 }
-                RelayStream(sock.getInputStream(), sock.getOutputStream(), sock::close)
+                RelayStream(sock.getInputStream(), sock.getOutputStream(), sock::close) { status }
             }
         }
         VpnEgressMonitor(cm, vpn.networkHandle, helper = dialer).use { source ->
@@ -578,7 +584,7 @@ class VpnEgressMonitorTest {
                 val old = change(true)
                 streams.remove().close()
                 change(false)
-                assertTrue(source.diagnostics().contains("HELPER_LOST"))
+                assertTrue(source.diagnostics().contains(expected.name))
                 val stale = packet(445, 0xc0000201.toInt()).bytes
                 mux.submit(old, stale, stale.size)
                 val regular = packet(446, 0xc0000201.toInt()).bytes

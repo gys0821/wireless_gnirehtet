@@ -30,4 +30,15 @@
     <string name="hint_route_per_app">For per-app VPN, check the split tunneling settings in the VPN app on A. Include this WGNI app in the VPN and exclude Termux. If separate VPN data usage is on, also include WGNI Relay.</string>
     <string name="vpn_helper_open">WGNI Relay did not start. Install the matching APK on A and include both WGNI apps in the same VPN. Keep Termux excluded.</string>
     <string name="vpn_helper_lost">WGNI Relay disconnected on A. Check its VPN access. Selected apps stay blocked until it reconnects.</string>
+    <string name="vpn_helper_default_changed">The default network for WGNI Relay changed on A.</string>
+    <string name="vpn_helper_capabilities">WGNI Relay could no longer verify the VPN owner or internet capability.</string>
+    <string name="vpn_helper_routes">WGNI Relay could no longer verify the approved IPv4 routes.</string>
+    <string name="vpn_helper_blocked">Android blocked VPN access for WGNI Relay on A. Check its background data and battery settings.</string>
+    <string name="vpn_helper_network_lost">WGNI Relay lost its approved VPN on A.</string>
+    <string name="vpn_helper_bind_tcp">WGNI Relay could not bind a TCP socket to the VPN.</string>
+    <string name="vpn_helper_bind_udp">WGNI Relay could not bind a UDP socket to the VPN.</string>
+    <string name="vpn_helper_engine">The socket relay in WGNI Relay stopped unexpectedly.</string>
+    <string name="vpn_helper_channel">The local channel between the two WGNI apps closed on A.</string>
+    <string name="vpn_helper_service">Android reported that the WGNI Relay service disconnected.</string>
+    <string name="vpn_helper_control">The control queue between the two WGNI apps filled up.</string>
 </resources>

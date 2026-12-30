@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.os.Parcelable
 import java.io.IOException
 
 // One Binder transaction per VPN route generation. Each generation has its
@@ -47,7 +48,10 @@ internal object RelayContract {
             data.writeLong(handle)
             data.writeByteArray(coverage)
             data.writeBoolean(classic)
-            pipe.writeToParcel(data, 0)
+            // Transfer the remote end silently. A regular close of this copy
+            // would post an early OK and mask the helper's eventual status.
+            val flags = if (pipe.canDetectErrors()) Parcelable.PARCELABLE_WRITE_RETURN_VALUE else 0
+            pipe.writeToParcel(data, flags)
             // A positive response comes on the new channel only after both
             // real socket types have been checked in the other UID.
             if (!service.transact(OPEN, data, null, IBinder.FLAG_ONEWAY)) throw IOException("Unsupported relay")

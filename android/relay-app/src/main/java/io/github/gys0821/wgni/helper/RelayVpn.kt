@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import android.os.Build
+import io.github.gys0821.wgni.RelayFailure
 import io.github.gys0821.wgni.VpnIpv4Routes
 import io.github.gys0821.wgni.relay.VpnRelay
 import java.io.Closeable
@@ -18,6 +19,7 @@ import java.nio.channels.SocketChannel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 // A handle identifies a network, not permission to use it. Check the default
 // and block status for this APK's UID independently of WGNI Aware.
@@ -27,7 +29,12 @@ internal class RelayVpn(
     private val coverage: ByteArray,
     private val revoked: () -> Unit
 ) : ConnectivityManager.NetworkCallback(), VpnRelay.Binder, Closeable {
-    private val closed = AtomicBoolean()
+    // Publish revocation and its cause together. A late callback or a bind
+    // returning after shutdown must never replace the original result.
+    private class End(val failure: RelayFailure?)
+    private val ended = AtomicReference<End?>()
+    val failure: RelayFailure? get() = ended.get()?.failure
+    private val closed get() = ended.get() != null
     private val registered = AtomicBoolean()
     private val observed = CountDownLatch(1)
     private lateinit var vpn: Network
@@ -52,46 +59,63 @@ internal class RelayVpn(
 
     // Android serializes callbacks. A failed observation retires this entire
     // session even if the same default returns. A new grant needs a new pipe.
-    private inline fun observe(network: Network, check: () -> Boolean) {
-        if (closed.get()) return
-        if (network != vpn || !runCatching { check() }.getOrDefault(false)) {
-            close()
-            return
-        }
+    private inline fun observe(network: Network, reason: RelayFailure, check: () -> Boolean) {
+        if (closed) return
+        if (network != vpn) return end(RelayFailure.DEFAULT_CHANGED)
+        if (!runCatching { check() }.getOrDefault(false)) return end(reason)
         if (available && allowed && covered && owner != null) observed.countDown()
     }
 
-    override fun onAvailable(network: Network) = observe(network) {
+    override fun onAvailable(network: Network) = observe(network, RelayFailure.DEFAULT_CHANGED) {
         available = true
         true
     }
 
-    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = observe(network) {
-        matches(caps).also { if (it && owner == null) owner = caps.ownerUid }
-    }
+    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+        observe(network, RelayFailure.CAPABILITIES) {
+            matches(caps).also { if (it && owner == null) owner = caps.ownerUid }
+        }
 
-    override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = observe(network) {
-        covered = verifiedRoutes(link) != null
-        covered
-    }
+    override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) =
+        observe(network, RelayFailure.ROUTES) {
+            covered = verifiedRoutes(link) != null
+            covered
+        }
 
-    override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = observe(network) {
-        allowed = !blocked
-        allowed
-    }
+    override fun onBlockedStatusChanged(network: Network, blocked: Boolean) =
+        observe(network, RelayFailure.BLOCKED) {
+            allowed = !blocked
+            allowed
+        }
 
     override fun onLost(network: Network) {
-        if (network == vpn) close()
+        if (network == vpn) end(RelayFailure.NETWORK_LOST)
     }
+
+    private inline fun <T> checked(reason: RelayFailure, action: () -> T): T = try {
+        action()
+    } catch (e: Exception) {
+        end(reason)
+        throw e
+    }
+
+    private fun reject(reason: RelayFailure): Boolean {
+        end(reason)
+        return false
+    }
+
+    private fun currentNetwork() = checked(RelayFailure.DEFAULT_CHANGED) { cm.activeNetwork }
 
     // The service owns this method's worker. No synchronous reads from a
     // ConnectivityManager callback, Binder dispatch or Android's main thread.
     fun prepare(): Boolean {
-        if (closed.get() || handle == 0L) return false
-        vpn = cm.activeNetwork?.takeIf { it.networkHandle == handle } ?: return false
+        if (closed) return false
+        if (handle == 0L) return reject(RelayFailure.DEFAULT_CHANGED)
+        vpn = currentNetwork()?.takeIf { it.networkHandle == handle }
+            ?: return reject(RelayFailure.DEFAULT_CHANGED)
         cm.registerDefaultNetworkCallback(this)
         registered.set(true)
-        if (closed.get()) {
+        if (closed) {
             unregister()
             return false
         }
@@ -104,14 +128,20 @@ internal class RelayVpn(
             it.configureBlocking(false)
             bind(it.socket())
         }
-        if (cm.getNetworkCapabilities(vpn)?.let(::matches) != true) return false
-        val current = cm.getLinkProperties(vpn)?.let(::verifiedRoutes) ?: return false
-        if (cm.activeNetwork != vpn || !valid()) return false
+        val capable = checked(RelayFailure.CAPABILITIES) {
+            cm.getNetworkCapabilities(vpn)?.let(::matches) == true
+        }
+        val current = checked(RelayFailure.ROUTES) { cm.getLinkProperties(vpn)?.let(::verifiedRoutes) }
+        // Android may already return null properties for a replaced network.
+        if (currentNetwork() != vpn) return reject(RelayFailure.DEFAULT_CHANGED)
+        if (!capable) return reject(RelayFailure.CAPABILITIES)
+        if (current == null) return reject(RelayFailure.ROUTES)
+        if (!valid()) return false
         approved = current
         return valid()
     }
 
-    override fun valid() = !closed.get() && observed.count == 0L
+    override fun valid() = observed.count == 0L && !closed
 
     // Recheck each packet inside the UID that opens the sockets, even when
     // the submitting client has already checked its own view of the VPN.
@@ -123,13 +153,13 @@ internal class RelayVpn(
 
     override fun bind(socket: Socket) {
         verify()
-        vpn.bindSocket(socket)
+        checked(RelayFailure.BIND_TCP) { vpn.bindSocket(socket) }
         verify()
     }
 
     override fun bind(socket: DatagramSocket) {
         verify()
-        vpn.bindSocket(socket)
+        checked(RelayFailure.BIND_UDP) { vpn.bindSocket(socket) }
         verify()
     }
 
@@ -137,10 +167,11 @@ internal class RelayVpn(
         if (registered.compareAndSet(true, false)) runCatching { cm.unregisterNetworkCallback(this) }
     }
 
-    override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+    override fun close() = end(null)
+
+    private fun end(reason: RelayFailure?) {
+        if (!ended.compareAndSet(null, End(reason))) return
         observed.countDown()
-        revoked()
-        unregister()
+        try { revoked() } finally { unregister() }
     }
 }

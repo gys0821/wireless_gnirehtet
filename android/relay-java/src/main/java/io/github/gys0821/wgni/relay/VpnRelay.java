@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.nio.channels.CancelledKeyException;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectableChannel;
 import java.nio.channels.SelectionKey;
@@ -348,7 +349,7 @@ public final class VpnRelay implements Closeable {
                         Flow flow = (Flow) key.attachment();
                         try {
                             flow.ready(key.readyOps(), scratch);
-                        } catch (IOException e) {
+                        } catch (IOException | CancelledKeyException e) {
                             flow.aborted();
                         }
                         updated(flow);
@@ -397,7 +398,20 @@ public final class VpnRelay implements Closeable {
         window = readPaused() ? 0 : window * 1024;
         if (window == downloadWindow) return;
         downloadWindow = window;
-        for (Flow flow : tcpFlows.values()) ((TcpFlow) flow).interests();
+        // A socket can close between checking its key and changing interests.
+        // Retire it here without invalidating other sockets in the same VPN.
+        for (Iterator<Flow> it = tcpFlows.values().iterator(); it.hasNext();) {
+            TcpFlow flow = (TcpFlow) it.next();
+            try {
+                flow.interests();
+            } catch (CancelledKeyException e) {
+                flow.aborted();
+            }
+            if (!flow.selection.isValid()) {
+                it.remove();
+                publishCounts();
+            }
+        }
     }
 
     // Keep an early bound on the next timer. Extending a flow deadline may
@@ -452,7 +466,7 @@ public final class VpnRelay implements Closeable {
             }
             try {
                 flow.input(packet);
-            } catch (IOException e) {
+            } catch (IOException | CancelledKeyException e) {
                 flow.aborted();
             }
             updated(flow);
@@ -533,7 +547,7 @@ public final class VpnRelay implements Closeable {
                     draining.input(datagrams.getFirst());
                     datagrams.removeFirst();
                 }
-            } catch (IOException e) {
+            } catch (IOException | CancelledKeyException e) {
                 draining.aborted();
             }
             updated(draining);
@@ -609,7 +623,7 @@ public final class VpnRelay implements Closeable {
                 datagrams = job.extra;
                 datagrams.addFirst(packet);
             }
-        } catch (IOException e) {
+        } catch (IOException | CancelledKeyException e) {
             // A destination failure is local to that 5-tuple.
             if (flow != null) flow.aborted();
             else reject(job);

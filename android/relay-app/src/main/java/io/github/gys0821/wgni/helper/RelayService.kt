@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import io.github.gys0821.wgni.RelayContract
+import io.github.gys0821.wgni.RelayFailure
 import io.github.gys0821.wgni.RelayHost
 import io.github.gys0821.wgni.RelayStream
 import java.io.Closeable
@@ -69,7 +70,9 @@ class RelayService : Service() {
     ) : Runnable, Closeable {
         private val stopped = AtomicBoolean()
         private val vpn = RelayVpn(cm, handle, coverage, ::close)
-        private val host = RelayHost(RelayStream(pipe), vpn, classic, vpn::permits, ::close)
+        private val stream = RelayStream(pipe, report = ::failure)
+        private val host = RelayHost(stream, vpn, classic, vpn::permits, ::close)
+        private fun failure(): RelayFailure = vpn.failure ?: stream.failure ?: RelayFailure.CHANNEL
 
         override fun run() {
             try {

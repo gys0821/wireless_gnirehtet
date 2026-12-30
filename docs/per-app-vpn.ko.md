@@ -13,6 +13,18 @@
 
 **중단과 복구** · 보조 앱을 사용할 수 없거나 승인한 VPN이 달라지면 선택한 앱의 통신을 차단합니다. WGNI Aware 내부 릴레이나 Termux로 자동 전환하지 않습니다. 일반 경로가 살아 있으면 다른 앱은 계속 통신합니다. 문제를 해결한 뒤 자동 재승인을 기다리거나 A에서 **진단 → 현재 VPN 허용**을 선택하세요. 기존 방식으로 돌아가려면 공유를 중지하고 **VPN 데이터 사용량 분리**를 끄세요. 보조 앱만 삭제하면 분리 설정이 남습니다.
 
+**VPN 호환성** · WGNI는 A에서 Android가 두 앱의 기본 VPN으로 알려 준 네트워크에 소켓을 연결합니다. OpenVPN 전용 기능을 사용하지 않습니다. NordVPN 등에서 프로토콜을 바꾸면 활성 네트워크나 IPv4 경로가 바뀔 수 있습니다. 두 앱에 같은 VPN이 적용되고 승인한 IPv4 범위가 유지되어야 합니다.
+
+**진단 읽기** · A의 현재 상태와 최근 문제의 시각을 구분하세요. 현재 `SOCKETS_OK`는 릴레이가 준비된 상태입니다. 최근 문제에서 이 코드는 차단 직전 상태를 뜻합니다. `PARTIAL`은 일부 IPv4 주소만 VPN 경로에 포함된다는 뜻입니다. `OUTSIDE`는 그 범위 밖이라 거부된 패킷 수입니다.
+
+| 최근 문제 | 확인할 항목 |
+|---|---|
+| `HELPER_BLOCKED` | Android가 WGNI Relay의 접근을 차단했습니다. A의 백그라운드 데이터 및 배터리 제한을 확인하세요. |
+| `HELPER_DEFAULT_CHANGED`, `HELPER_NETWORK_LOST`, `HELPER_CAPABILITIES`, `HELPER_ROUTES` | WGNI Relay에서 보이는 기본 네트워크, VPN 정보 또는 IPv4 범위를 확인할 수 없거나 값이 변경됐습니다. 두 앱의 VPN 적용 여부와 VPN 재연결 시각을 확인하세요. |
+| `HELPER_BIND_TCP`, `HELPER_BIND_UDP` | WGNI Relay가 해당 소켓을 승인된 VPN에 연결하지 못했습니다. |
+| `HELPER_SERVICE`, `HELPER_CHANNEL`, `HELPER_CONTROL`, `HELPER_ENGINE` | 각각 Android 서비스 연결 종료, 앱 사이 통신 종료, 제어 대기열 포화, 소켓 중계 중단을 뜻합니다. |
+| `HELPER_LOST` | 상세 종료 사유가 전달되지 않았습니다. 이 기록만으로 VPN 연결 해제나 앱 강제 종료를 판별할 수 없습니다. |
+
 **집계 확인** · A에서 모바일 데이터를 사용해 B의 선택 앱으로 크기가 알려진 파일을 내려받고, A의 Android 앱별 모바일 데이터 사용량에서 WGNI Relay, WGNI Aware, Termux, 외부 VPN 앱의 증가량을 비교하세요. 같은 조건에서 분리를 끄고 반복합니다. VPN 소켓은 WGNI Relay 소유지만 Android 버전과 제조사, VPN 앱의 집계 방식에 따라 표시 결과가 다를 수 있습니다. 터널 자체의 트래픽이나 WGNI의 인터넷 확인 요청은 다른 앱에 표시될 수 있고 통계 반영이 늦을 수 있습니다.
 
 ## 설치와 업데이트

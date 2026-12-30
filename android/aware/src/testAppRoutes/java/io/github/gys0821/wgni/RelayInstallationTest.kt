@@ -64,7 +64,7 @@ class RelayInstallationTest {
             val context = object : ContextWrapper(app) {
                 override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
                     assertEquals(RelayInstallation.component, service.component)
-                    assertEquals(Context.BIND_AUTO_CREATE, flags)
+                    assertEquals(Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT, flags)
                     requested = conn
                     when (mode) {
                         "refused" -> return false

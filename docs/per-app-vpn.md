@@ -16,6 +16,18 @@ WGNI Relay opens the selected TCP and UDP sockets under its own Android UID. [Me
 
 If the companion becomes unavailable, selected traffic stays blocked while the ordinary Termux path can continue. Restore the matching app and VPN, then wait for automatic reapproval or use **Diagnostics → Approve current VPN** on A. Removing the APK preserves the setting. To use the internal relay again, stop sharing and disable **Separate VPN data usage** explicitly.
 
+**VPN compatibility.** WGNI uses Android’s default VPN for each app. It does not require OpenVPN. Changing the protocol in a client such as NordVPN can change the network or the IPv4 routes. Both WGNI apps need access to the same VPN with the approved IPv4 coverage.
+
+**Reading Diagnostics.** Check the time of the most recent issue separately from the current status on A. In a past issue, `SOCKETS_OK` describes the state just before the block. `PARTIAL` means that the VPN covers only part of IPv4. `OUTSIDE` counts packets rejected for falling outside that coverage.
+
+| Most recent issue | What to check |
+|---|---|
+| `HELPER_BLOCKED` | Android blocked WGNI Relay. Check background data and battery restrictions on A. |
+| `HELPER_DEFAULT_CHANGED`, `HELPER_NETWORK_LOST`, `HELPER_CAPABILITIES`, `HELPER_ROUTES` | The default network, VPN identity or capabilities, or IPv4 coverage changed or could no longer be verified for WGNI Relay. Check both apps’ VPN access and when the VPN reconnected. |
+| `HELPER_BIND_TCP`, `HELPER_BIND_UDP` | WGNI Relay could not bind a socket to the approved VPN. |
+| `HELPER_SERVICE`, `HELPER_CHANNEL`, `HELPER_CONTROL`, `HELPER_ENGINE` | The Android service disconnected, the local channel closed, the control queue filled up, or the socket relay stopped, respectively. |
+| `HELPER_LOST` | No detailed status arrived. This alone cannot establish whether the VPN disconnected or Android stopped the app. |
+
 ## Install or update
 
 1. Disconnect B and stop sharing on A. Stop any separate WGNI Routes or P0 test sessions.

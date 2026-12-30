@@ -658,6 +658,41 @@ public class VpnRelayTest {
         }
     }
 
+    @Test public void cancelledKeyDuringPauseResetsOnlyThatTcpSocket() throws Exception {
+        start();
+        try (ServerSocket first = listener(); ServerSocket second = listener()) {
+            int port = first.getLocalPort();
+            int kept = second.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket closing = first.accept()) {
+                int ack = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, ack, ACK, 32000)));
+                assertTrue(relay.trySend(tcp(kept, ISN, 0, SYN, 32000)));
+                try (Socket remote = second.accept()) {
+                    remote.setSoTimeout(3000);
+                    int next = reply(TCP, kept).getInt(24) + 1;
+                    assertTrue(relay.trySend(tcp(kept, ISN + 1, next, ACK, 32000, (byte) 5)));
+                    assertEquals(5, remote.getInputStream().read());
+                    assertEquals(ISN + 2, reply(TCP, kept).getInt(28));
+
+                    // Cancel just one registration, with no packet for that
+                    // flow to remove it before the next interest-set change.
+                    binder.tcp.get(0).close();
+                    relay.setReadPaused(true);
+                    assertEquals(RST | ACK, reply(TCP, port).get(33));
+                    await(() -> relay.tcpCount() == 1);
+                    closing.setSoTimeout(3000);
+                    assertEquals(-1, closing.getInputStream().read());
+                    remote.getOutputStream().write(9);
+                    relay.setReadPaused(false);
+                    assertEquals(9, reply(TCP, kept).get(40));
+                    assertEquals(2, binder.tcp.size());
+                    assertEquals(0, failures.get());
+                }
+            }
+        }
+    }
+
     @Test public void tcpBindExceptionClosesBeforeConnectAndFailsExactlyOnce() throws Exception {
         binder.reject = true;
         start();

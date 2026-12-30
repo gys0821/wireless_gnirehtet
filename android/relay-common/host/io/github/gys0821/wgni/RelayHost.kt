@@ -21,9 +21,11 @@ internal class RelayHost(
     @Synchronized fun start() {
         if (stopped.get()) return
         check(relay == null && binder.valid())
-        val engine = if (classic) VpnRelay.classic(binder, ::reply, ::close)
-            else VpnRelay(binder, { reply(it, null) }, ::close)
+        val failed = Runnable { stop(RelayFailure.ENGINE) }
+        val engine = if (classic) VpnRelay.classic(binder, ::reply, failed)
+            else VpnRelay(binder, { reply(it, null) }, failed)
         relay = engine
+        stream.onReadPressure(engine::setReadPaused)
         stream.control(RelayFrame.READY) { it.writeInt(RelayContract.VERSION) }
         stream.start({ code, input -> receive(engine, code, input) }, ::close)
     }
@@ -61,7 +63,7 @@ internal class RelayHost(
                 check(permits(packet))
                 engine.trySend(packet)
             }
-            RelayFrame.PAUSE, RelayFrame.RESUME -> engine.setReadPaused(code == RelayFrame.PAUSE)
+            RelayFrame.PAUSE, RelayFrame.RESUME -> stream.setPeerPaused(code == RelayFrame.PAUSE)
             RelayFrame.SENT, RelayFrame.DROPPED -> {
                 check(classic)
                 // An ACK can retire a queued ticket just before completion.
@@ -82,10 +84,12 @@ internal class RelayHost(
         }
     }
 
-    override fun close() {
+    override fun close() = stop(null)
+
+    private fun stop(reason: RelayFailure?) {
         if (!stopped.compareAndSet(false, true)) return
         synchronized(this) { relay?.close() }
-        stream.close()
+        stream.abort(reason)
         pending.clear()
         closed()
     }

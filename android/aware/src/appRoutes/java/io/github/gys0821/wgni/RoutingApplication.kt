@@ -401,9 +401,12 @@ internal class VpnEgressMonitor(
         val permitted = { lease === owner && attemptActive() }
         check(permitted() && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
         val bindError = AtomicReference<VpnBlockReason?>()
+        var channel: RelayStream? = null
+        fun cause(fallback: VpnBlockReason) =
+            channel?.failure?.blockReason() ?: bindError.get() ?: fallback
         val retired: (VpnConnector, Boolean) -> Unit = { old, broken ->
             val reason = if (helper == null) VpnBlockReason.RELAY_FAILURE else VpnBlockReason.HELPER_LOST
-            if (broken && fail(permitted, bindError.get() ?: reason)) failed()
+            if (broken && fail(permitted, cause(reason))) failed()
             synchronized(this) {
                 if (active.remove(old)) retiredCapacityDrops += old.capacityDrops
             }
@@ -415,12 +418,13 @@ internal class VpnEgressMonitor(
                 bindError.set(VpnBlockReason.HELPER_OPEN)
                 val pipe = helper.open(owner.vpn.networkHandle, owner.scope.routes.fingerprint(),
                     reply is ClassicReplies, permitted)
+                channel = pipe
                 RemoteVpnConnector(ref, owner.scope.routes, outside, permitted, reply, retired, pipe)
                     .also { it.start() }
                     .also { bindError.set(null) }
             }
         } catch (e: Exception) {
-            fail(permitted, bindError.get() ?: VpnBlockReason.OPEN_CONNECTOR)
+            fail(permitted, cause(VpnBlockReason.OPEN_CONNECTOR))
             throw e
         }
         synchronized(this) {
@@ -446,6 +450,20 @@ internal class VpnEgressMonitor(
         if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
         cleanup?.invoke()
     }
+}
+
+private fun RelayFailure.blockReason() = when (this) {
+    RelayFailure.DEFAULT_CHANGED -> VpnBlockReason.HELPER_DEFAULT_CHANGED
+    RelayFailure.CAPABILITIES -> VpnBlockReason.HELPER_CAPABILITIES
+    RelayFailure.ROUTES -> VpnBlockReason.HELPER_ROUTES
+    RelayFailure.BLOCKED -> VpnBlockReason.HELPER_BLOCKED
+    RelayFailure.NETWORK_LOST -> VpnBlockReason.HELPER_NETWORK_LOST
+    RelayFailure.BIND_TCP -> VpnBlockReason.HELPER_BIND_TCP
+    RelayFailure.BIND_UDP -> VpnBlockReason.HELPER_BIND_UDP
+    RelayFailure.ENGINE -> VpnBlockReason.HELPER_ENGINE
+    RelayFailure.CHANNEL -> VpnBlockReason.HELPER_CHANNEL
+    RelayFailure.SERVICE -> VpnBlockReason.HELPER_SERVICE
+    RelayFailure.CONTROL -> VpnBlockReason.HELPER_CONTROL
 }
 
 internal interface VpnConnector : RouteConnector, FlowControlledRoute {

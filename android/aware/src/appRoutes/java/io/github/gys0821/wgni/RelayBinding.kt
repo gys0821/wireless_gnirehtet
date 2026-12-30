@@ -47,18 +47,21 @@ internal class RelayBinding(private val context: Context) : RelayDialer {
             private fun disconnected() {
                 lost.set(true)
                 connected.countDown()
-                channel.get()?.close()
+                channel.get()?.abort(RelayFailure.SERVICE)
             }
         }
         fun release() {
             runCatching { context.unbindService(connection) }
         }
         try {
-            check(context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE))
+            // This bound service owns every active VPN socket. Keep it as
+            // important as the sharing process for the lifetime of this bind.
+            val flags = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
+            check(context.bindService(Intent().setComponent(component), connection, flags))
             awaitRelay(connected, 3) { permitted() && !lost.get() }
             // Recheck after binding in case the package was replaced during launch.
             check(RelayInstallation.available(context))
-            val pair = ParcelFileDescriptor.createSocketPair()
+            val pair = ParcelFileDescriptor.createReliableSocketPair()
             pair[1].use { remote ->
                 val stream = try { RelayStream(pair[0], ::release) } catch (e: Exception) {
                     pair[0].close()
