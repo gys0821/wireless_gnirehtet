@@ -13,3 +13,4 @@ WGNI modifications
 - Added cancellation notifications for queued Bluetooth Classic responses
   when the relay runs in a separate Android application.
 - Added a bounded UDP DNS reserve and early cleanup of answered queries.
+- Released canceled socket preparation jobs without waiting for a native bind.

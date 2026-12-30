@@ -41,6 +41,12 @@ internal data class FlowKey(val protocol: Int, val localPort: Int, val remoteIp:
     fun opens(data: ByteArray) = protocol == 17 || data[33].toInt() and 0x17 == 2
     fun resets(data: ByteArray) = protocol == 6 && data[33].toInt() and 4 != 0
     fun tcpSequence(data: ByteArray) = if (protocol == 6) data.i32(24) else 0
+    fun tcpAck(data: ByteArray) = data.i32(28)
+    fun tcpEnd(data: ByteArray): Int {
+        val flags = data[33].toInt()
+        val payload = data.u16(2) - 20 - ((data[32].toInt() and 0xf0) shr 2)
+        return tcpSequence(data) + payload + (flags and 1) + ((flags shr 1) and 1)
+    }
 }
 
 // Reserve a quarter of each bounded resource across eligible routes.
@@ -67,12 +73,18 @@ internal class RouteBudget(total: Int, routes: Int, private val openingReserve: 
 internal class RouteFlows(
     grants: List<RouteGrant> = emptyList(),
     private val metrics: RouteMetrics? = null,
+    private val dns: DnsMonitor? = null,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     internal class Binding(val ref: RouteRef, val uid: Int, val initialSeq: Int, var seen: Long) {
         var sent = false
         var closes = 0
         var isolated = false
+        // Sequence space only, never keep payloads to retire a moved socket.
+        var clientNext = initialSeq + 1
+        var serverNext = 0
+        var serverKnown = false
+        var superseded = false
     }
     private companion object {
         const val LIMIT = 8192
@@ -106,16 +118,25 @@ internal class RouteFlows(
 
     // A selection change keeps the same wire epochs. Retain the bindings
     // of unaffected UIDs, including their exact object identity for retries.
-    @Synchronized fun policyChanged(old: RoutePolicy, next: RoutePolicy) {
-        retire { it.uid >= 0 && old.keyFor(it.uid) != next.keyFor(it.uid) }
+    @Synchronized fun policyChanged(old: RoutePolicy, next: RoutePolicy, resets: PolicyResets? = null) {
+        retire(resets) { it.uid >= 0 && !old.sameRoute(it.uid, next) }
     }
 
-    private inline fun retire(crossinline changed: (Binding) -> Boolean) {
+    @Synchronized fun stillRetired(key: FlowKey, binding: Binding) =
+        retiredTcp[key] === binding && !binding.superseded && key !in tcp && !expired(key, binding, now())
+
+    // Only collect work here. The classifier writer sends resets after
+    // publication, outside the table, policy and classifier locks.
+    private inline fun retire(
+        resets: PolicyResets? = null,
+        crossinline changed: (Binding) -> Boolean
+    ) {
         tcp.entries.removeIf { (key, value) ->
             if (!changed(value)) return@removeIf false
             // An old ACK cannot open a flow. Remember the SYN sequence too.
             retiredTcp[key] = value
             if (retiredTcp.size > LIMIT) retiredTcp.remove(retiredTcp.keys.first())
+            if (value.closes != 3) resets?.add(key, value)
             releaseTcp(value.ref)
             true
         }
@@ -124,6 +145,7 @@ internal class RouteFlows(
             if (!changed(value)) return@removeIf false
             value.isolated = true
             releaseUdp(key, value)
+            if (key.remotePort == 53) dns?.retired(key)
             true
         }
     }
@@ -274,6 +296,7 @@ internal class RouteFlows(
                 if (previous != null) releaseTcp(previous.ref)
                 tcpCounts[ref.id] = count + 1
             }
+            retired?.superseded = true
         }
         return Binding(ref, uid, seq, time).also { entries[key] = it }
     }
@@ -285,6 +308,15 @@ internal class RouteFlows(
         binding.seen = now()
         if (key.protocol != 6) return
         val flags = packet[33].toInt()
+        if (binding.uid >= 0) {
+            val end = key.tcpEnd(packet)
+            if (!reply && end - binding.clientNext > 0) binding.clientNext = end
+            if (reply || flags and 0x10 != 0) {
+                val next = if (reply) end else key.tcpAck(packet)
+                if (!binding.serverKnown || next - binding.serverNext > 0) binding.serverNext = next
+                binding.serverKnown = true
+            }
+        }
         if (flags and 4 != 0) remove(key, binding)
         else if (flags and 1 != 0) binding.closes = binding.closes or if (reply) 2 else 1
     }

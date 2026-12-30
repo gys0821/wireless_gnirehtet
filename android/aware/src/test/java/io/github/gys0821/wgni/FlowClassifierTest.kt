@@ -402,6 +402,27 @@ class FlowClassifierTest {
         udpBurst(burstCount = 32, beforeRelease = { policy.invalidate() }) { it.dropped(33) }
     }
 
+    @Test fun anEditCannotExtendTheOriginalDeadlineOfAnUnchangedVpnQueue() {
+        udpBurst(burstCount = 32, beforeRelease = { r ->
+            assertTrue(r.updatePolicy(bothSelected()))
+            time.set(100_000_000L)
+        }) { r ->
+            r.dropped(33)
+            assertEquals(32L, table.metrics.toPeer(vpn).sample().expired)
+        }
+    }
+
+    @Test fun sameUidAndRouteWithDifferentAppIdentityRetiresTheOldQueue() {
+        udpBurst(burstCount = 32, beforeRelease = { r ->
+            val identity = RouteAppIdentity(10001, setOf("new-signer"))
+            assertTrue(r.updatePolicy(RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10002 to "extra"),
+                mapOf("new.app" to identity))))
+        }) { r ->
+            r.dropped(33)
+            assertFalse(r.accepts(packet(reply = true), 29, vpn))
+        }
+    }
+
     @Test fun udpBurstCannotSurviveItsOriginalDeadline() {
         udpBurst(burstCount = 32, beforeRelease = { time.set(100_000_000L) }) { r ->
             r.dropped(33)
@@ -952,7 +973,7 @@ class FlowClassifierTest {
         }
     }
 
-    @Test fun policyChangeBetweenSuccessfulHandoffAndWriterReturnDoesNotReportLoss() {
+    @Test fun policyEditPreservesAnUnchangedDirectQueueAcrossAnInFlightHandoff() {
         val sentFirst = CountDownLatch(1)
         val resume = CountDownLatch(1)
         val first = packet(3333)
@@ -976,9 +997,44 @@ class FlowClassifierTest {
             } finally {
                 resume.countDown()
             }
+            got(direct, datagram(1, 3333))
             got(direct, datagram(2, 3333))
-            r.dropped(1)
-            assertEquals(1L, table.metrics.toPeer(direct).sample().rejected)
+            assertEquals(0L, r.discarded)
+            assertEquals(0L, table.metrics.toPeer(direct).sample().rejected)
+        }
+    }
+
+    private fun bothSelected() = RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10003 to APP_VPN_KEY, 10002 to "extra"))
+
+    @Test fun repeatedEditsKeepUnchangedVpnTcpAndUdpButNeverForwardAMovedOwnersQueue() {
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        router(accept = {
+            if (calls.incrementAndGet() != 2) true else {
+                entered.countDown()
+                resume.await(3, SECONDS)
+            }
+        }) { _, local, _ -> if (local.port == 3333) 10003 else 10001 }.use { r ->
+            val syn = packet(flags = 2)
+            val first = packet(flags = 16, seq = 2)
+            val second = packet(flags = 16, seq = 3)
+            r.send(syn)
+            got(vpn, syn)
+            r.send(first)
+            try {
+                assertTrue(entered.await(2, SECONDS))
+                r.send(second)
+                r.send(datagram(1, 2222))
+                r.send(datagram(2, 3333))
+                assertTrue(r.updatePolicy(bothSelected()))
+                assertTrue(r.updatePolicy(RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10002 to "extra"))))
+                r.send(datagram(3, 2222))
+            } finally { resume.countDown() }
+            got(vpn, first)
+            got(vpn, datagram(1, 2222))
+            got(vpn, second)
+            got(vpn, datagram(3, 2222))
+            r.dropped()
         }
     }
 
@@ -1366,6 +1422,63 @@ class FlowClassifierTest {
             assertEquals(1L, stats.full)
             assertEquals(6L, stats.expired)
             assertEquals(2, calls.get())
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun unchangedVpnReplyAndBacklogSurviveEditsInOrder() {
+        heldReply { r, release, sink ->
+            fun reply(n: Int) = packet(reply = true).apply { this[28] = n.toByte() }
+            assertTrue(r.accepts(reply(1), 29, vpn, sink))
+            assertTrue(r.updatePolicy(bothSelected()))
+            assertTrue(r.accepts(reply(2), 29, vpn, sink))
+            release.countDown()
+            repeat(3) { assertArrayEquals(reply(it), sink.delivered.poll(2, SECONDS)) }
+            assertEquals(0L, r.discarded)
+        }
+    }
+
+    @Test fun anotherSelectedUidDoesNotWaitForARetiredLookupAndItsOldRepliesAreRejected() {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sink = Sink()
+        router { _, local, _ ->
+            if (local.port != 1111) 10003 else {
+                if (calls.incrementAndGet() == 2) {
+                    blocked.countDown()
+                    check(release.await(4, SECONDS))
+                }
+                10001
+            }
+        }.use { r ->
+            assertTrue(r.updatePolicy(bothSelected()))
+            for (port in listOf(1111, 2222)) {
+                r.send(packet(port))
+                got(vpn, packet(port))
+            }
+            val retired = packet(1111, reply = true)
+            val kept = packet(2222, reply = true)
+            try {
+                assertTrue(r.accepts(retired, 29, vpn, sink))
+                assertTrue(blocked.await(2, SECONDS))
+                assertTrue(r.accepts(retired, 29, vpn, sink))
+                assertTrue(r.accepts(kept, 29, vpn, sink))
+                assertTrue(r.updatePolicy(replacement()))
+                assertArrayEquals(kept, sink.delivered.poll(2, SECONDS))
+            } finally { release.countDown() }
+            r.dropped(2)
+            assertTrue(sink.delivered.isEmpty())
+        }
+    }
+
+    @Test fun editingAfterSuspensionDoesNotAdoptPreSuspensionReplies() {
+        heldReply { r, release, sink ->
+            assertTrue(r.accepts(packet(reply = true), 29, vpn, sink))
+            policy.invalidate()
+            assertTrue(policy.resumeVerified(policy))
+            assertTrue(r.updatePolicy(bothSelected()))
+            release.countDown()
+            r.dropped(2)
             assertTrue(sink.delivered.isEmpty())
         }
     }

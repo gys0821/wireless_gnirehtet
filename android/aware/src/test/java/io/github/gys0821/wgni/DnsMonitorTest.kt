@@ -3,6 +3,7 @@ package io.github.gys0821.wgni
 import android.os.Handler
 import android.os.Looper
 import java.net.InetAddress
+import java.nio.ByteBuffer
 import java.time.Duration
 import org.junit.Assert.*
 import org.junit.Test
@@ -39,6 +40,108 @@ class DnsMonitorTest {
     private fun observe(packet: ByteArray) = monitor.observe(packet, packet.size, packet[30] < 0)
 
     private fun coded() = DnsMonitor(servers, Handler(Looper.getMainLooper()), coded = true) { changes.add(it) }
+
+    private fun flow(port: Int = 51000) =
+        FlowKey(17, port, ByteBuffer.wrap(servers.first().address).int, 53)
+
+    @Test fun liveListAndVpnGenerationRetireOnlyTheirOwnDnsRequests() {
+        val table = RouteTable(listOf(
+            RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3)
+        ), monitor)
+        val direct = RouteRef(0, 1)
+        val vpn = RouteRef(1, 1)
+        table.update(direct, true)
+        table.update(vpn, true)
+        for (uid in 1..3) {
+            val port = 51000 + uid
+            val query = packet(false, port = port)
+            val key = flow(port)
+            val ref = if (uid == 3) direct else vpn
+            val binding = checkNotNull(table.flows.admit(key, query, ref, uid))
+            monitor.observeRouted(query, query.size) { table.flows.current(key) === binding }
+        }
+        assertEquals(3, monitor.sample().pending)
+        table.flows.policyChanged(RoutePolicy(mapOf(1 to APP_VPN_KEY, 2 to APP_VPN_KEY)),
+            RoutePolicy(mapOf(2 to APP_VPN_KEY)))
+        assertFalse(monitor.pendingReply(packet(true, port = 51001)))
+        assertTrue(monitor.pendingReply(packet(true, port = 51002)))
+        table.update(RouteRef(1, 2), false)
+        assertFalse(monitor.pendingReply(packet(true, port = 51002)))
+        assertTrue(monitor.pendingReply(packet(true, port = 51003)))
+        observe(packet(true, port = 51003))
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        assertEquals(0, monitor.sample().slow)
+    }
+
+    @Test fun liveEditCancelsAllIdsOnOnlyTheRetiredSocket() {
+        observe(packet(false))
+        observe(packet(false, id = 1))
+        observe(packet(false, servers.last()))
+        observe(packet(false, port = 51001))
+        monitor.retired(flow().copy(protocol = 6))
+        monitor.retired(flow().copy(remotePort = 443))
+        assertEquals(4, monitor.sample().pending)
+        monitor.retired(flow())
+        observe(packet(true))
+        assertEquals(DnsSample(pending = 2), monitor.sample())
+        assertFalse(monitor.pendingReply(packet(true, id = 1)))
+        assertTrue(monitor.pendingReply(packet(true, servers.last())))
+        assertTrue(monitor.pendingReply(packet(true, port = 51001)))
+        observe(packet(true, servers.last()))
+        observe(packet(true, port = 51001))
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        assertEquals(0, monitor.sample().slow)
+    }
+
+    @Test fun retiringAWarnedQueryPreservesOtherWarningsEvenAfterExpiry() {
+        observe(packet(false))
+        main.idleFor(Duration.ofSeconds(24))
+        observe(packet(false, port = 51001))
+        main.idleFor(Duration.ofSeconds(8))
+        assertEquals(DnsSample(pending = 1, slow = 2), monitor.sample())
+        monitor.retired(flow(51001))
+        main.idle()
+        assertEquals(listOf(true), changes)
+        monitor.retired(flow())
+        main.idle()
+        assertEquals(listOf(true, false), changes)
+        assertEquals(DnsSample(slow = 2), monitor.sample())
+    }
+
+    @Test fun staleWriterCannotRestoreAnAlreadyRetiredDnsQuery() {
+        val query = packet(false)
+        monitor.observeRouted(query, query.size) { false }
+        monitor.observeRouted(query, query.size) {
+            assertFalse(Thread.holdsLock(monitor))
+            monitor.retired(flow())
+            true
+        }
+        main.idleFor(Duration.ofSeconds(9))
+        assertEquals(DnsSample(), monitor.sample())
+        assertTrue(changes.isEmpty())
+        monitor.observeRouted(query, query.size) { true }
+        main.idleFor(Duration.ofSeconds(8))
+        monitor.retired(flow())
+        main.idle()
+        assertEquals(listOf(true, false), changes)
+        assertEquals(DnsSample(slow = 1), monitor.sample())
+    }
+
+    @Test fun warningsBeyondTheSocketHistoryRequireARealAnswer() {
+        repeat(128) { observe(packet(false, port = 51000 + it)) }
+        main.idleFor(Duration.ofSeconds(30))
+        observe(packet(false, port = 51128))
+        main.idleFor(Duration.ofSeconds(8))
+        repeat(129) { monitor.retired(flow(51000 + it)) }
+        main.idle()
+        assertEquals(listOf(true), changes)
+        observe(packet(false, port = 51129))
+        observe(packet(true, port = 51129))
+        main.idle()
+        assertEquals(listOf(true, false), changes)
+    }
 
     @Test fun onlyRepliesToPendingQueriesCanUseTheTunRetryBudget() {
         val reply = packet(true)

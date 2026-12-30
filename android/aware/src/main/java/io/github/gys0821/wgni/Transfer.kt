@@ -453,7 +453,7 @@ internal class Transfer(
         val start = System.nanoTime()
         writingSince = start / 1_000_000L
         try {
-            val count = checkNotNull(wire).writeRouted(data, data.size, ref) { !ended && current() }
+            val count = checkNotNull(wire).writeRouted(data, data.size, ref, dnsMonitor) { !ended && current() }
             if (count <= 0) return false
             sent += count
             routeTable?.let {
@@ -475,7 +475,7 @@ internal class Transfer(
             val approval = source?.currentApproval
             if (source != null && approval == null) return
             checkNotNull(wire).writeClassicBatch(batch, dnsMonitor) {
-                !ended && source?.currentApproval === approval
+                !ended && (source == null || source.currentApproval === approval || source.batchCurrent(batch))
             }
             val elapsed = System.nanoTime() - start
             val table = checkNotNull(routeTable)
@@ -795,7 +795,7 @@ internal class Transfer(
                         (bluetoothTransport ?: Transport.AWARE) !in methods))
                     return fail(Fault.ROUTE_TRANSPORT)
                 routeTable = RouteTable(RouteHandshake.request(peer.input, peer.output,
-                    receiverRoutes.policy.requiredKeys))
+                    receiverRoutes.policy.requiredKeys), dnsMonitor)
             }
             offered
         } else null
@@ -830,10 +830,9 @@ internal class Transfer(
                 // submit data until A confirms ownership of this attempt.
                 startWire(peer, false, methods, session, deferStart = true)
             }
-            track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
-                dnsMonitor?.observe(data, data.size, reply = false)
-                writeRouted(data, ref, current)
-            }, ::fail, classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes)).also { classifier = it }
+            track(FlowClassifier(config, checkNotNull(routeTable), ::writeRouted, ::fail,
+                classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes,
+                resets = PolicyResets(attempt::writeReply))).also { classifier = it }
         }
         if (tunRetry == null && (bluetoothTransport == null || routing != null)) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the

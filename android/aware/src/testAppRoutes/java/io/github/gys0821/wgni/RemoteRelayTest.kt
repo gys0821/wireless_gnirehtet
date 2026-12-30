@@ -138,6 +138,67 @@ class RemoteRelayTest {
         }
     }
 
+    @Test fun repeatedLiveEditsReleaseHelperSocketsWithoutReplacingTheChannel() = connected { client, _ ->
+        val table = RouteTable(listOf(RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3)))
+        table.update(RouteRef(0, 1), true)
+        table.update(client.ref, true)
+        fun both() = RoutePolicy(mapOf(1 to APP_VPN_KEY, 2 to APP_VPN_KEY))
+        val config = ReceiverRoutes(both(), { _, address, _ -> if (address.port == 31000) 1 else 2 },
+            nanoTime = { 0L })
+        val failures = LinkedBlockingQueue<Fault>()
+        val retired = LinkedBlockingQueue<Int>()
+        // As in the pressure fixture, map the wire's test IP to loopback
+        // only between the receiver classifier and the local relay client.
+        FlowClassifier(config, table, { bytes, ref, current ->
+            check(client.ref == ref)
+            current() && client.trySend(OwnedPacket(ByteBuffer.wrap(bytes.clone()).putInt(16, 0x7f000001).array()))
+        }, { fault, _ -> failures.add(fault) }, resets = PolicyResets { bytes ->
+            retired.offer(checkNotNull(FlowKey.parse(bytes, bytes.size, reply = true)).localPort)
+        }).use { classifier ->
+            ServerSocket(0, 4, local).use { server ->
+                server.soTimeout = 3000
+                fun send(port: Int, ack: Int? = null) {
+                    val bytes = ByteBuffer.wrap(request(server.localPort, true, ack))
+                        .putInt(16, 0xc0000201.toInt()).putShort(20, port.toShort()).array()
+                    classifier.submit(bytes, bytes.size)
+                }
+                fun receive(port: Int): ByteBuffer {
+                    val bytes = checkNotNull(replies.poll(3, SECONDS))
+                    val packet = ByteBuffer.wrap(bytes).putInt(12, 0xc0000201.toInt())
+                    assertEquals(port, packet.getShort(22).toInt())
+                    assertTrue(classifier.accepts(bytes, bytes.size, client.ref))
+                    return packet
+                }
+                fun connect(port: Int): Socket {
+                    send(port)
+                    val syn = receive(port)
+                    assertEquals(0x12, syn.get(33).toInt())
+                    send(port, syn.getInt(24) + 1)
+                    return server.accept()
+                }
+                connect(31000).use { kept ->
+                    // More edits than the relay's total TCP socket limit.
+                    repeat(70) { i ->
+                        val port = 31001 + i
+                        connect(port).use {
+                            waitUntil { client.relayStats()?.tcp == 2 }
+                            assertTrue(classifier.updatePolicy(RoutePolicy(mapOf(1 to APP_VPN_KEY))))
+                            assertEquals(port, retired.poll(3, SECONDS))
+                            waitUntil { client.relayStats()?.tcp == 1 }
+                            assertTrue(classifier.updatePolicy(both()))
+                        }
+                    }
+                    kept.getOutputStream().write(42)
+                    assertEquals(42, receive(31000).get(40).toInt())
+                    assertEquals(0L, client.capacityDrops)
+                    assertEquals(71, tcp.get())
+                    assertFalse(client.closed)
+                    assertTrue(failures.isEmpty())
+                }
+            }
+        }
+    }
+
     @Test fun bluetoothWriteReceiptAndRemoteFlowControlSurviveThePipe() = connected(true) { client, _ ->
         ServerSocket(0, 1, local).use { server ->
             server.soTimeout = 3000

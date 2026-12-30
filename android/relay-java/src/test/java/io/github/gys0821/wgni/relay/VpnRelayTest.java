@@ -969,18 +969,19 @@ public class VpnRelayTest {
             binder.duringBind = gate;
             assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
             gate.awaitEntry();
+            binder.duringBind = () -> {};
             assertTrue(relay.trySend(tcp(port, ISN, 0, RST, 32000)));
             assertTrue(relay.trySend(tcp(port, ISN + 100, 0, SYN, 32000)));
             // Same inbox, established UDP as a fence for processing the reset.
             assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {2})));
             assertEquals(2, receive(datagrams).getData()[0]);
-            gate.release();
             try (Socket client = server.accept()) {
                 assertTrue(client.isConnected());
                 assertEquals(ISN + 101, reply(TCP, port).getInt(28));
             }
             assertEquals(2, binder.tcp.size());
-            assertTrue(binder.tcp.get(0).isClosed());
+            gate.release();
+            await(binder.tcp.get(0)::isClosed);
             assertFalse(binder.tcp.get(0).isConnected());
             assertEquals(0, failures.get());
         }
@@ -1007,6 +1008,71 @@ public class VpnRelayTest {
             }
             assertEquals(2, binder.tcp.size());
             assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void expiredNativeBindDoesNotBlockFreshDnsOrTcp() throws Exception {
+        try (DatagramSocket dns = datagrams(); ServerSocket server = listener(); Gate gate = new Gate()) {
+            startWithDns(dns);
+            int port = server.getLocalPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            gate.awaitEntry();
+            binder.duringBind = () -> {};
+            clock.set(VpnRelay.BIND_MS);
+            relay.setReadPaused(true);
+            assertEquals(RST | ACK, reply(TCP, port).get(33));
+
+            // The expired bind still owns its descriptor and has not returned.
+            answer(dns, PORT, query(dns, PORT, 42));
+            assertTrue(relay.trySend(tcp(port, ISN + 10, 0, SYN, 32000)));
+            try (Socket remote = server.accept()) {
+                assertTrue(remote.isConnected());
+                assertEquals(ISN + 11, reply(TCP, port).getInt(28));
+                assertFalse(binder.tcp.get(0).isClosed());
+                gate.release();
+                await(binder.tcp.get(0)::isClosed);
+                assertFalse(binder.tcp.get(0).isConnected());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void repeatedBindTimeoutsDoNotAccumulateQueuedJobsOrStopEstablishedTraffic() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); Gate first = new Gate(); Gate second = new Gate()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {1})));
+            receive(server);
+            for (int i = 1; i <= 6; i++) {
+                if (i == 1) binder.duringBind = first;
+                if (i == 2) binder.duringBind = second;
+                assertTrue(relay.trySend(udp(port, PORT + i, new byte[] {2})));
+                if (i == 1) first.awaitEntry();
+                if (i == 2) second.awaitEntry();
+                // Fence the new request with a packet on the existing socket.
+                assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) (10 + i)})));
+                assertEquals(10 + i, receive(server).getData()[0]);
+                clock.addAndGet(VpnRelay.BIND_MS);
+                relay.setReadPaused(i % 2 == 1);
+                int expired = i;
+                await(() -> relay.udpDrops() == expired);
+            }
+            // Two native calls can remain blocked. Queued jobs must expire
+            // without starting more threads or consuming the next free slot.
+            assertEquals(3, binder.udp.size());
+            binder.duringBind = () -> {};
+            first.release();
+            await(binder.udp.get(1)::isClosed);
+            assertTrue(relay.trySend(udp(port, PORT + 1, new byte[] {99})));
+            assertEquals(99, receive(server).getData()[0]);
+            assertEquals(4, binder.udp.size());
+            // A genuine bind failure still revokes the entire VPN epoch.
+            binder.reject = true;
+            second.release();
+            assertTrue(relay.awaitStop(3000));
+            assertTrue(binder.closed());
+            assertEquals(1, failures.get());
         }
     }
 

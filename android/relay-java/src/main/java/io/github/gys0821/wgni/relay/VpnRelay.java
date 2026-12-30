@@ -61,8 +61,8 @@ public final class VpnRelay implements Closeable {
     // across all pending binds, including the socket being drained.
     static final int MAX_BIND_DATAGRAMS = MAX_PACKETS - TCP_RESERVE;
 
-    // One outstanding job per relay. A replacement epoch can start while a
-    // canceled native bind unwinds, without accumulating threads on retries.
+    // One live job per relay. A spare worker permits a fresh request or
+    // epoch to proceed while a canceled native bind unwinds.
     private static final ThreadPoolExecutor BINDERS = binders();
 
     private static ThreadPoolExecutor binders() {
@@ -360,8 +360,6 @@ public final class VpnRelay implements Closeable {
                 waiting.clear();
                 draining = null;
                 datagrams.clear();
-                if (binding != null) BINDERS.remove(binding);
-                binding = null;
                 closeFlows(tcpFlows);
                 closeFlows(udpFlows);
                 publishCounts();
@@ -650,10 +648,15 @@ public final class VpnRelay implements Closeable {
             tcp = first.key.protocol == Ipv4.TCP;
         }
 
-        // Never close a descriptor under a native bind. The worker closes it
-        // on return unless ownership has already transferred to the selector.
+        // Selector only. A canceled job must not hold up the FIFO until
+        // Android returns. Remove queued work so repeated timeouts cannot
+        // fill the pool. A running bind still owns and closes its descriptor.
         synchronized void cancel() {
             canceled = true;
+            if (binding == this) {
+                binding = null;
+                BINDERS.remove(this);
+            }
             discard(prepared);
             prepared = null;
             extra.clear();

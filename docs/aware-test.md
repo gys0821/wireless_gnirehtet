@@ -245,6 +245,10 @@ Record request start and finish times and compare the logs on both devices. A se
 
 After testing, disconnect B and stop sharing on A. Restore the original per-app VPN settings on both phones, including A’s default for reapproval. Restore the original external VPN and browser settings.
 
+### Edit the VPN list during a transfer
+
+Start a download in X and select both X and Y for the VPN. Leave a third app on Direct. While X is receiving data, remove Y, save, then add Y again. Repeat the edit several times. Verify X keeps receiving data and can open new VPN connections, the third app stays on Direct and B keeps the same WGNI session. Test fresh requests from Y against each expected exit. Its original TCP connection can close and an old UDP port must never cross exits. Check A’s socket count and `LIMIT` and compare B’s DNS warnings with any actual unanswered requests. Repeat with separation off and on.
+
 ### DNS under sustained VPN use
 
 With a test resolver you control, send at least 128 sequential UDP/53 queries from X in under two minutes. Open a fresh source port per query and wait for the matching reply. Verify the VPN exit at the resolver and compare A’s `LIMIT` before and after. Repeat with separation on and off. With a responsive resolver, expect replies beyond query 64 and no new socket-limit drops. System DNS can follow a different owner, so browser navigation alone cannot verify this case.

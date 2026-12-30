@@ -44,6 +44,7 @@ class ClassicFlowClassifierTest {
     private fun FlowClassifier.send(data: ByteArray) = submit(data, data.size)
 
     private fun router(
+        coded: CodedRouteWriter? = null,
         beforeWrite: (List<RoutedWrite>) -> Unit = {},
         lookup: (Int, Int) -> Int = { _, _ -> owner.get() }
     ): FlowClassifier {
@@ -54,7 +55,7 @@ class ClassicFlowClassifierTest {
             }
         }, now::get)
         return FlowClassifier(config, table, { _, _, _ -> error("wrong writer") },
-            { fault, _ -> faults.add(fault) }, classicBatch = { frames ->
+            { fault, _ -> faults.add(fault) }, coded = coded, classicBatch = { frames ->
                 val total = frames.sumOf { it.bytes.size + RouteFrameCodec.HEADER }
                 check(total <= RoutedWrite.MAX_BYTES || frames.size == 1)
                 beforeWrite(frames)
@@ -241,6 +242,52 @@ class ClassicFlowClassifierTest {
             val packets = first.toMutableList()
             while (packets.size < 9) packets.addAll(checkNotNull(writes.poll(2, SECONDS)))
             assertEquals(8, packets.count { it == vpn to 4000 })
+            r.dropped()
+        }
+    }
+
+    @Test fun editingOneUidInAStagedBatchRevalidatesOnlyUnchangedFrames() {
+        val staged = LinkedBlockingQueue<List<RoutedWrite>>()
+        val finish = CountDownLatch(1)
+        router(beforeWrite = { frames ->
+            if (frames.size > 1) {
+                frames.forEach { it.included = it.current() }
+                staged.add(frames)
+                check(finish.await(3, SECONDS))
+            }
+        }).use { r ->
+            r.blockFirst()
+            r.send(packet(4000))
+            r.send(packet(3001))
+            resume.countDown()
+            try {
+                val batch = checkNotNull(staged.poll(2, SECONDS))
+                assertTrue(r.batchCurrent(batch))
+                assertTrue(r.updatePolicy(RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10002 to APP_VPN_KEY))))
+                assertFalse(r.batchCurrent(batch))
+                batch.single { it.ref == direct }.included = false
+                assertTrue(r.batchCurrent(batch))
+            } finally { finish.countDown() }
+            assertEquals(listOf(vpn to 4000), writes.poll(2, SECONDS))
+            r.dropped()
+        }
+    }
+
+    @Test fun codedEditReleasesOnlyRetiredChargesWhileTheWriterIsBusy() {
+        val le = CodedRouteWriter(false)
+        router(coded = le).use { r ->
+            r.blockFirst()
+            try {
+                r.send(packet(4000))
+                r.send(packet(3001))
+                assertEquals(3, le.pending())
+                assertTrue(r.updatePolicy(RoutePolicy(mapOf(10001 to APP_VPN_KEY, 10002 to APP_VPN_KEY))))
+                assertEquals(1, le.pending())
+            } finally { resume.countDown() }
+            assertEquals(listOf(vpn to 4000), writes.poll(2, SECONDS))
+            val end = System.nanoTime() + SECONDS.toNanos(2)
+            while (le.pending() != 0 && System.nanoTime() < end) Thread.sleep(1)
+            assertEquals(0, le.pending())
             r.dropped()
         }
     }
