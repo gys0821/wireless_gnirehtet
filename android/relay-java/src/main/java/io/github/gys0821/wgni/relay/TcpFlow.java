@@ -353,6 +353,14 @@ final class TcpFlow extends Flow {
                 return;
             }
             if (relay.aware() && first.bytes > 0) {
+                // A paused queue may still hold the original. Give it until
+                // the second minimum-RTO deadline (200 + 400 ms), measured
+                // from the original send. A stuck pause cannot renew this.
+                long drainBy = first.sentAt + 3 * AWARE_MIN_RTO_MS;
+                if (!first.repeated && now < drainBy && relay.readPaused()) {
+                    retryAt = drainBy;
+                    return;
+                }
                 // A delayed batch of in-order ACKs can follow a radio stall.
                 // A timeout alone is no evidence of additional holes.
                 if (!recovering) beginRecovery(false);

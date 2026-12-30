@@ -318,7 +318,10 @@ class RemoteRelayTest {
     @Test fun closingWhileAwareWriterAndPauseAreStalledReleasesHelper() =
         stallAwareWriter(cancel = true)
 
-    private fun stallAwareWriter(cancel: Boolean) = sockets { a, b ->
+    @Test fun longerAwareStallDoesNotExhaustTheIpcBudgetBeforeTheFirstRetry() =
+        stallAwareWriter(cancel = false, holdControl = false)
+
+    private fun stallAwareWriter(cancel: Boolean, holdControl: Boolean = true) = sockets { a, b ->
         val pressure = CountDownLatch(1)
         val release = CountDownLatch(1)
         val ready = LinkedBlockingQueue<RouteRef>()
@@ -329,7 +332,7 @@ class RemoteRelayTest {
         // Data may already be in flight when PAUSE reaches the other process.
         val outbound = object : FilterOutputStream(a.getOutputStream()) {
             override fun write(bytes: ByteArray, offset: Int, length: Int) {
-                if (pressure.count == 0L) check(release.await(5, SECONDS))
+                if (holdControl && pressure.count == 0L) check(release.await(5, SECONDS))
                 out.write(bytes, offset, length)
             }
         }
@@ -397,7 +400,7 @@ class RemoteRelayTest {
                 val data = List(4) { i -> ByteArray(65536) { (it * 7 + i).toByte() } }
                 remotes.forEachIndexed { i, remote -> remote.getOutputStream().write(data[i]) }
                 assertTrue(pressure.await(3, SECONDS))
-                Thread.sleep(150)
+                Thread.sleep(if (holdControl) 150L else 350L)
                 assertTrue(replies.isEmpty())
                 assertEquals(0L, table.metrics.sample().vpn.toPeer.full)
                 if (cancel) {

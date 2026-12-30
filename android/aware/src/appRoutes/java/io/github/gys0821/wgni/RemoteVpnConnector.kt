@@ -92,7 +92,8 @@ internal class RemoteVpnConnector(
     private fun awaitDrain() = synchronized(pressure) {
         // One budget per congestion episode, not per packet. A wedged
         // radio cannot indefinitely hide controls, UDP or a remote EOF.
-        val budget = TimeUnit.MILLISECONDS.toNanos(250)
+        // Leave a drain interval before the 600 ms Aware retry cutoff.
+        val budget = TimeUnit.MILLISECONDS.toNanos(500)
         while (paused && valid()) {
             val remaining = budget - (System.nanoTime() - startedPause)
             if (remaining <= 0) break
