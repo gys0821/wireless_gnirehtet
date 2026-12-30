@@ -64,7 +64,7 @@ internal class FlowClassifier(
     // immutable address pair, but always use the pair for their own key.
     @Volatile private var outgoing: FlowKey.Endpoints? = null
     @Volatile private var incoming: FlowKey.Endpoints? = null
-    private val flows = routes.flows
+    private val flows = routes.flows.also { it.vpnResets = resets }
     private var packets = 0
     private var bytes = 0
     private var udpLimit = UDP_BURST
@@ -195,10 +195,7 @@ internal class FlowClassifier(
         if (queue?.any { !it.cancelled && key.opens(it.data) && key.tcpSequence(it.data) != seq } == true) {
             queue.forEach { it.cancelled = true }
         }
-        val previous = flows.current(key) ?: return null
-        if (previous.initialSeq == seq) return previous
-        flows.remove(key, previous)
-        return null
+        return flows.matchingSyn(key, seq)
     }
 
     private fun account(item: Pending, delta: Int) {
@@ -372,16 +369,17 @@ internal class FlowClassifier(
             sender.take()
         } ?: return
         val binding = reset.binding
-        fun current() = !closed && policy.usable && routes.permits(binding.ref, 6) &&
-            flows.stillRetired(reset.key, binding)
-        if (!current()) return
+        fun current() = !closed && policy.usable && flows.stillRetired(reset.key, binding)
         try {
-            sender.notifyClient(reset)
+            if (sender.notifyClient(reset, ::current) == null) return
         } catch (e: Exception) {
             return stop(Fault.VPN_WRITE, e)
         }
+        if (reset.localOnly) return
+        fun peerCurrent() = current() && routes.permits(binding.ref, 6)
+        if (!peerCurrent()) return
         try {
-            write(sender.packet(reset, toClient = false), binding.ref, ::current)
+            write(sender.packet(reset, toClient = false), binding.ref, ::peerCurrent)
         } catch (e: Exception) {
             stop(Fault.PEER_WRITE, e)
         }
@@ -663,7 +661,10 @@ internal class FlowClassifier(
 
     // A STATE frame has already retired the previous epoch in RouteTable.
     // Remove that route's backlog even if a native lookup has not returned.
-    fun routeChanged(ref: RouteRef) = replies.retire(ref.id)
+    @Synchronized fun routeChanged(ref: RouteRef) {
+        replies.retire(ref.id)
+        if (resets?.pending == true) wake()
+    }
 
     private fun matchesOwner(key: FlowKey, binding: RouteFlows.Binding, metrics: PacketMetrics): Boolean {
         val last = incoming
@@ -730,7 +731,7 @@ internal class FlowClassifier(
     // reader, including the existing bounded EAGAIN retry.
     inline fun accepts(
         packet: ByteArray, size: Int, ref: RouteRef, udp: UdpReplySink? = null,
-        deliver: (RouteFlows.Binding) -> Unit = {}
+        deliver: (RouteFlows.Binding) -> Boolean = { true }
     ): Boolean {
         val metrics = routes.metrics.fromPeer(ref)
         if (closed) return reject(metrics)
@@ -752,14 +753,15 @@ internal class FlowClassifier(
         val binding = flows.current(key) ?: return reject(metrics)
         if (binding.ref != ref || !routes.permits(ref, key.protocol)) return reject(metrics)
         if (key.protocol == 17 && !matchesOwner(key, binding, metrics)) return reject(metrics)
-        if (closed || flows.current(key) !== binding || !routes.permits(ref, key.protocol) ||
-            snapshot !== policy || approval !== snapshot.approval) return reject(metrics)
-        // Keep a reset eligible for the same bounded TUN retry as data.
-        // observe checks identity, so an intervening SYN cannot be removed.
-        try {
-            deliver(binding)
-        } finally {
-            flows.observe(key, binding, packet, reply = true)
+        // Serialize only with the reset of this socket. A policy change
+        // must not snapshot RCV.NXT between a TUN write and observe().
+        // No route, classifier or flow-table lock spans the retry wait.
+        synchronized(binding) {
+            if (closed || flows.current(key) !== binding || !routes.permits(ref, key.protocol) ||
+                snapshot !== policy || approval !== snapshot.approval) return reject(metrics)
+            // A failed data write cannot advance RCV.NXT. RST still retires
+            // the original binding, never a replacement SYN.
+            if (deliver(binding) || key.resets(packet)) flows.observe(key, binding, packet, reply = true)
         }
         return true
     }
@@ -789,6 +791,7 @@ internal class FlowClassifier(
     @Synchronized override fun close() {
         if (closed) return
         synchronized(policy) { closed = true }
+        flows.vpnResets = null
         replies.close()
         inFlight = null
         if (coded != null) queues.values.forEach { queue ->

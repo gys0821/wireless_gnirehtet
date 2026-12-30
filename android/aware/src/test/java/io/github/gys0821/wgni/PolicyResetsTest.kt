@@ -55,6 +55,25 @@ class PolicyResetsTest {
         checkReset(reset, false, 4, 106)
     }
 
+    @Test fun localResetIsNeverRepeatedOnSuccessOrDetachmentAndUsesSharedBudget() {
+        var now = 0L
+        val retry = CodedTunRetry({ false }, { now }) { now += it }
+        val reset = PolicyResets.Reset(key, RouteFlows.Binding(vpn, 1, 123, 0), true)
+        var result: Boolean? = null
+        var writes = 0
+        val sender = PolicyResets(retry) { writes++; result }
+        assertNull(sender.notifyClient(reset) { true })
+        result = true
+        assertEquals(true, sender.notifyClient(reset) { true })
+        assertEquals(2, writes)
+        assertEquals(0L, now)
+        result = false
+        repeat(25) { assertEquals(false, sender.notifyClient(reset) { true }) }
+        assertEquals(24L, now)
+        assertEquals(2 + 25 + 24, writes)
+        assertFalse(retry.retryRoutedDns { true })
+    }
+
     @Test fun directCleanupCannotStarveVpnOrGrowWithoutBound() {
         repeat(512) { resets.add(key.copy(localPort = 10000 + it), RouteFlows.Binding(direct, 1, it, 0)) }
         resets.add(key, RouteFlows.Binding(vpn, 1, 1, 0))

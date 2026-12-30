@@ -74,6 +74,23 @@ class DnsMonitorTest {
         assertEquals(0, monitor.sample().slow)
     }
 
+    @Test fun retiringAReassignedDnsPortCannotLeaveAStaleWarning() {
+        val flows = RouteFlows(dns = monitor)
+        val vpn = RouteRef(1, 2)
+        val query = packet(false)
+        checkNotNull(flows.admit(flow(), query, vpn, 10001))
+        observe(query)
+        observe(packet(false, port = 51001))
+        assertFalse(flows.checkUdpOwner(flow(), 10002))
+        assertNull(flows.admit(flow(), query, vpn, 10002))
+        assertFalse(monitor.pendingReply(packet(true)))
+        assertTrue(monitor.pendingReply(packet(true, port = 51001)))
+        observe(packet(true, port = 51001))
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        assertEquals(0, monitor.sample().slow)
+    }
+
     @Test fun liveEditCancelsAllIdsOnOnlyTheRetiredSocket() {
         observe(packet(false))
         observe(packet(false, id = 1))

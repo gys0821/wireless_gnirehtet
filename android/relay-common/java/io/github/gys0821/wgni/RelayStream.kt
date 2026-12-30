@@ -56,7 +56,7 @@ internal class RelayStream(
     private val writer = DataOutputStream(BufferedOutputStream(output, 32 * 1024))
     private val stopped = AtomicBoolean()
     val open get() = !stopped.get()
-    private val queue = ArrayBlockingQueue<(DataOutputStream) -> Unit>(128)
+    private val queue = ArrayBlockingQueue<(DataOutputStream) -> Unit>(DATA_LIMIT + CONTROL_RESERVE)
     private val exit: (DataOutputStream) -> Unit = {}
     private val pendingPressure = AtomicInteger()
     private var pressure: ReadPressure? = null
@@ -68,6 +68,11 @@ internal class RelayStream(
         const val MIXED_HIGH = 56
         const val MIXED_LOW = 48
         const val DATA_LIMIT = 64
+        // Both Bluetooth transports allow 128 tracked replies in flight.
+        // A stalled writer must fit all their completions (or cancellations),
+        // one coalesced PAUSE/RESUME and one outstanding STATS request.
+        // packet() still enforces the same data and UDP watermarks.
+        const val CONTROL_RESERVE = 128 + 2
     }
 
     // Helper only. The selector can fill this queue before the wireless mux

@@ -58,6 +58,8 @@ final class TcpFlow extends Flow {
     private boolean uploadEnded;
     private boolean downloadEnded;
     private long retryAt;
+    private long persistAt;
+    private long persistDelay;
     private int retries;
     private long rto = 1_000;
     private long smoothed;
@@ -137,6 +139,15 @@ final class TcpFlow extends Flow {
             } else duplicates = 0;
         }
 
+        if (relay.aware()) {
+            if (peerWindow > 0 || (downloadEnded && unacked.isEmpty())) {
+                if (persistDelay != 0) retries = 0;
+                persistDelay = 0;
+            } else if (!unacked.isEmpty()) {
+                startPersist(activeAt);
+            }
+        }
+
         // The final handshake ACK can carry data. Never ACK queued bytes
         // before the destination socket has accepted them.
         if (packet.payload.hasRemaining() || (packet.flags & FIN) != 0) {
@@ -183,6 +194,9 @@ final class TcpFlow extends Flow {
         retries = 0;
         retryAt = activeAt + rto;
         if (!relay.aware()) return;
+        // The last outstanding byte can be ACKed with the window still
+        // closed. Only new socket readiness should restart probes then.
+        if (unacked.isEmpty()) persistDelay = 0;
         if (!recovering) {
             // Credit only complete, newly retired payload. No SYN, FIN,
             // duplicate or artificially subdivided ACK can add credit.
@@ -216,7 +230,11 @@ final class TcpFlow extends Flow {
         }
         // A reply earlier in this selected set (even the ACK above) can
         // trigger backpressure before the next interest-set refresh.
-        if ((operations & SelectionKey.OP_READ) != 0 && !relay.readPaused() && remainingWindow() > 0) {
+        if ((operations & SelectionKey.OP_READ) != 0 && watchZeroWindow()) {
+            // Readiness means data or EOF is waiting. Leave it on the socket
+            // and disarm OP_READ until the peer advertises room again.
+            startPersist(relay.now());
+        } else if ((operations & SelectionKey.OP_READ) != 0 && !relay.readPaused() && remainingWindow() > 0) {
             relay.checkValid();
             data.clear().limit(Math.min(remainingWindow(), mss));
             int count = channel.read(data);
@@ -304,13 +322,24 @@ final class TcpFlow extends Flow {
         return Math.min(limit, peerWindow) - (sendNext - acknowledged);
     }
 
+    private boolean watchZeroWindow() {
+        return peerWindow == 0 && relay.aware() && persistDelay == 0 && relay.downloadWindow() > 0;
+    }
+
+    private void startPersist(long now) {
+        if (persistDelay != 0) return; // Repeated zero-window ACKs must not restart the timer.
+        persistDelay = Math.max(1_000, rto);
+        persistAt = now + persistDelay;
+    }
+
     void interests() {
         if (uploadEnded && downloadEnded && unacked.isEmpty()) {
             close();
             return;
         }
         int ops = channel.isConnectionPending() ? SelectionKey.OP_CONNECT : 0;
-        if (established && !downloadEnded && remainingWindow() > 0 && unacked.size() < MAX_SEGMENTS)
+        if (established && !downloadEnded && (remainingWindow() > 0 || watchZeroWindow())
+                && unacked.size() < MAX_SEGMENTS)
             ops |= SelectionKey.OP_READ;
         if (queuedUpload() != 0) ops |= SelectionKey.OP_WRITE;
         selection.interestOps(ops);
@@ -330,12 +359,21 @@ final class TcpFlow extends Flow {
 
     @Override long deadline() {
         long expiry = activeAt + (established ? IDLE_MS : CONNECT_MS);
+        if (persistDelay != 0) return Math.min(expiry, persistAt);
         return unacked.isEmpty() ? expiry : Math.min(expiry, nextRetry());
     }
 
     @Override void maintain(long now) {
         if (now - activeAt >= (established ? IDLE_MS : CONNECT_MS)) {
             aborted();
+        } else if (persistDelay != 0) {
+            // A window update can be lost even when all data was ACKed.
+            // Probe just before SND.UNA without consuming bytes, spending
+            // the data retry budget, or extending the idle lease ourselves.
+            if (now < persistAt) return;
+            relay.emit(key.tcp(acknowledged - 1, receiveNext, ACK, uploadWindow(), null));
+            persistDelay = Math.min(60_000, persistDelay * 2);
+            persistAt = now + persistDelay;
         } else if (!unacked.isEmpty() && now >= nextRetry()) {
             Sent first = unacked.getFirst();
             VpnRelay.Handoff handoff = first.handoff;

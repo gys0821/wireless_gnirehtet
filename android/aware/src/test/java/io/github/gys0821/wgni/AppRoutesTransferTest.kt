@@ -390,6 +390,13 @@ class AppRoutesTransferTest {
             checkNotNull(vpn.change)(false)
             assertFalse(readiness.next())
             assertTrue(first.closed)
+            // Only the retired VPN TCP socket gets a local reset. It
+            // must not leak to Direct or the old provider connector.
+            val reset = tun.incoming.next()
+            assertEquals(FlowKey.parse(packet(32003, true), 40),
+                FlowKey.parse(reset, reset.size, reply = true))
+            assertEquals(4, reset[33].toInt())
+            assertEquals(201, ByteBuffer.wrap(reset).getInt(24))
             first.reply(packet(32002, reply = true))
             tun.send(packet(32002))
             tun.send(packet(32004, tcp = true))

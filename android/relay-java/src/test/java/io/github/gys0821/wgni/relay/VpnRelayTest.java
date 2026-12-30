@@ -426,6 +426,125 @@ public class VpnRelayTest {
             assertTrue(relay.trySend(tcp(port, seq, ack, ACK, window)));
     }
 
+    private void checkAck(int port, int seq, int ack) throws Exception {
+        ByteBuffer packet = reply(TCP, port);
+        assertEquals(40, packet.capacity());
+        assertEquals(ACK, packet.get(33));
+        assertEquals(seq, packet.getInt(24));
+        assertEquals(ack, packet.getInt(28));
+    }
+
+    @Test public void awareProbesForLostWindowUpdateAfterAllBytesWereAcknowledged() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                peer.getOutputStream().write(new byte[] {41, 42});
+                assertEquals(41, reply(TCP, port).get(40));
+                next++;
+                // An upload forces a selector turn while the second download
+                // byte waits in the socket behind a closed receive window.
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next, ACK, 0, (byte) 7)));
+                checkAck(port, next, ISN + 2);
+                peer.setSoTimeout(3000);
+                assertEquals(7, peer.getInputStream().read());
+                acks(port, ISN, next, 1, 1); // bad sequence cannot reopen it
+                checkAck(port, next, ISN + 2);
+                clock.set(1_000);
+                acks(port, ISN + 2, next + 1, 1, 1); // ACK beyond SND.NXT
+                checkAck(port, next - 1, ISN + 2);
+                acks(port, ISN + 2, next, 1, 1);
+                ByteBuffer second = reply(TCP, port);
+                assertEquals(next, second.getInt(24));
+                assertEquals(42, second.get(40));
+                uploadByte(peer, port, ISN + 2, next + 1);
+                clock.set(65_000);
+                uploadByte(peer, port, ISN + 3, next + 1);
+                assertEquals(0, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void classicZeroWindowWaitsForPeerUpdateWithoutAwareProbes() throws Exception {
+        startClassic();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 0)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                tickets.remove().finish(true);
+                peer.getOutputStream().write(42);
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN - 1, next, 0, 1);
+                checkAck(port, next, ISN + 1);
+                clock.set(65_000);
+                acks(port, ISN + 1, next, 1, 1);
+                assertEquals(42, reply(TCP, port).get(40));
+                assertTrue(tickets.remove().current());
+            }
+        }
+    }
+
+    @Test public void acknowledgingLastByteAtZeroWindowStopsIdleProbes() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                outstanding(peer, port, next, 1);
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN + 1, next + 1, 0, 1);
+                // Invalid sequence numbers force a current ACK without
+                // changing the peer window or the idle timer.
+                acks(port, ISN - 1, next + 1, 0, 1);
+                checkAck(port, next + 1, ISN + 1);
+                clock.set(65_000);
+                for (int i = 0; i < 2; i++) {
+                    acks(port, ISN - 1, next + 1, 0, 1);
+                    checkAck(port, next + 1, ISN + 1);
+                }
+                assertEquals(0, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareZeroWindowBackoffDoesNotExhaustOutstandingDataRetries() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                byte[] sent = outstanding(peer, port, next, 1)[0];
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN - 1, next, 1, 1); // fence the zero-window update
+                checkAck(port, next + 1, ISN + 1);
+                long due = 0;
+                for (int seconds : new int[]{1, 2, 4, 8, 16, 32, 60, 60}) {
+                    due += seconds * 1_000L;
+                    clock.set(due - 1);
+                    acks(port, ISN + 1, next - 1, 10, 1); // stale ACK cannot cancel persist
+                    acks(port, ISN - 1, next, 0, 1);
+                    checkAck(port, next + 1, ISN + 1);
+                    clock.set(due);
+                    acks(port, ISN + 1, next, 0, 1);
+                    checkAck(port, next - 1, ISN + 1);
+                }
+                assertEquals(0, relay.retransmissions());
+                acks(port, ISN + 1, next, 1, 1);
+                assertArrayEquals(sent, reply(TCP, port).array());
+                uploadByte(peer, port, ISN + 1, next + 1);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
     @Test public void awareFastRetransmitRepairsConsecutiveHolesOncePerHead() throws Exception {
         start();
         try (ServerSocket server = listener()) {

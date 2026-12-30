@@ -19,6 +19,8 @@ internal interface RouteConnector : Closeable {
 
 // Applies only to TCP data reads. Closing a route must always bypass flow control.
 internal interface FlowControlledRoute {
+    // An IPC socket can already contain replies when a pause is sent.
+    val bufferedTcpReplies: Boolean get() = false
     fun setReadPaused(paused: Boolean)
     fun relayStats(): RelayStats? = null
 }

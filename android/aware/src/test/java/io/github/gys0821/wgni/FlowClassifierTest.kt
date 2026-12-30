@@ -803,14 +803,14 @@ class FlowClassifierTest {
             r.send(syn)
             got(direct, syn)
             lateinit var first: RouteFlows.Binding
-            assertTrue(r.accepts(reply, 40, direct) { first = it })
+            assertTrue(r.accepts(reply, 40, direct) { first = it; true })
             assertTrue(r.canRetry(reply, 40, first))
             val next = packet(flags = 2, seq = 7)
             r.send(next)
             got(direct, next)
             assertFalse(r.canRetry(reply, 40, first))
             lateinit var second: RouteFlows.Binding
-            assertTrue(r.accepts(reply, 40, direct) { second = it })
+            assertTrue(r.accepts(reply, 40, direct) { second = it; true })
             policy.invalidate()
             assertFalse(r.canRetry(reply, 40, second))
         }
@@ -829,6 +829,7 @@ class FlowClassifierTest {
                 r.send(replacement)
                 got(direct, replacement)
                 assertFalse(r.canRetry(reset, 40, binding))
+                true
             })
             assertTrue(r.accepts(reset, 40, direct))
             assertFalse(r.accepts(reset, 40, direct))
@@ -917,7 +918,7 @@ class FlowClassifierTest {
                 val ref = if (port == 1111) vpn else direct
                 r.send(packet(port, flags = 2))
                 got(ref, packet(port, flags = 2))
-                assertTrue(r.accepts(packet(port, true, 18), 40, ref) { kept[port] = it })
+                assertTrue(r.accepts(packet(port, true, 18), 40, ref) { kept[port] = it; true })
                 r.send(packet(port))
                 got(ref, packet(port))
             }
@@ -1056,13 +1057,102 @@ class FlowClassifierTest {
         }
     }
 
+    @Test fun editingDuringSynAckDeliveryResetsAtTheCommittedReceiveSequence() {
+        val notices = LinkedBlockingQueue<ByteArray>()
+        FlowClassifier(ReceiverRoutes(policy, { _, _, _ -> 10001 }), table,
+            { bytes, ref, current -> current() && sent.offer(ref to bytes) },
+            { fault, _ -> errors.offer(fault) }, time::get,
+            resets = PolicyResets { notices.offer(it) }).use { r ->
+            r.send(packet(flags = 2))
+            got(vpn, packet(flags = 2))
+            assertTrue(r.accepts(packet(reply = true, flags = 18, seq = 200), 40, vpn) {
+                // Android saw the SYN-ACK, but observe() has not run yet.
+                assertTrue(r.updatePolicy(replacement()))
+                true
+            })
+            val reset = checkNotNull(notices.poll(2, SECONDS))
+            assertEquals(4, reset[33].toInt())
+            assertEquals(201, ByteBuffer.wrap(reset).getInt(24))
+            assertTrue(errors.isEmpty())
+        }
+    }
+
+    @Test fun withdrawnVpnResetsOnlyLocalSocketAtContiguousSequenceAndRetriesBusyTun() {
+        val notices = LinkedBlockingQueue<ByteArray>()
+        val attempts = AtomicInteger()
+        val retry = CodedTunRetry({ false }, { 0L }) {}
+        val resets = PolicyResets(retry) { bytes ->
+            attempts.incrementAndGet() > 1 && notices.offer(bytes)
+        }
+        FlowClassifier(ReceiverRoutes(policy, { _, local, _ -> if (local.port == 1111) 10001 else 10003 }),
+            table, { bytes, ref, current -> current() && sent.offer(ref to bytes) },
+            { fault, _ -> errors.offer(fault) }, time::get, resets = resets).use { r ->
+            r.send(packet(flags = 2))
+            got(vpn, packet(flags = 2))
+            r.send(packet(2222, flags = 2))
+            got(direct, packet(2222, flags = 2))
+            assertTrue(r.accepts(packet(reply = true, flags = 18, seq = 100), 40, vpn))
+            fun data(seq: Int) = packet(reply = true, flags = 24, seq = seq).copyOf(50).also {
+                ByteBuffer.wrap(it).putShort(2, 50)
+            }
+            // The first ten bytes never reached Android. A segment beyond
+            // the gap cannot be used as the RST sequence either.
+            assertTrue(r.accepts(data(101), 50, vpn) { false })
+            assertTrue(r.accepts(data(111), 50, vpn))
+            val ack = packet(flags = 16, seq = 2).also { ByteBuffer.wrap(it).putInt(28, 101) }
+            r.send(ack)
+            got(vpn, ack)
+            val blocked = RouteRef(1, 3)
+            assertTrue(table.update(blocked, false))
+            r.routeChanged(blocked)
+            val reset = checkNotNull(notices.poll(2, SECONDS))
+            assertEquals(2, attempts.get())
+            assertEquals(4, reset[33].toInt())
+            assertEquals(101, ByteBuffer.wrap(reset).getInt(24))
+            assertEquals(1111, FlowKey.parse(reset, 40, reply = true)?.localPort)
+            assertFalse(r.accepts(data(101), 50, vpn))
+            val newer = RouteRef(1, 4)
+            assertTrue(table.update(newer, true))
+            r.routeChanged(newer)
+            r.send(packet(2222, flags = 16))
+            got(direct, packet(2222, flags = 16))
+            val fresh = packet(flags = 2, seq = 1000)
+            r.send(fresh)
+            got(newer, fresh)
+            assertEquals(2, attempts.get())
+            assertTrue(notices.isEmpty())
+        }
+    }
+
+    @Test fun replacementSynDuringResetWaitCancelsTheRetryBeforeAdmission() {
+        val attempts = AtomicInteger()
+        val next = RouteRef(1, 3)
+        val fresh = packet(flags = 2, seq = 11)
+        lateinit var router: FlowClassifier
+        val retry = CodedTunRetry({ false }, { 0L }) { router.send(fresh) }
+        val resets = PolicyResets(retry) { attempts.incrementAndGet(); false }
+        router = FlowClassifier(ReceiverRoutes(policy, { _, _, _ -> 10001 }), table,
+            { bytes, ref, current -> current() && sent.offer(ref to bytes) },
+            { fault, _ -> errors.offer(fault) }, time::get, resets = resets)
+        router.use { r ->
+            r.send(packet(flags = 2))
+            got(vpn, packet(flags = 2))
+            // A new READY can supersede the old epoch without a BLOCKED.
+            assertTrue(table.update(next, true))
+            r.routeChanged(next)
+            got(next, fresh)
+            assertEquals(1, attempts.get())
+            assertTrue(r.accepts(packet(reply = true, flags = 18), 40, next))
+        }
+    }
+
     @Test fun vpnRetryRequiresExactActiveTcpAndIsDeniedAfterReapproval() {
         router().use { r ->
             r.send(packet(flags = 2))
             got(vpn, packet(flags = 2))
             val reply = packet(reply = true, flags = 18)
             lateinit var first: RouteFlows.Binding
-            assertTrue(r.accepts(reply, 40, vpn) { first = it })
+            assertTrue(r.accepts(reply, 40, vpn) { first = it; true })
             assertTrue(r.canRetry(reply, 40, first))
             assertFalse(r.canRetry(packet(reply = true), 29, first))
             table.update(RouteRef(1, 3), false)

@@ -219,6 +219,8 @@ class SplitRouteIntegrationTest {
         reapprove(vpn)
     }
 
+    @Test fun awareVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() = vpnTcp(Transport.AWARE)
+
     @Test fun classicVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() = vpnTcp(Transport.CLASSIC)
 
     @Test fun codedVpnTcpCompletesBidirectionalDataThenRetiresTheSocketOnLoss() = vpnTcp(Transport.CODED)
@@ -265,6 +267,12 @@ class SplitRouteIntegrationTest {
                     callback.onLost(vpn)
                     assertEquals(false, states.poll(3, SECONDS))
                     assertEquals(-1, destination.getInputStream().read())
+                    val reset = response()
+                    assertEquals(40, reset.capacity())
+                    assertEquals(4, reset.get(33).toInt())
+                    assertEquals(next + 1, reset.getInt(24))
+                    assertEquals(FlowKey.parse(tcp(90, 0, 2), 40),
+                        FlowKey.parse(reset.array(), 40, reply = true))
                     tun.send(tcp(92, next + 1, 0x18, byteArrayOf(99)))
                     ordinary(relay)
                 }

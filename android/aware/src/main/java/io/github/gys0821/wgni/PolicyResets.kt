@@ -2,36 +2,45 @@ package io.github.gys0821.wgni
 
 import java.nio.ByteBuffer
 
-// A live edit does not reopen the authenticated stream. Close moved TCP
-// endpoints on both sides, using only an empty RST on the ORIGINAL route.
-// A never opens a connection for a reset. Android can retry with a new SYN.
-internal class PolicyResets(private val tun: (ByteArray) -> Boolean?) {
+// Close moved sockets on their original route. A withdrawn VPN epoch
+// permits only a local notification, never another write to the peer.
+internal class PolicyResets(
+    private val retry: CodedTunRetry? = null, private val tun: (ByteArray) -> Boolean?
+) {
     private companion object {
         const val MAX_PER_ROUTE = 128
         const val CLIENT = 0x0a000002
     }
-    class Reset(val key: FlowKey, val binding: RouteFlows.Binding)
+    class Reset(val key: FlowKey, val binding: RouteFlows.Binding, val localOnly: Boolean)
 
-    // Only the classifier mutates the queues under its lock. Keep separate
+    // Both the route reader and classifier can retire sockets. Keep separate
     // bounds so a busy Direct route cannot consume the VPN's cleanup slots.
     private val vpn = ArrayDeque<Reset>()
     private val direct = ArrayDeque<Reset>()
     @Volatile var pending = false
         private set
 
-    fun add(key: FlowKey, binding: RouteFlows.Binding) {
+    @Synchronized fun add(key: FlowKey, binding: RouteFlows.Binding, localOnly: Boolean = false) {
         val queue = if (binding.ref.id == 1) vpn else direct
-        if (queue.size < MAX_PER_ROUTE) queue.addLast(Reset(key, binding))
+        if (queue.size < MAX_PER_ROUTE) queue.addLast(Reset(key, binding, localOnly))
         pending = true
     }
 
-    fun take(): Reset? {
+    @Synchronized fun take(): Reset? {
         val next = vpn.removeFirstOrNull() ?: direct.removeFirstOrNull()
         pending = vpn.isNotEmpty() || direct.isNotEmpty()
         return next
     }
 
-    fun notifyClient(reset: Reset) = tun(packet(reset, toClient = true))
+    fun notifyClient(reset: Reset, current: () -> Boolean): Boolean? {
+        // The final TCP reply may still be committing to the TUN. The
+        // classifier writer holds no queue or routing locks while waiting.
+        val bytes = synchronized(reset.binding) { packet(reset, toClient = true) }
+        if (!current()) return null
+        val result = tun(bytes)
+        if (result != false || retry == null) return result
+        return retry.retryReset { if (current()) tun(bytes) else null }
+    }
 
     // SYN-SENT requires an ACK covering the SYN. For established sockets
     // the RST sequence is the receiving end's next expected sequence.

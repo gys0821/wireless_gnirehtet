@@ -109,10 +109,16 @@ internal class RouteFlows(
     private var retired: RetiredUdp? = null
     private var nextSweep = 0L
 
+    // Only B installs a notification queue. Never call into the classifier
+    // or TUN while publishing a route transition under the table lock.
+    @Volatile var vpnResets: PolicyResets? = null
+
     // Called by RouteTable while publishing a new epoch. A writer that
     // raced the change must not be able to recreate a retired binding.
     @Synchronized fun routeChanged(ref: RouteRef, ready: Boolean) {
-        if (active.remove(ref.id) != null) retire { it.ref.id == ref.id }
+        if (active.remove(ref.id) != null) {
+            retire(if (ref.id == 1) vpnResets else null, localOnly = true) { it.ref.id == ref.id }
+        }
         if (ready) active[ref.id] = ref
     }
 
@@ -122,13 +128,25 @@ internal class RouteFlows(
         retire(resets) { it.uid >= 0 && !old.sameRoute(it.uid, next) }
     }
 
+    // A different SYN may already be waiting on Android's UID lookup.
+    // Cancel even if it ultimately fails admission on the new route.
+    @Synchronized fun matchingSyn(key: FlowKey, seq: Int): Binding? {
+        retiredTcp[key]?.let { if (it.initialSeq != seq) it.superseded = true }
+        // Exclude concurrent epoch withdrawal between checking the old
+        // reset and removing a replaced active socket.
+        val previous = current(key) ?: return null
+        if (previous.initialSeq == seq) return previous
+        remove(key, previous)
+        return null
+    }
+
     @Synchronized fun stillRetired(key: FlowKey, binding: Binding) =
         retiredTcp[key] === binding && !binding.superseded && key !in tcp && !expired(key, binding, now())
 
     // Only collect work here. The classifier writer sends resets after
     // publication, outside the table, policy and classifier locks.
     private inline fun retire(
-        resets: PolicyResets? = null,
+        resets: PolicyResets? = null, localOnly: Boolean = false,
         crossinline changed: (Binding) -> Boolean
     ) {
         tcp.entries.removeIf { (key, value) ->
@@ -136,7 +154,7 @@ internal class RouteFlows(
             // An old ACK cannot open a flow. Remember the SYN sequence too.
             retiredTcp[key] = value
             if (retiredTcp.size > LIMIT) retiredTcp.remove(retiredTcp.keys.first())
-            if (value.closes != 3) resets?.add(key, value)
+            if (value.uid >= 0 && value.closes != 3) resets?.add(key, value, localOnly)
             releaseTcp(value.ref)
             true
         }
@@ -216,6 +234,7 @@ internal class RouteFlows(
         }
         old.isolated = true
         releaseUdp(key, old)
+        if (key.remotePort == 53) dns?.retired(key)
     }
 
     @JvmOverloads
@@ -303,15 +322,25 @@ internal class RouteFlows(
 
     @Synchronized fun observe(key: FlowKey, binding: Binding, packet: ByteArray, reply: Boolean) {
         val entries = entries(key)
-        if (entries[key] !== binding) return
-        if (!reply) binding.sent = true
-        binding.seen = now()
+        if (entries[key] !== binding) {
+            // Retirement can race a successful TUN write. Finish only the
+            // original binding's sequence bookkeeping for its local reset.
+            if (!reply || key.protocol != 6 || retiredTcp[key] !== binding) return
+        } else {
+            if (!reply) binding.sent = true
+            binding.seen = now()
+        }
         if (key.protocol != 6) return
         val flags = packet[33].toInt()
         if (binding.uid >= 0) {
             val end = key.tcpEnd(packet)
             if (!reply && end - binding.clientNext > 0) binding.clientNext = end
-            if (reply || flags and 0x10 != 0) {
+            // Android expects a reset at RCV.NXT. Never skip past a hole
+            // merely because a later segment reached the TUN. A cumulative
+            // ACK can advance across buffered data once the hole is filled.
+            val contiguous = flags and 2 != 0 ||
+                (binding.serverKnown && key.tcpSequence(packet) - binding.serverNext <= 0)
+            if ((reply && contiguous) || (!reply && flags and 0x10 != 0)) {
                 val next = if (reply) end else key.tcpAck(packet)
                 if (!binding.serverKnown || next - binding.serverNext > 0) binding.serverNext = next
                 binding.serverKnown = true

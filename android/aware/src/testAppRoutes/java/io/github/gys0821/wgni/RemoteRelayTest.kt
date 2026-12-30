@@ -318,7 +318,7 @@ class RemoteRelayTest {
     @Test fun closingWhileAwareWriterAndPauseAreStalledReleasesHelper() =
         stallAwareWriter(cancel = true)
 
-    @Test fun longerAwareStallDoesNotExhaustTheIpcBudgetBeforeTheFirstRetry() =
+    @Test fun longerAwareStallKeepsInFlightRepliesUntilTheWriterResumes() =
         stallAwareWriter(cancel = false, holdControl = false)
 
     private fun stallAwareWriter(cancel: Boolean, holdControl: Boolean = true) = sockets { a, b ->
@@ -439,12 +439,13 @@ class RemoteRelayTest {
         }
     }
 
-    @Test fun missingResumeDoesNotHideQueuedFramesOrHelperLossIndefinitely() = sockets { a, b ->
+    @Test fun missingResumeDoesNotHideUdpOrHelperLoss() = sockets { a, b ->
         val out = DataOutputStream(b.getOutputStream())
         out.writeShort(RelayFrame.READY)
         out.writeInt(RelayContract.VERSION)
         client(a.stream()).use { client ->
             client.start()
+            assertTrue(client.bufferedTcpReplies)
             client.setReadPaused(true)
             val data = request(443, true)
             repeat(20) {
@@ -455,7 +456,7 @@ class RemoteRelayTest {
             out.writeShort(udp.size)
             out.write(udp)
             b.shutdownOutput()
-            // A new timeout on each of these frames would mask EOF for 5 s.
+            // No TCP pause should block the IPC reader or hide EOF.
             assertTrue(lost.await(2, SECONDS))
             repeat(20) { assertArrayEquals(data, replies.remove()) }
             assertArrayEquals(udp, replies.remove())
@@ -500,18 +501,23 @@ class RemoteRelayTest {
                 stream.control(RelayFrame.PAUSE)
                 stream.control(RelayFrame.RESUME)
             }
-            stream.control(RelayFrame.SENT) { it.writeInt(7) }
-            stream.control(RelayFrame.DROPPED) { it.writeInt(8) }
+            stream.control(RelayFrame.STATS)
+            for (id in 1..128) {
+                val result = if (id % 2 == 0) RelayFrame.SENT else RelayFrame.DROPPED
+                stream.control(result) { it.writeInt(id) }
+            }
             assertTrue(stream.open)
+            assertFalse(stream.packet(packet))
             stream.start({ _, _ -> }, {})
             repeat(64) {
                 assertArrayEquals(packet, RelayFrame.readPacket(input, input.readUnsignedShort()))
             }
             assertEquals(RelayFrame.RESUME, input.readUnsignedShort())
-            assertEquals(RelayFrame.SENT, input.readUnsignedShort())
-            assertEquals(7, input.readInt())
-            assertEquals(RelayFrame.DROPPED, input.readUnsignedShort())
-            assertEquals(8, input.readInt())
+            assertEquals(RelayFrame.STATS, input.readUnsignedShort())
+            for (id in 1..128) {
+                assertEquals(if (id % 2 == 0) RelayFrame.SENT else RelayFrame.DROPPED, input.readUnsignedShort())
+                assertEquals(id, input.readInt())
+            }
             // Once the update was written, a later transition needs its own frame.
             stream.control(RelayFrame.PAUSE)
             assertEquals(RelayFrame.PAUSE, input.readUnsignedShort())
@@ -532,12 +538,39 @@ class RemoteRelayTest {
             assertFalse(stream.packet(request(53)))
             repeat(8) { assertTrue(stream.packet(request(443, true))) }
             assertFalse(stream.packet(request(443, true)))
-            repeat(64) { id -> stream.control(RelayFrame.SENT) { it.writeInt(id + 1) } }
+            stream.control(RelayFrame.PAUSE)
+            stream.control(RelayFrame.STATS)
+            for (id in 1..128) stream.control(RelayFrame.SENT) { it.writeInt(id) }
             assertTrue(stream.open)
-            stream.control(RelayFrame.DROPPED) { it.writeInt(65) }
+            stream.control(RelayFrame.DROPPED) { it.writeInt(129) }
             assertFalse(stream.open)
+            assertEquals(RelayFailure.CONTROL, stream.failure)
         }
         assertEquals(1, count.get())
+    }
+
+    @Test fun stalledHelperCanCancelAllOutstandingBluetoothWrites() = sockets { a, b ->
+        b.soTimeout = 3000
+        val input = DataInputStream(b.getInputStream())
+        a.stream().use { stream ->
+            val packet = request(443, true)
+            for (id in 65..128) assertTrue(stream.packet(packet, id))
+            assertFalse(stream.packet(packet))
+            // The first 64 replies have already left. The rest are queued.
+            for (id in 1..128) stream.control(RelayFrame.CANCEL) { it.writeInt(id) }
+            assertTrue(stream.open)
+            stream.start({ _, _ -> }, {})
+            for (id in 65..128) {
+                assertEquals(packet.size or RelayFrame.TRACKED, input.readUnsignedShort())
+                assertEquals(id, input.readInt())
+                assertArrayEquals(packet, RelayFrame.readPacket(input, packet.size))
+            }
+            for (id in 1..128) {
+                assertEquals(RelayFrame.CANCEL, input.readUnsignedShort())
+                assertEquals(id, input.readInt())
+            }
+            assertTrue(stream.open)
+        }
     }
 
     @Test fun onlyKnownStatusCodesSurviveAndTheFirstCloseWins() {

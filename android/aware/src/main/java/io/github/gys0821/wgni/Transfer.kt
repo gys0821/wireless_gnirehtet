@@ -816,6 +816,7 @@ internal class Transfer(
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, null)
+        if (tunRetry == null && (bluetoothTransport == null || receiverRoutes != null)) tunRetry = CodedTunRetry({ ended })
         val routing = receiverRoutes?.let { config ->
             // Retain the handshake read timeout through the first Direct
             // advertisement. Do not publish a sender with an empty route
@@ -832,14 +833,13 @@ internal class Transfer(
             }
             track(FlowClassifier(config, checkNotNull(routeTable), ::writeRouted, ::fail,
                 classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes,
-                resets = PolicyResets(attempt::writeReply))).also { classifier = it }
+                resets = PolicyResets(tunRetry, attempt::writeReply))).also { classifier = it }
         }
-        if (tunRetry == null && (bluetoothTransport == null || routing != null)) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(
             packet: ByteArray, size: Int, synthetic: Boolean = false, binding: RouteFlows.Binding? = null
-        ) {
+        ): Boolean {
             if (!attempt.write(packet, size)) {
                 val meter = routeTable?.metrics?.fromPeer(binding?.ref)
                 meter?.tunBusy()
@@ -857,11 +857,12 @@ internal class Transfer(
                         meter?.tunLost()
                         recordDrop(packet)
                     }
-                    return
+                    return false
                 }
             }
             if (synthetic) dnsMonitor?.satisfied(packet, size)
             else dnsMonitor?.observe(packet, size, reply = true)
+            return true
         }
         fun forward(packet: ByteArray, size: Int) {
             if (ended) return
@@ -946,7 +947,7 @@ internal class Transfer(
                     if (!ended) {
                         step = Fault.VPN_WRITE
                         deliver(buf, n, binding = binding)
-                    }
+                    } else false
                 }
                 if (!accepted) filtered.incrementAndGet()
                 continue
