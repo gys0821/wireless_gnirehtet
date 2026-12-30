@@ -94,9 +94,13 @@ final class Ipv4 {
                     ports == key.ports && protocol == key.protocol;
         }
 
+        int destinationPort() {
+            return ports & 0xffff;
+        }
+
         InetSocketAddress address() throws UnknownHostException {
             byte[] address = ByteBuffer.allocate(4).putInt(destination).array();
-            return new InetSocketAddress(InetAddress.getByAddress(address), ports & 0xffff);
+            return new InetSocketAddress(InetAddress.getByAddress(address), destinationPort());
         }
 
         byte[] udp(ByteBuffer data) {

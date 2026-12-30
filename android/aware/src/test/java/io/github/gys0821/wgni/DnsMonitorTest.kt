@@ -40,6 +40,25 @@ class DnsMonitorTest {
 
     private fun coded() = DnsMonitor(servers, Handler(Looper.getMainLooper()), coded = true) { changes.add(it) }
 
+    @Test fun onlyRepliesToPendingQueriesCanUseTheTunRetryBudget() {
+        val reply = packet(true)
+        assertFalse(monitor.pendingReply(reply))
+        observe(packet(false))
+        assertFalse(monitor.pendingReply(packet(false)))
+        assertFalse(monitor.pendingReply(packet(true, InetAddress.getByName("8.8.8.8"))))
+        assertFalse(monitor.pendingReply(packet(true, servers.last())))
+        assertFalse(monitor.pendingReply(packet(true, id = 1)))
+        assertFalse(monitor.pendingReply(packet(true, port = 51001)))
+        assertFalse(monitor.pendingReply(reply.clone().apply { this[21] = 54 }))
+        assertTrue(monitor.pendingReply(reply))
+        assertEquals(1, monitor.sample().pending)
+        observe(reply)
+        assertFalse(monitor.pendingReply(reply))
+        observe(packet(false))
+        main.idleFor(Duration.ofSeconds(30))
+        assertFalse(monitor.pendingReply(reply))
+    }
+
     @Test fun staggeredCodedRepliesJustOverEightSecondsProduceOneWarningAndOneRecovery() {
         val dns = coded()
         repeat(4) {

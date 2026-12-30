@@ -80,6 +80,15 @@ internal class DnsMonitor(
         track(key, if (reply) packet[31].toInt() and 15 else null)
     }
 
+    // Checking for a retry must not consume an answer before TUN accepts it.
+    fun pendingReply(packet: ByteArray): Boolean {
+        val key = key(packet, packet.size, reply = true) ?: return false
+        synchronized(this) {
+            val request = requests[key] ?: return false
+            return SystemClock.elapsedRealtime() - request.start < EXPIRE_MS
+        }
+    }
+
     // A reply may race the local write completion. Never re-create a request
     // or shift its first send time when the same query is retransmitted.
     fun sent(packet: ByteArray, size: Int) {

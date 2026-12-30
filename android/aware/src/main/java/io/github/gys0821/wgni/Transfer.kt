@@ -923,6 +923,8 @@ internal class Transfer(
         }
         val udp = if (routing == null) null else object : UdpReplySink {
             override fun write(packet: ByteArray) = if (ended) null else attempt.writeReply(packet)
+            override fun retryDns(packet: ByteArray, write: () -> Boolean?) =
+                dnsMonitor?.pendingReply(packet) == true && tunRetry?.retryRoutedDns(write) == true
             override fun completed(packet: ByteArray, written: Boolean) {
                 if (ended) return
                 if (written) dnsMonitor?.observe(packet, packet.size, reply = true)

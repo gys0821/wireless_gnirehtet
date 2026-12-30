@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 // nonblocking write runs under the approval locks. Accounting runs afterwards.
 internal interface UdpReplySink {
     fun write(packet: ByteArray): Boolean?
+    fun retryDns(packet: ByteArray, write: () -> Boolean?): Boolean = false
     fun completed(packet: ByteArray, written: Boolean)
 }
 

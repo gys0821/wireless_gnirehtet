@@ -1264,6 +1264,45 @@ class FlowClassifierTest {
         override fun completed(packet: ByteArray, written: Boolean) = Unit
     }
 
+    @Test fun awareRetriesBusyDnsAfterRecheckingOwner() = busyDns(classic = false)
+    @Test fun classicRetriesBusyDnsAfterRecheckingOwner() = busyDns(classic = true)
+    @Test fun ownerChangeDuringDnsRetryPreventsDelivery() = busyDns(classic = false, reassign = true)
+
+    private fun busyDns(classic: Boolean, reassign: Boolean = false) {
+        val query = codedDnsPacket(false)
+        val answer = codedDnsPacket(true)
+        val retry = CodedTunRetry({ false }, { time.get() / 1_000_000 }) {
+            time.addAndGet(it * 1_000_000)
+            if (reassign) owner.set(10003)
+        }
+        val completed = LinkedBlockingQueue<Boolean>()
+        val sink = object : UdpReplySink {
+            var writes = 0
+            override fun write(packet: ByteArray) = ++writes > 1
+            override fun retryDns(packet: ByteArray, write: () -> Boolean?) =
+                packet.contentEquals(answer) && retry.retryRoutedDns(write)
+            override fun completed(packet: ByteArray, written: Boolean) { completed.add(written) }
+        }
+        val batch: ((List<RoutedWrite>) -> Unit)? = if (!classic) null else { items ->
+            val frame = items.single()
+            frame.sent = frame.current() && sent.offer(frame.ref to frame.bytes)
+        }
+        val config = ReceiverRoutes(policy, { _, _, _ -> calls.incrementAndGet(); owner.get() }, time::get)
+        FlowClassifier(config, table, { data, ref, current -> current() && sent.offer(ref to data) },
+            { fault, _ -> errors.offer(fault) }, classicBatch = batch).use { r ->
+            r.send(query)
+            got(vpn, query)
+            assertTrue(r.accepts(answer, answer.size, vpn, sink))
+            assertEquals(!reassign, completed.poll(2, SECONDS))
+            assertEquals(3, calls.get())
+            assertEquals(if (reassign) 1 else 2, sink.writes)
+            assertEquals(if (reassign) 0L else 1L, retry.dnsRecovered)
+            val stats = table.metrics.fromPeer(vpn).sample()
+            assertEquals(1L, stats.tunBusy)
+            assertEquals(if (reassign) 1L else 0L, stats.tunLost)
+        }
+    }
+
     private fun heldReply(
         lookupResult: () -> Int = { 10001 },
         test: (FlowClassifier, CountDownLatch, Sink) -> Unit

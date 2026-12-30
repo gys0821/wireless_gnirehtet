@@ -52,6 +52,9 @@ public final class VpnRelay implements Closeable {
     private static final int TCP_RESERVE = 8;
     // Separate TCP and UDP budgets keep one protocol from starving the other.
     static final int MAX_FLOWS = 64;
+    // Keep name resolution possible even with 64 long-lived UDP sessions.
+    static final int DNS_RESERVE = 8;
+    private static final int DNS_PORT = 53;
     private static final int BATCH = 32;
     static final long BIND_MS = 2000;
     // One SYN per reserved TCP slot. Share one inbox-sized UDP allowance
@@ -78,6 +81,7 @@ public final class VpnRelay implements Closeable {
     private final BiConsumer<byte[], Handoff> classic;
     private final Runnable failure;
     private final LongSupplier clock;
+    private final int dnsPort;
     private final ArrayDeque<Ipv4> inbox = new ArrayDeque<>();
     private final AtomicBoolean readPaused = new AtomicBoolean();
     private final Thread worker;
@@ -114,7 +118,12 @@ public final class VpnRelay implements Closeable {
     }
 
     VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure, LongSupplier clock) {
-        this(binder, reply, failure, clock, null);
+        this(binder, reply, failure, clock, null, DNS_PORT);
+    }
+
+    // Loopback tests can use an ephemeral port without binding privileged port 53.
+    VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure, LongSupplier clock, int dnsPort) {
+        this(binder, reply, failure, clock, null, dnsPort);
     }
 
     /** Classic only. SYN, FIN and data carry one ticket per transmission. The
@@ -127,11 +136,12 @@ public final class VpnRelay implements Closeable {
     static VpnRelay classic(Binder binder, BiConsumer<byte[], Handoff> output, Runnable failure,
                             LongSupplier clock) {
         Objects.requireNonNull(output);
-        return new VpnRelay(binder, bytes -> output.accept(bytes, null), failure, clock, output);
+        return new VpnRelay(binder, bytes -> output.accept(bytes, null), failure, clock, output, DNS_PORT);
     }
 
     private VpnRelay(Binder binder, Consumer<byte[]> reply, Runnable failure, LongSupplier clock,
-                     BiConsumer<byte[], Handoff> classic) {
+                     BiConsumer<byte[], Handoff> classic, int dnsPort) {
+        this.dnsPort = dnsPort;
         this.classic = classic;
         this.binder = Objects.requireNonNull(binder);
         this.reply = Objects.requireNonNull(reply);
@@ -473,9 +483,17 @@ public final class VpnRelay implements Closeable {
         }
         if (tcp && !packet.openingSyn()) return;
         if (flows.size() + (tcp ? pendingTcp : pendingUdp) >= MAX_FLOWS) {
-            // A batch can cross a deadline. Never evict a live endpoint.
+            // A batch can cross a deadline. Count pending binds against the
+            // same limits, and never evict UDP with an outstanding request.
             maintainIfDue();
-            if (flows.size() + (tcp ? pendingTcp : pendingUdp) >= MAX_FLOWS) {
+            int limit = MAX_FLOWS;
+            if (!tcp && udpFlows.size() + pendingUdp >= MAX_FLOWS) {
+                reclaimAnsweredDns();
+                if (packet.key.destinationPort() == dnsPort && UdpFlow.dnsQueryId(packet.payload) >= 0) {
+                    limit += DNS_RESERVE;
+                }
+            }
+            if (flows.size() + (tcp ? pendingTcp : pendingUdp) >= limit) {
                 capacityDrops++;
                 return;
             }
@@ -489,6 +507,21 @@ public final class VpnRelay implements Closeable {
         if (tcp) pendingTcp++;
         else pendingUdp++;
         nextMaintenance = Math.min(nextMaintenance, job.deadline);
+    }
+
+    private void reclaimAnsweredDns() {
+        // A completed burst may occupy both the reserve and a general
+        // slot. Free at most DNS_RESERVE + 1 sockets to admit one new flow.
+        do {
+            Flow oldest = null;
+            for (Flow flow : udpFlows.values()) {
+                if (flow != draining && ((UdpFlow) flow).answeredDns()
+                        && (oldest == null || flow.activeAt < oldest.activeAt)) oldest = flow;
+            }
+            if (oldest == null) return;
+            oldest.close();
+            updated(oldest);
+        } while (udpFlows.size() + pendingUdp >= MAX_FLOWS);
     }
 
     private boolean datagramsFull() {
@@ -565,7 +598,8 @@ public final class VpnRelay implements Closeable {
             SelectionKey selection = channel.register(selector, 0);
             Ipv4 packet = job.first;
             flow = job.tcp ? new TcpFlow(this, selection, packet)
-                    : new UdpFlow(this, selection, packet.key, job.deadline);
+                    : new UdpFlow(this, selection, packet.key, job.deadline,
+                            packet.key.destinationPort() == dnsPort);
             selection.attach(flow);
             table(packet.key).put(packet.key, flow);
             attached = true;

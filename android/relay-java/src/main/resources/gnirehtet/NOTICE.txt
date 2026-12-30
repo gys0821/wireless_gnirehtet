@@ -12,3 +12,4 @@ WGNI modifications
   and packet generation for an IPv4 MTU of 1500. No loopback remapping.
 - Added cancellation notifications for queued Bluetooth Classic responses
   when the relay runs in a separate Android application.
+- Added a bounded UDP DNS reserve and early cleanup of answered queries.

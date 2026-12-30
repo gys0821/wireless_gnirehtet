@@ -245,6 +245,12 @@ Record request start and finish times and compare the logs on both devices. A se
 
 After testing, disconnect B and stop sharing on A. Restore the original per-app VPN settings on both phones, including A’s default for reapproval. Restore the original external VPN and browser settings.
 
+### DNS under sustained VPN use
+
+With a test resolver you control, send at least 128 sequential UDP/53 queries from X in under two minutes. Open a fresh source port per query and wait for the matching reply. Verify the VPN exit at the resolver and compare A’s `LIMIT` before and after. Repeat with separation on and off. With a responsive resolver, expect replies beyond query 64 and no new socket-limit drops. System DNS can follow a different owner, so browser navigation alone cannot verify this case.
+
+If B shows **DNS response delayed**, check A’s VPN status and the next event in both connection logs. The eight-second warning keeps the session open. A VPN block, peer timeout or wireless disconnect is a separate event.
+
 ### Optional WGNI Relay on A
 
 Use [the paired APKs](per-app-vpn.md#optional-wgni-relay-on-a) and X, Y, V and D from the split test above. Keep mobile data as A’s uplink. Use non-sensitive test transfers within your data allowance.

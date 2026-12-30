@@ -652,10 +652,11 @@ internal class FlowClassifier(
             metrics.tunBusy()
             // A DNS response may wait only on its own route's UDP worker.
             // Do not sleep in the admission barrier or reuse the first lookup.
-            written = coded?.retryDns(item.packet) {
+            fun retryWrite(): Boolean? =
                 if (!valid() || nanoTime() - item.start >= DEADLINE_NS ||
                     !matchesOwner(key, binding, metrics)) null else commit()
-            } == true
+            written = coded?.retryDns(item.packet, ::retryWrite)
+                ?: item.sink.retryDns(item.packet, ::retryWrite)
             if (!written) metrics.tunLost()
         }
         item.sink.completed(item.packet, written)

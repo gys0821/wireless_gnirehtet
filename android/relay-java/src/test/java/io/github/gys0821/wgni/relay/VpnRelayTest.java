@@ -175,6 +175,10 @@ public class VpnRelayTest {
     }
 
     private ByteBuffer reply(int protocol, int port) throws Exception {
+        return reply(protocol, port, PORT);
+    }
+
+    private ByteBuffer reply(int protocol, int port, int clientPort) throws Exception {
         byte[] packet = replies.poll(3, SECONDS);
         assertNotNull("Timed out waiting for packet", packet);
         assertTrue(packet.length <= MTU);
@@ -185,7 +189,7 @@ public class VpnRelayTest {
         assertEquals(SERVER, b.getInt(12));
         assertEquals(CLIENT, b.getInt(16));
         assertEquals(port, b.getShort(20) & 0xffff);
-        assertEquals(PORT, b.getShort(22) & 0xffff);
+        assertEquals(clientPort, b.getShort(22) & 0xffff);
         if (protocol == UDP) assertEquals(packet.length - 20, b.getShort(24));
         assertEquals(0xffff, folded(packet, 0, 20, 0));
         int pseudo = folded(packet, 12, 20, protocol + packet.length - 20);
@@ -1038,6 +1042,128 @@ public class VpnRelayTest {
             assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {99})));
             assertEquals(99, receive(datagrams).getData()[0]);
             assertEquals(0, failures.get());
+        }
+    }
+
+    private void startWithDns(DatagramSocket dns) {
+        relay = new VpnRelay(binder, replies::add, failures::incrementAndGet, clock::get, dns.getLocalPort());
+    }
+
+    private void fillUdp(DatagramSocket server, int count) throws IOException {
+        for (int i = 0; i < count; i++) {
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT + i, new byte[] {(byte) i})));
+            assertEquals(i, receive(server).getData()[0]);
+        }
+    }
+
+    private DatagramPacket query(DatagramSocket dns, int clientPort, int id) throws IOException {
+        byte[] question = {(byte) (id >>> 8), (byte) id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                1, 'a', 0, 0, 1, 0, 1};
+        assertTrue(relay.trySend(udp(dns.getLocalPort(), clientPort, question)));
+        DatagramPacket request = receive(dns);
+        assertArrayEquals(question, Arrays.copyOf(request.getData(), request.getLength()));
+        return request;
+    }
+
+    private void answer(DatagramSocket dns, int clientPort, DatagramPacket request) throws Exception {
+        request.getData()[2] |= (byte) 0x80; // QR=1, NOERROR, no answers
+        dns.send(request);
+        ByteBuffer response = reply(UDP, dns.getLocalPort(), clientPort);
+        assertEquals(ByteBuffer.wrap(request.getData()).getShort(), response.getShort(28));
+    }
+
+    @Test public void answeredDnsOnFreshSourcePortsDoesNotExhaustUdpSlots() throws Exception {
+        try (DatagramSocket dns = datagrams()) {
+            startWithDns(dns);
+            for (int i = 0; i < 2 * VpnRelay.MAX_FLOWS; i++) {
+                answer(dns, PORT + i, query(dns, PORT + i, i));
+            }
+            assertEquals(0, relay.capacityDrops());
+            assertTrue(relay.udpCount() <= VpnRelay.MAX_FLOWS);
+            assertEquals(2 * VpnRelay.MAX_FLOWS, binder.udp.size());
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 0);
+            assertTrue(binder.closed());
+        }
+    }
+
+    @Test public void saturatedUdpTableAllowsOnlyBoundedExtraDnsQueries() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            fillUdp(server, VpnRelay.MAX_FLOWS);
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), PORT + 100, new byte[] {1})));
+            await(() -> relay.capacityDrops() == 1);
+            DatagramPacket first = query(dns, PORT, 10);
+            for (int i = 1; i < VpnRelay.DNS_RESERVE; i++) query(dns, PORT + i, 10 + i);
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            int next = PORT + VpnRelay.DNS_RESERVE;
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), next,
+                    Arrays.copyOf(first.getData(), first.getLength()))));
+            await(() -> relay.capacityDrops() == 2);
+            answer(dns, PORT, first);
+            answer(dns, next, query(dns, next, 99));
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            assertEquals(2, relay.capacityDrops());
+            assertTrue(binder.udp.get(VpnRelay.MAX_FLOWS).isClosed());
+            assertFalse(binder.udp.get(0).isClosed());
+        }
+    }
+
+    @Test public void ordinaryUdpCanReclaimCompletedDnsBurstIncludingReserve() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            fillUdp(server, VpnRelay.MAX_FLOWS - 1);
+            DatagramPacket[] burst = new DatagramPacket[VpnRelay.DNS_RESERVE + 1];
+            for (int i = 0; i < burst.length; i++) burst[i] = query(dns, PORT + i, i);
+            for (int i = 0; i < burst.length; i++) answer(dns, PORT + i, burst[i]);
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT + 100, new byte[] {9})));
+            assertEquals(9, receive(server).getData()[0]);
+            assertEquals(VpnRelay.MAX_FLOWS, relay.udpCount());
+            assertEquals(0, relay.capacityDrops());
+            assertFalse(binder.udp.get(0).isClosed());
+        }
+    }
+
+    @Test public void dnsFlowKeepsAllOutstandingIdsUntilTheirResponsesArrive() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            DatagramPacket first = query(dns, PORT, 41);
+            DatagramPacket second = query(dns, PORT, 42);
+            assertEquals(first.getSocketAddress(), second.getSocketAddress());
+            answer(dns, PORT, second);
+            answer(dns, PORT, second); // A duplicate response does not complete the first query.
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT, new byte[] {9})));
+            assertEquals(9, receive(server).getData()[0]);
+            assertFalse(binder.udp.get(0).isClosed());
+            answer(dns, PORT, first);
+            clock.addAndGet(UdpFlow.ANSWERED_DNS_MS + 1);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 1);
+            assertTrue(binder.udp.get(0).isClosed());
+            assertFalse(binder.udp.get(1).isClosed());
+        }
+    }
+
+    @Test public void mixedTrafficAndDnsTrackerOverflowKeepOrdinaryUdpTimeout() throws Exception {
+        try (DatagramSocket dns = datagrams()) {
+            startWithDns(dns);
+            answer(dns, PORT, query(dns, PORT, 0));
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), PORT, new byte[] {7})));
+            assertEquals(7, receive(dns).getData()[0]);
+
+            DatagramPacket[] burst = new DatagramPacket[UdpFlow.MAX_DNS_IDS + 1];
+            for (int i = 0; i < burst.length; i++) burst[i] = query(dns, PORT + 1, i);
+            for (DatagramPacket request : burst) answer(dns, PORT + 1, request);
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            query(dns, PORT + 2, 0); // Wait for the selector to process the clock jump.
+            assertEquals(3, relay.udpCount());
+            clock.set(UdpFlow.TIMEOUT_MS);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 1);
+            assertFalse(binder.udp.get(2).isClosed());
         }
     }
 
