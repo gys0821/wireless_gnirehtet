@@ -405,6 +405,189 @@ public class VpnRelayTest {
         assertEquals(ACK, reply(TCP, port).get(33));
     }
 
+    // Wait for each byte to produce its own outstanding segment. The clock
+    // stays frozen so only ACK processing can trigger a fast retransmission.
+    private byte[][] outstanding(Socket peer, int port, int next, int count) throws Exception {
+        peer.setTcpNoDelay(true);
+        peer.setSoTimeout(3000);
+        byte[][] sent = new byte[count][];
+        for (int i = 0; i < count; i++) {
+            peer.getOutputStream().write(41 + i);
+            ByteBuffer packet = reply(TCP, port);
+            assertEquals(next + i, packet.getInt(24));
+            assertEquals(41 + i, packet.get(40));
+            sent[i] = packet.array();
+        }
+        return sent;
+    }
+
+    private void acks(int port, int seq, int ack, int window, int count) {
+        for (int i = 0; i < count; i++)
+            assertTrue(relay.trySend(tcp(port, seq, ack, ACK, window)));
+    }
+
+    @Test public void awareFastRetransmitRepairsConsecutiveHolesOncePerHead() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 6);
+                // Two holes followed by four out-of-order segments.
+                acks(port, seq, next, 32000, 3);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                acks(port, seq, next, 32000, 30);
+                acks(port, seq, next + 1, 32000, 1);
+                assertArrayEquals(sent[1], reply(TCP, port).array());
+                acks(port, seq, next + 1, 32000, 30);
+                uploadByte(peer, port, seq++, next + sent.length);
+                assertEquals(2, relay.retransmissions());
+                // Another flight can recover independently.
+                next += sent.length;
+                byte[][] more = outstanding(peer, port, next, 4);
+                acks(port, seq, next, 32000, 3);
+                assertArrayEquals(more[0], reply(TCP, port).array());
+                uploadByte(peer, port, seq, next + more.length);
+                assertEquals(3, relay.retransmissions());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void windowChangesAndUploadsAreNotDuplicateAcks() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 4);
+                acks(port, seq, next, 32000, 2);
+                acks(port, seq, next, 31000, 3);
+                acks(port, seq, next, 0, 6);
+                acks(port, seq, next, 32000, 3);
+                acks(port, seq, next + 100, 32000, 4);
+                uploadByte(peer, port, seq++, next);
+                acks(port, seq, next, 32000, 2);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(0, relay.retransmissions());
+                acks(port, seq, next, 32000, 3);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                uploadByte(peer, port, seq, next + sent.length);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareRtoBacksOffAndIgnoresAmbiguousCumulativeAck() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                clock.set(20);
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 2);
+                acks(port, seq, next, 32000, 10); // Too little data for three later arrivals.
+                clock.set(219);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(220);
+                relay.setReadPaused(true);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                clock.set(619);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(1, relay.retransmissions());
+                clock.set(620);
+                relay.setReadPaused(false);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                // Acknowledges both the repeated head and a fresh tail. No
+                // RTT sample from either, so the next RTO stays at 200 ms.
+                clock.set(1199);
+                next += sent.length;
+                uploadByte(peer, port, seq++, next);
+                byte[][] more = outstanding(peer, port, next, 1);
+                clock.set(1399);
+                relay.setReadPaused(true);
+                assertArrayEquals(more[0], reply(TCP, port).array());
+                assertEquals(3, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void delayedInOrderAcksAfterTimeoutDoNotReplayTheWholeWindow() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                clock.set(10);
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 6);
+                clock.set(230);
+                relay.setReadPaused(true);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                relay.setReadPaused(false);
+                for (int i = 1; i < sent.length; i++) acks(port, seq, next + i, 32000, 1);
+                uploadByte(peer, port, seq, next + sent.length);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareLongAckPathRaisesTimeoutAboveTheFloor() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                clock.set(250);
+                acks(port, ISN + 1, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 1);
+                // First RTT 250 ms, variation 125 ms, timeout 750 ms.
+                clock.set(999);
+                uploadByte(peer, port, ISN + 1, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(1000);
+                relay.setReadPaused(true);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+            }
+        }
+    }
+
+    @Test public void classicKeepsWriteTicketsAndOneSecondMinimumOnDuplicateAcks() throws Exception {
+        startClassic();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                tickets.remove().finish(true);
+                acks(port, ISN + 1, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 4);
+                for (byte[] ignored : sent) tickets.remove().finish(true);
+                acks(port, ISN + 1, next, 32000, 10);
+                clock.set(999);
+                uploadByte(peer, port, ISN + 1, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(1000);
+                relay.setReadPaused(true);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                assertTrue(tickets.remove().current());
+            }
+        }
+    }
+
     @Test public void classicRetryStartsAfterWriteAndLateAckCancelsQueuedCopy() throws Exception {
         startClassic();
         try (ServerSocket server = listener()) {

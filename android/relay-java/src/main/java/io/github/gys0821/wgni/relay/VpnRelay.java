@@ -236,6 +236,7 @@ public final class VpnRelay implements Closeable {
     }
 
     boolean readPaused() { return readPaused.get(); }
+    boolean aware() { return classic == null; }
     int downloadWindow() { return downloadWindow; }
 
     /** Ownership of the exact, unprefixed TUN packet transfers on success only. */

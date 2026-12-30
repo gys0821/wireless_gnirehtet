@@ -3,6 +3,7 @@ package io.github.gys0821.wgni
 import java.io.DataInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -17,6 +18,11 @@ internal class RemoteVpnConnector(
     private val retired: (VpnConnector, Boolean) -> Unit,
     private val pipe: RelayStream
 ) : VpnConnector {
+    // The mux pauses under its own lock. Wait only on the dedicated
+    // Aware IPC reader, never under a mux lock or on the selector.
+    private val pressure = Object()
+    @Volatile private var paused = false
+    private var startedPause = 0L
     private val stopped = AtomicBoolean()
     private val ready = CountDownLatch(1)
     private val pending = ConcurrentHashMap.newKeySet<Int>()
@@ -53,6 +59,10 @@ internal class RemoteVpnConnector(
             }
             in RelayFrame.sizes -> {
                 val packet = RelayFrame.readPacket(input, code)
+                // PAUSE cannot recall bytes already in the socket pair.
+                // Keep the next TCP frame here until the mux drains instead
+                // of overflowing its last slots with the rest of the burst.
+                if (paused && packet[9].toInt() == 6) awaitDrain()
                 if (valid()) reply(packet)
             }
             else -> {
@@ -79,8 +89,26 @@ internal class RemoteVpnConnector(
         return pipe.packet(packet.bytes)
     }
 
+    private fun awaitDrain() = synchronized(pressure) {
+        // One budget per congestion episode, not per packet. A wedged
+        // radio cannot indefinitely hide controls, UDP or a remote EOF.
+        val budget = TimeUnit.MILLISECONDS.toNanos(250)
+        while (paused && valid()) {
+            val remaining = budget - (System.nanoTime() - startedPause)
+            if (remaining <= 0) break
+            TimeUnit.NANOSECONDS.timedWait(pressure, remaining)
+        }
+    }
+
     override fun setReadPaused(paused: Boolean) {
-        if (valid()) pipe.control(if (paused) RelayFrame.PAUSE else RelayFrame.RESUME)
+        if (!valid()) return
+        // Classic must keep consuming the completion/cancellation stream.
+        if (reply !is ClassicReplies) synchronized(pressure) {
+            if (paused && !this.paused) startedPause = System.nanoTime()
+            this.paused = paused
+            if (!paused) pressure.notifyAll()
+        }
+        pipe.control(if (paused) RelayFrame.PAUSE else RelayFrame.RESUME)
     }
 
     // Diagnostics read the latest sample without stalling the radio or UI.
@@ -92,6 +120,7 @@ internal class RemoteVpnConnector(
 
     private fun finish(broken: Boolean) {
         if (!stopped.compareAndSet(false, true)) return
+        synchronized(pressure) { pressure.notifyAll() }
         pipe.close()
         pending.clear()
         ready.countDown()

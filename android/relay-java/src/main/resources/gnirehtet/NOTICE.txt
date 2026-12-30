@@ -14,3 +14,5 @@ WGNI modifications
   when the relay runs in a separate Android application.
 - Added a bounded UDP DNS reserve and early cleanup of answered queries.
 - Released canceled socket preparation jobs without waiting for a native bind.
+- Added ACK-driven download windows, fast loss recovery and measured
+  retransmission timers for Wi-Fi Aware VPN sockets.

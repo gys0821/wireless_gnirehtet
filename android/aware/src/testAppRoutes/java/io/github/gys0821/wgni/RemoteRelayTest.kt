@@ -312,6 +312,154 @@ class RemoteRelayTest {
         }
     }
 
+    @Test fun stalledAwareWriterPreservesFourDownloadsWhilePauseIsInTransit() =
+        stallAwareWriter(cancel = false)
+
+    @Test fun closingWhileAwareWriterAndPauseAreStalledReleasesHelper() =
+        stallAwareWriter(cancel = true)
+
+    private fun stallAwareWriter(cancel: Boolean) = sockets { a, b ->
+        val pressure = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val ready = LinkedBlockingQueue<RouteRef>()
+        val faults = LinkedBlockingQueue<Fault>()
+        val remotes = mutableListOf<Socket>()
+        val testIp = 0xc0000201.toInt()
+        // Keep the helper producing replies after the mux asks it to stop.
+        // Data may already be in flight when PAUSE reaches the other process.
+        val outbound = object : FilterOutputStream(a.getOutputStream()) {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (pressure.count == 0L) check(release.await(5, SECONDS))
+                out.write(bytes, offset, length)
+            }
+        }
+        val source = object : RouteSource {
+            override val grant = RouteGrant(APP_VPN_KEY, 1, 3)
+            override fun open(ref: RouteRef, reply: (ByteArray) -> Unit, failed: () -> Unit): RouteConnector {
+                // Only the destination socket sees loopback. The mux sees a
+                // normal routable test address in both directions.
+                val client = RemoteVpnConnector(ref, routes, outside, active::get, { bytes ->
+                    reply(ByteBuffer.wrap(bytes).putInt(12, testIp).array())
+                }, { _, broken -> if (broken) { lost.countDown(); failed() } },
+                    RelayStream(a.getInputStream(), outbound, a::close))
+                client.start()
+                return object : VpnConnector by client {
+                    override fun trySend(packet: OwnedPacket): Boolean {
+                        val bytes = ByteBuffer.wrap(packet.bytes.clone()).putInt(16, 0x7f000001).array()
+                        return client.trySend(OwnedPacket(bytes))
+                    }
+                    override fun setReadPaused(paused: Boolean) {
+                        if (paused) pressure.countDown()
+                        client.setReadPaused(paused)
+                    }
+                }
+            }
+        }
+        val direct = object : RouteConnector {
+            override val ref = RouteRef(0, 1)
+            override fun trySend(packet: OwnedPacket): Boolean = error("Unexpected Direct packet")
+            override fun close() = Unit
+        }
+        val registry = RouteRegistry(listOf(source))
+        val table = RouteTable(checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY))))
+        val mux = RelayMux(registry, table, { ref, up ->
+            table.update(ref, up)
+            if (up && ref.id == 1) ready.add(ref)
+        }, { bytes, _, current ->
+            if (bytes.size > 40 && bytes[33].toInt() == 0x18) check(release.await(5, SECONDS))
+            current() && replies.offer(bytes)
+        }, { fault, _ -> faults.add(fault) })
+        val host = RelayHost(b.stream(), binder, false, routes::coversDestination, hostClosed::countDown)
+        try {
+            host.start()
+            mux.start(direct)
+            val vpn = checkNotNull(ready.poll(3, SECONDS))
+            ServerSocket(0, 4, local).use { server ->
+                server.soTimeout = 3000
+                val next = IntArray(4)
+                fun send(i: Int, ack: Int? = null) {
+                    val packet = ByteBuffer.wrap(request(server.localPort, true, ack)
+                        .copyOf(if (ack == null) 44 else 40))
+                    packet.putInt(16, testIp).putShort(20, (31000 + i).toShort())
+                    if (ack == null) packet.putShort(2, 44).put(32, 0x60).putInt(40, 0x020405b4) // MSS 1460
+                    mux.submit(vpn, packet.array(), packet.capacity())
+                }
+                for (i in next.indices) {
+                    send(i)
+                    remotes.add(server.accept())
+                    val syn = ByteBuffer.wrap(checkNotNull(replies.poll(3, SECONDS)))
+                    assertEquals(0x12, syn.get(33).toInt())
+                    next[i] = syn.getInt(24) + 1
+                    send(i, next[i])
+                }
+                // Four 32 KiB initial windows already exceed 64 mux slots.
+                // A second window must also pass once the writer resumes.
+                val data = List(4) { i -> ByteArray(65536) { (it * 7 + i).toByte() } }
+                remotes.forEachIndexed { i, remote -> remote.getOutputStream().write(data[i]) }
+                assertTrue(pressure.await(3, SECONDS))
+                Thread.sleep(150)
+                assertTrue(replies.isEmpty())
+                assertEquals(0L, table.metrics.sample().vpn.toPeer.full)
+                if (cancel) {
+                    mux.close()
+                    assertTrue(hostClosed.await(3, SECONDS))
+                    assertTrue(replies.isEmpty())
+                } else {
+                    release.countDown()
+                    val received = IntArray(4)
+                    while (received.indices.any { received[it] < data[it].size }) {
+                        val packet = ByteBuffer.wrap(checkNotNull(replies.poll(3, SECONDS)))
+                        val i = packet.getShort(22).toInt() - 31000
+                        assertEquals(next[i], packet.getInt(24))
+                        val n = packet.capacity() - 40
+                        assertTrue(n > 0)
+                        val offset = received[i]
+                        assertArrayEquals(data[i].copyOfRange(offset, offset + n),
+                            packet.array().copyOfRange(40, packet.capacity()))
+                        next[i] += n
+                        received[i] += n
+                        if (offset / 8192 != received[i] / 8192) send(i, next[i])
+                    }
+                    waitUntil { mux.relayStats() != null }
+                    assertEquals(0L, checkNotNull(mux.relayStats()).retransmissions)
+                    assertEquals(0L, mux.discarded)
+                }
+                assertEquals(1L, lost.count)
+                assertTrue(faults.isEmpty())
+            }
+        } finally {
+            release.countDown()
+            mux.close()
+            host.close()
+            registry.close()
+            remotes.forEach { it.close() }
+        }
+    }
+
+    @Test fun missingResumeDoesNotHideQueuedFramesOrHelperLossIndefinitely() = sockets { a, b ->
+        val out = DataOutputStream(b.getOutputStream())
+        out.writeShort(RelayFrame.READY)
+        out.writeInt(RelayContract.VERSION)
+        client(a.stream()).use { client ->
+            client.start()
+            client.setReadPaused(true)
+            val data = request(443, true)
+            repeat(20) {
+                out.writeShort(data.size)
+                out.write(data)
+            }
+            val udp = request(53)
+            out.writeShort(udp.size)
+            out.write(udp)
+            b.shutdownOutput()
+            // A new timeout on each of these frames would mask EOF for 5 s.
+            assertTrue(lost.await(2, SECONDS))
+            repeat(20) { assertArrayEquals(data, replies.remove()) }
+            assertArrayEquals(udp, replies.remove())
+            assertTrue(client.closed)
+        }
+    }
+
     @Test fun localDrainAndPeerResumeCannotOverrideEachOthersPause() = sockets { a, b ->
         b.soTimeout = 3000
         val input = DataInputStream(b.getInputStream())

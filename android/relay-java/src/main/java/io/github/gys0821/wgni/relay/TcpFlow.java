@@ -22,16 +22,22 @@ final class TcpFlow extends Flow {
     static final long IDLE_MS = 2 * 60 * 60_000L;
     private static final int UPLOAD_WINDOW = 32_768;
     private static final int MAX_SEGMENTS = 64;
+    private static final int DUP_ACKS = 3;
+    private static final long AWARE_MIN_RTO_MS = 200;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private static final class Sent {
         final int end;
+        final int bytes;
+        final long sentAt;
         final byte[] packet;
         VpnRelay.Handoff handoff;
         boolean repeated;
 
-        Sent(int end, byte[] packet) {
+        Sent(int end, int bytes, long sentAt, byte[] packet) {
             this.end = end;
+            this.bytes = bytes;
+            this.sentAt = sentAt;
             this.packet = packet;
         }
     }
@@ -40,6 +46,7 @@ final class TcpFlow extends Flow {
     // Connecting, download-only and half-closed sockets need no upload buffer.
     private StreamBuffer upload;
     private final ArrayDeque<Sent> unacked = new ArrayDeque<>();
+    private final AwareWindow window = new AwareWindow();
     private final int syn;
     private final int mss;
     private int receiveNext; // client bytes actually written to the remote socket
@@ -55,6 +62,10 @@ final class TcpFlow extends Flow {
     private long rto = 1_000;
     private long smoothed;
     private long variation;
+    private int duplicates;
+    private boolean recovering;
+    private boolean fastRecovery;
+    private int recoveryEnd;
 
     TcpFlow(VpnRelay relay, SelectionKey selection, Ipv4 first) {
         super(relay, selection, first.key);
@@ -108,18 +119,22 @@ final class TcpFlow extends Flow {
         if (!established && packet.ack != sendNext) return;
         established = true;
         activeAt = relay.now();
+        int previousWindow = peerWindow;
         peerWindow = packet.window;
         if (packet.ack != acknowledged) {
-            acknowledged = packet.ack;
-            Sent last = null;
-            while (!unacked.isEmpty() && acknowledged - unacked.getFirst().end >= 0) {
-                last = unacked.removeFirst();
-                if (last.handoff != null) last.handoff.cancel();
-            }
-            if (last != null && last.handoff != null && !last.repeated && retries == 0)
-                sampleRtt(last.handoff.writtenAt());
-            retries = 0;
-            retryAt = activeAt + rto;
+            progress(packet.ack);
+        } else if (relay.aware()) {
+            // A window update, upload or probe isn't evidence of a hole.
+            // Require enough later data to account for all three duplicates.
+            if (!recovering && packet.flags == ACK && !packet.payload.hasRemaining()
+                    && peerWindow > 0 && peerWindow == previousWindow
+                    && unacked.size() - (downloadEnded ? 1 : 0) > DUP_ACKS) {
+                if (++duplicates == DUP_ACKS) {
+                    beginRecovery(true);
+                    retryAt = activeAt + rto;
+                    transmit(unacked.getFirst(), true);
+                }
+            } else duplicates = 0;
         }
 
         // The final handshake ACK can carry data. Never ACK queued bytes
@@ -137,6 +152,49 @@ final class TcpFlow extends Flow {
             }
         }
         interests();
+    }
+
+    private void beginRecovery(boolean fast) {
+        // Snapshot the flight once. Retries and partial ACKs may not start
+        // another round of fast retransmits or repeatedly cut the window.
+        duplicates = 0;
+        recovering = true;
+        fastRecovery = fast;
+        recoveryEnd = sendNext;
+        window.loss();
+    }
+
+    private void progress(int ack) {
+        acknowledged = ack;
+        duplicates = 0;
+        Sent last = null;
+        int data = 0;
+        while (!unacked.isEmpty() && acknowledged - unacked.getFirst().end >= 0) {
+            last = unacked.removeFirst();
+            data += last.bytes;
+            if (last.handoff != null) last.handoff.cancel();
+        }
+        // Karn's rule also covers a cumulative ACK spanning a retransmission.
+        // Aware measures the local ACK path, including both IPC queues.
+        if (last != null && !recovering && !last.repeated && retries == 0) {
+            if (last.handoff != null) sampleRtt(last.handoff.writtenAt());
+            else if (relay.aware()) sampleRtt(last.sentAt);
+        }
+        retries = 0;
+        retryAt = activeAt + rto;
+        if (!relay.aware()) return;
+        if (!recovering) {
+            // Credit only complete, newly retired payload. No SYN, FIN,
+            // duplicate or artificially subdivided ACK can add credit.
+            if (data > 0) window.acknowledged(data);
+        } else if (acknowledged - recoveryEnd >= 0) {
+            recovering = false;
+        } else if (fastRecovery && last != null && last.end == acknowledged && peerWindow > 0) {
+            // A partial cumulative ACK exposes another hole. Repair at most
+            // one new segment per retired head, only in the original flight.
+            Sent next = unacked.getFirst();
+            if (next.bytes > 0 && !next.repeated) transmit(next, true);
+        }
     }
 
     @Override void ready(int operations, ByteBuffer data) throws IOException {
@@ -199,8 +257,9 @@ final class TcpFlow extends Flow {
         int size = payload != null ? payload.remaining() : 1; // SYN and FIN each consume one
         byte[] packet = key.tcp(sendNext, receiveNext, flags, uploadWindow(), payload);
         sendNext += size;
-        if (unacked.isEmpty()) retryAt = relay.now() + rto;
-        Sent segment = new Sent(sendNext, packet);
+        long now = relay.now();
+        if (unacked.isEmpty()) retryAt = now + rto;
+        Sent segment = new Sent(sendNext, payload == null ? 0 : size, now, packet);
         unacked.addLast(segment);
         transmit(segment, false);
     }
@@ -211,8 +270,7 @@ final class TcpFlow extends Flow {
         relay.emitTcp(segment.packet, segment.handoff, repeat);
     }
 
-    // Sample only unambiguous acknowledgments after the local write.
-    // Keep the original one-second minimum and bounded retry backoff.
+    // Bluetooth measures only completed writes and retains its one-second floor.
     private void sampleRtt(long writtenAt) {
         if (writtenAt == VpnRelay.PENDING || writtenAt == VpnRelay.DROPPED) return;
         long sample = Math.max(1, activeAt - writtenAt);
@@ -223,11 +281,12 @@ final class TcpFlow extends Flow {
             variation = (3 * variation + Math.abs(smoothed - sample)) / 4;
             smoothed = (7 * smoothed + sample) / 8;
         }
-        rto = Math.max(1_000, Math.min(4_000, smoothed + 4 * variation));
+        long floor = relay.aware() ? AWARE_MIN_RTO_MS : 1_000;
+        rto = Math.max(floor, Math.min(4_000, smoothed + 4 * variation));
     }
 
     private long delay() {
-        return Math.min(8_000, rto << Math.min(3, retries));
+        return Math.min(8_000, rto << retries);
     }
 
     private long nextRetry() {
@@ -240,7 +299,9 @@ final class TcpFlow extends Flow {
     }
 
     private int remainingWindow() {
-        return Math.min(relay.downloadWindow(), peerWindow) - (sendNext - acknowledged);
+        int limit = relay.downloadWindow();
+        if (relay.aware() && limit > 0) limit = window.limit(limit);
+        return Math.min(limit, peerWindow) - (sendNext - acknowledged);
     }
 
     void interests() {
@@ -290,6 +351,12 @@ final class TcpFlow extends Flow {
             if (retries >= 5) {
                 aborted();
                 return;
+            }
+            if (relay.aware() && first.bytes > 0) {
+                // A delayed batch of in-order ACKs can follow a radio stall.
+                // A timeout alone is no evidence of additional holes.
+                if (!recovering) beginRecovery(false);
+                else fastRecovery = false;
             }
             retries++;
             retryAt = now + delay();
