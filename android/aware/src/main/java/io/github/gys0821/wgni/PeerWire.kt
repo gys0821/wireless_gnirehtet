@@ -385,10 +385,16 @@ internal class PeerWire(
         writeLock.withLock {
             if (state != State.OPEN) return 0
             if (!codec.permits(ref, buf)) return -1
-            dns?.observeRouted(buf, n, stillCurrent)
-            if (!stillCurrent()) return -1
-            codec.writeData(output, buf, n, ref)
-            return n
+            val finish = dns?.stageRouted(buf, n, stillCurrent)
+            var sent = false
+            try {
+                if (!stillCurrent()) return -1
+                codec.writeData(output, buf, n, ref)
+                sent = true
+                return n
+            } finally {
+                finish?.invoke(sent)
+            }
         }
     }
 

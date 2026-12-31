@@ -17,3 +17,4 @@ WGNI modifications
 - Added ACK-driven download windows, fast loss recovery and measured
   retransmission timers for Wi-Fi Aware VPN sockets.
 - Added zero-window probes to recover lost Wi-Fi Aware TCP window updates.
+- Refresh the TCP acknowledgement and receive window on retransmission.

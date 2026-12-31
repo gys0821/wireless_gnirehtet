@@ -84,6 +84,7 @@ internal class RouteFlows(
         var clientNext = initialSeq + 1
         var serverNext = 0
         var serverKnown = false
+        var missedEnd: Int? = null
         var superseded = false
     }
     private companion object {
@@ -320,6 +321,25 @@ internal class RouteFlows(
         return Binding(ref, uid, seq, time).also { entries[key] = it }
     }
 
+    // Only remember a specific contiguous segment that actually failed
+    // delivery on B. Never infer a gap from an arbitrary remote reset.
+    @Synchronized fun missedReply(key: FlowKey, binding: Binding, packet: ByteArray) {
+        if (tcp[key] === binding && binding.serverKnown && packet[33].toInt() == 0x18 &&
+            key.tcpSequence(packet) == binding.serverNext && key.tcpEnd(packet) != binding.serverNext) {
+            binding.missedEnd = key.tcpEnd(packet)
+        }
+    }
+
+    // When the remote socket aborts immediately after that segment, A's
+    // SND.NXT is ahead of B's RCV.NXT. A receiver can challenge this reset,
+    // but the relay socket is already gone. Require both sequence numbers
+    // to match this binding before generating a local reset for the TUN.
+    @Synchronized fun alignReset(key: FlowKey, binding: Binding, packet: ByteArray) {
+        val end = binding.missedEnd ?: return
+        if (tcp[key] !== binding || key.tcpSequence(packet) != end || key.tcpAck(packet) != binding.clientNext) return
+        vpnResets?.packet(PolicyResets.Reset(key, binding, localOnly = true), toClient = true)?.copyInto(packet)
+    }
+
     @Synchronized fun observe(key: FlowKey, binding: Binding, packet: ByteArray, reply: Boolean) {
         val entries = entries(key)
         if (entries[key] !== binding) {
@@ -342,7 +362,10 @@ internal class RouteFlows(
                 (binding.serverKnown && key.tcpSequence(packet) - binding.serverNext <= 0)
             if ((reply && contiguous) || (!reply && flags and 0x10 != 0)) {
                 val next = if (reply) end else key.tcpAck(packet)
-                if (!binding.serverKnown || next - binding.serverNext > 0) binding.serverNext = next
+                if (!binding.serverKnown || next - binding.serverNext > 0) {
+                    binding.serverNext = next
+                    binding.missedEnd = null
+                }
                 binding.serverKnown = true
             }
         }

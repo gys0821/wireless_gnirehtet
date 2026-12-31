@@ -285,6 +285,11 @@ final class TcpFlow extends Flow {
     private void transmit(Sent segment, boolean repeat) {
         segment.repeated |= repeat;
         segment.handoff = relay.handoff(selection);
+        // A bidirectional transfer can advance the upload by more than
+        // one receive window during loss recovery. Replaying the old ACK
+        // can then invalidate the entire segment (RFC 5961 section 5.2).
+        // emitTcp hands off a clone, so the selector still owns this copy.
+        if (repeat && established) key.refreshAck(segment.packet, receiveNext, uploadWindow());
         relay.emitTcp(segment.packet, segment.handoff, repeat);
     }
 

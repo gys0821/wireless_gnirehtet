@@ -761,7 +761,10 @@ internal class FlowClassifier(
                 snapshot !== policy || approval !== snapshot.approval) return reject(metrics)
             // A failed data write cannot advance RCV.NXT. RST still retires
             // the original binding, never a replacement SYN.
+            val vpnTcp = ref.id == 1 && key.protocol == 6
+            if (vpnTcp && size == 40 && packet[33].toInt() == 0x14) flows.alignReset(key, binding, packet)
             if (deliver(binding) || key.resets(packet)) flows.observe(key, binding, packet, reply = true)
+            else if (vpnTcp) flows.missedReply(key, binding, packet)
         }
         return true
     }

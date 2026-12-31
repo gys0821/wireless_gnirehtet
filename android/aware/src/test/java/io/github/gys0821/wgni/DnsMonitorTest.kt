@@ -2,6 +2,8 @@ package io.github.gys0821.wgni
 
 import android.os.Handler
 import android.os.Looper
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.time.Duration
@@ -58,7 +60,7 @@ class DnsMonitorTest {
             val key = flow(port)
             val ref = if (uid == 3) direct else vpn
             val binding = checkNotNull(table.flows.admit(key, query, ref, uid))
-            monitor.observeRouted(query, query.size) { table.flows.current(key) === binding }
+            monitor.stageRouted(query, query.size) { table.flows.current(key) === binding }?.invoke(true)
         }
         assertEquals(3, monitor.sample().pending)
         table.flows.policyChanged(RoutePolicy(mapOf(1 to APP_VPN_KEY, 2 to APP_VPN_KEY)),
@@ -129,21 +131,76 @@ class DnsMonitorTest {
 
     @Test fun staleWriterCannotRestoreAnAlreadyRetiredDnsQuery() {
         val query = packet(false)
-        monitor.observeRouted(query, query.size) { false }
-        monitor.observeRouted(query, query.size) {
+        assertNull(monitor.stageRouted(query, query.size) { false })
+        assertNull(monitor.stageRouted(query, query.size) {
             assertFalse(Thread.holdsLock(monitor))
             monitor.retired(flow())
             true
-        }
+        })
         main.idleFor(Duration.ofSeconds(9))
         assertEquals(DnsSample(), monitor.sample())
         assertTrue(changes.isEmpty())
-        monitor.observeRouted(query, query.size) { true }
+        checkNotNull(monitor.stageRouted(query, query.size) { true })(true)
         main.idleFor(Duration.ofSeconds(8))
         monitor.retired(flow())
         main.idle()
         assertEquals(listOf(true, false), changes)
         assertEquals(DnsSample(slow = 1), monitor.sample())
+    }
+
+    @Test fun expiredAwareQueryAndCancelledBluetoothBatchNeverStartWarnings() {
+        val output = ByteArrayOutputStream()
+        val ref = RouteRef(1, 1)
+        val routes = RouteTable(listOf(RouteGrant(APP_DIRECT_KEY, 0, 3), RouteGrant(APP_VPN_KEY, 1, 3)))
+        routes.update(ref, true)
+        val peer = PeerStream(Closeable {}, byteArrayOf().inputStream(), output, classicRoutes = true)
+        PeerWire(peer, {}, { throw it }, routes = routes).use { writer ->
+            val query = packet(false)
+            // Pass the lookup but miss the deadline at the final write check.
+            var valid = true
+            assertEquals(-1, writer.writeRouted(query, query.size, ref, monitor) {
+                valid.also { valid = false }
+            })
+            assertEquals(0, monitor.sample().pending)
+            val batch = listOf(query, packet(false, id = 1)).map { RoutedWrite(it, ref) { true } }
+            writer.writeClassicBatch(batch, monitor) { monitor.sample().pending == 0 }
+            assertTrue(batch.none { it.sent })
+            assertEquals(0, output.size())
+        }
+        main.idleFor(Duration.ofSeconds(9))
+        assertEquals(DnsSample(), monitor.sample())
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test fun stagedQueryCannotOverwriteAReplyRetirementOrExistingRetry() {
+        fun stage() = monitor.stageRouted(packet(false), 40) { true }
+        val first = checkNotNull(stage())
+        observe(packet(true))
+        first(true)
+        assertEquals(0, monitor.sample().pending)
+        val old = checkNotNull(stage())
+        monitor.retired(flow())
+        observe(packet(false))
+        old(false)
+        assertNull(stage())
+        main.idleFor(Duration.ofSeconds(8))
+        assertEquals(listOf(true), changes)
+        assertEquals(1, monitor.sample().pending)
+        observe(packet(true))
+        main.idle()
+        assertEquals(listOf(true, false), changes)
+    }
+
+    @Test fun unfinishedRoutedWritesWaitForCommitEvenWhenAnotherTimerRuns() {
+        observe(packet(false, id = 1))
+        val finish = checkNotNull(monitor.stageRouted(packet(false), 40) { true })
+        observe(packet(true, id = 1))
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        finish(true)
+        main.idle()
+        assertEquals(listOf(true), changes)
+        assertEquals(1, monitor.sample().slow)
     }
 
     @Test fun warningsBeyondTheSocketHistoryRequireARealAnswer() {

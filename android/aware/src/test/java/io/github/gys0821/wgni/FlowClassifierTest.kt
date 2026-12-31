@@ -1077,6 +1077,52 @@ class FlowClassifierTest {
         }
     }
 
+    @Test fun onlyAnExactVpnAbortFollowingFailedTunDeliveryUsesTheContiguousSequence() {
+        val resets = PolicyResets { error("Unexpected queued policy reset") }
+        FlowClassifier(ReceiverRoutes(policy, { _, _, _ -> owner.get() }),
+            table, { bytes, ref, current -> current() && sent.offer(ref to bytes) },
+            { fault, _ -> errors.offer(fault) }, time::get, resets = resets).use { r ->
+            fun exchange(port: Int, ref: RouteRef = vpn, dropped: Boolean = true,
+                         retry: Boolean = false, ack: Int = 100, end: Int = 50, corrected: Boolean = false) {
+                owner.set(if (ref == vpn) 10001 else 10003)
+                val syn = packet(port, flags = 2, seq = 99)
+                r.send(syn)
+                got(ref, syn)
+                fun reply(flags: Int, seq: Int, n: Int = 40) =
+                    packet(port, reply = true, flags = flags, seq = seq).copyOf(n).also {
+                        ByteBuffer.wrap(it).putShort(2, n.toShort()).putInt(28, 100)
+                    }
+                assertTrue(r.accepts(reply(18, -51), 40, ref))
+                val request = packet(port, flags = 16, seq = 100).also { ByteBuffer.wrap(it).putInt(28, -50) }
+                r.send(request)
+                got(ref, request)
+                val data = reply(24, -50, 140) // 100 bytes across sequence wrap
+                assertTrue(r.accepts(data, 140, ref) { !dropped })
+                if (retry) assertTrue(r.accepts(data, 140, ref))
+                val reset = reply(20, end).also { ByteBuffer.wrap(it).putInt(28, ack) }
+                val original = reset.clone()
+                var committed = false
+                assertTrue(r.accepts(reset, 40, ref) {
+                    if (corrected) {
+                        assertEquals(-50, ByteBuffer.wrap(reset).getInt(24))
+                        assertEquals(4, reset[33].toInt())
+                        assertEquals(FlowKey.parse(syn, 40), FlowKey.parse(reset, 40, reply = true))
+                    } else assertArrayEquals(original, reset)
+                    committed = true
+                    true
+                })
+                assertTrue(committed)
+                assertNull(table.flows.current(checkNotNull(FlowKey.parse(syn, 40))))
+            }
+            exchange(1111, corrected = true)
+            exchange(1112, direct)
+            exchange(1113, dropped = false)
+            exchange(1114, retry = true)
+            exchange(1115, ack = 99)
+            exchange(1116, end = 51)
+        }
+    }
+
     @Test fun withdrawnVpnResetsOnlyLocalSocketAtContiguousSequenceAndRetriesBusyTun() {
         val notices = LinkedBlockingQueue<ByteArray>()
         val attempts = AtomicInteger()

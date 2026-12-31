@@ -434,6 +434,86 @@ public class VpnRelayTest {
         assertEquals(ack, packet.getInt(28));
     }
 
+    // reply() independently verifies both checksums. Only the upload ACK
+    // and TCP checksum may change here: every upload has drained by now.
+    private void checkRetry(int port, byte[] original, int ack) throws Exception {
+        ByteBuffer retry = reply(TCP, port);
+        byte[] expected = original.clone();
+        ByteBuffer.wrap(expected).putInt(28, ack).putShort(36, retry.getShort(36));
+        assertArrayEquals(expected, retry.array());
+    }
+
+    @Test public void awareRetryAcknowledgesProgressBeyondOneUploadWindow() throws Exception {
+        start();
+        bidirectionalLoss(false);
+    }
+
+    @Test public void classicRetryAcknowledgesProgressBeyondOneUploadWindow() throws Exception {
+        startClassic();
+        bidirectionalLoss(true);
+    }
+
+    private void bidirectionalLoss(boolean tracked) throws Exception {
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                ByteBuffer syn = reply(TCP, port);
+                int next = syn.getInt(24) + 1;
+                int maxWindow = syn.getShort(34) & 0xffff;
+                if (tracked) tickets.remove().finish(true);
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[] lost = outstanding(peer, port, next, 1)[0];
+                if (tracked) tickets.remove().finish(true);
+
+                // Drop the download while uploading beyond the receiver's
+                // acceptable ACK range (RFC 5961 section 5.2). ISN wraps too.
+                byte[] block = new byte[1460];
+                for (int i = 0; i < 48; i++) {
+                    assertTrue(relay.trySend(tcp(port, seq, next, ACK, 32000, block)));
+                    seq += block.length;
+                    assertArrayEquals(block, peer.getInputStream().readNBytes(block.length));
+                    ByteBuffer uploadAck;
+                    do {
+                        uploadAck = reply(TCP, port);
+                        assertEquals(ACK, uploadAck.get(33));
+                        maxWindow = Math.max(maxWindow, uploadAck.getShort(34) & 0xffff);
+                    } while (uploadAck.getInt(28) != seq);
+                }
+                assertTrue(seq - ByteBuffer.wrap(lost).getInt(28) > maxWindow);
+                clock.set(1_100);
+                relay.setReadPaused(true);
+                checkRetry(port, lost, seq);
+                if (tracked) tickets.remove().finish(true);
+                uploadByte(peer, port, seq, next + 1);
+                assertEquals(1, relay.retransmissions());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void retryOfLostFinIncludesTheLatestUploadAck() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                peer.setSoTimeout(3000);
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 32000, 1);
+                peer.shutdownOutput();
+                ByteBuffer fin = reply(TCP, port);
+                assertEquals(ACK | FIN, fin.get(33));
+                uploadByte(peer, port, ISN + 1, next);
+                clock.set(1_100);
+                relay.setReadPaused(true);
+                checkRetry(port, fin.array(), ISN + 2);
+                uploadByte(peer, port, ISN + 2, next + 1);
+            }
+        }
+    }
+
     @Test public void awareProbesForLostWindowUpdateAfterAllBytesWereAcknowledged() throws Exception {
         start();
         try (ServerSocket server = listener()) {
@@ -596,7 +676,7 @@ public class VpnRelayTest {
                 uploadByte(peer, port, seq++, next);
                 assertEquals(0, relay.retransmissions());
                 acks(port, seq, next, 32000, 3);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], seq);
                 uploadByte(peer, port, seq, next + sent.length);
                 assertEquals(1, relay.retransmissions());
             }
@@ -620,13 +700,13 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(220);
                 acks(port, seq, next, 32000, 1);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], seq);
                 clock.set(619);
                 uploadByte(peer, port, seq++, next);
                 assertEquals(1, relay.retransmissions());
                 clock.set(620);
                 acks(port, seq, next, 32000, 1);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], seq);
                 // Acknowledges both the repeated head and a fresh tail. No
                 // RTT sample from either, so the next RTO stays at 200 ms.
                 clock.set(1199);
@@ -660,7 +740,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(610);
                 acks(port, seq, next, 32000, 1);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], seq);
                 assertEquals(1, relay.retransmissions());
             }
         }
@@ -703,7 +783,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(1000);
                 relay.setReadPaused(true);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], ISN + 2);
             }
         }
     }
@@ -725,7 +805,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(1000);
                 relay.setReadPaused(true);
-                assertArrayEquals(sent[0], reply(TCP, port).array());
+                checkRetry(port, sent[0], ISN + 2);
                 assertTrue(tickets.remove().current());
             }
         }
@@ -755,7 +835,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(2_600);
                 relay.setReadPaused(true);
-                assertArrayEquals(first, reply(TCP, port).array());
+                checkRetry(port, first, ISN + 3);
                 VpnRelay.Handoff retry = tickets.remove();
                 assertTrue(retry.current());
                 assertEquals(1, relay.retransmissions());
@@ -824,7 +904,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(2_400);
                 relay.setReadPaused(true);
-                assertArrayEquals(first, reply(TCP, port).array());
+                checkRetry(port, first, ISN + 2);
                 VpnRelay.Handoff retry = tickets.remove();
                 assertTrue(retry.current());
                 binder.valid = false;

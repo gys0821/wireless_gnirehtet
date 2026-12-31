@@ -30,7 +30,7 @@ internal class DnsMonitor(
         const val LIMIT = 128
     }
 
-    private class Request(val start: Long, var warned: Boolean = false, var sentAt: Long? = null)
+    private class Request(val start: Long, var sending: Boolean = false, var warned: Boolean = false, var sentAt: Long? = null)
     private val addresses = servers.mapNotNull {
         val bytes = it.address
         if (bytes.size == 4) bytes.ipv4(0) else null
@@ -88,15 +88,31 @@ internal class DnsMonitor(
     // The classifier may call retired() while it holds its flow locks.
     // Never call back into it under this monitor, or let an earlier check
     // recreate a pending query after a concurrent retirement.
-    fun observeRouted(packet: ByteArray, size: Int, current: () -> Boolean) {
-        val key = key(packet, size, reply = false) ?: return
+    // A response can race output, but a packet rejected at the final
+    // ownership check has no response to wait for. Only arm the timeout
+    // after a successful write. Retries never own the original request.
+    fun stageRouted(packet: ByteArray, size: Int, current: () -> Boolean): ((Boolean) -> Unit)? {
+        val key = key(packet, size, reply = false) ?: return null
         val before = synchronized(this) {
-            if (closed) return
+            if (closed) return null
             retirements
         }
-        if (!current()) return
-        synchronized(this) {
-            if (before == retirements) track(key, null)
+        if (!current()) return null
+        val request = synchronized(this) {
+            if (closed || before != retirements || requests.size == LIMIT || key in requests) return null
+            Request(SystemClock.elapsedRealtime(), sending = true).also { requests[key] = it }
+        }
+        return { sent ->
+            synchronized(this) {
+                // A reply, retirement or close may already have consumed it.
+                if (requests[key] === request) {
+                    if (!sent) requests.remove(key)
+                    else {
+                        request.sending = false
+                        schedule(request.start + SLOW_MS, SystemClock.elapsedRealtime())
+                    }
+                }
+            }
         }
     }
 
@@ -222,6 +238,7 @@ internal class DnsMonitor(
             val iterator = requests.entries.iterator()
             while (iterator.hasNext()) {
                 val (key, request) = iterator.next()
+                if (request.sending) continue
                 val age = now - request.start
                 if (!request.warned && age >= SLOW_MS) {
                     slow++

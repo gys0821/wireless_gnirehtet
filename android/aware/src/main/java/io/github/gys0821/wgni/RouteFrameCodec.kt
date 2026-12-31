@@ -109,13 +109,22 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
             outgoing.put(item.bytes)
         }
         if (outgoing.position() == 0 || !active()) return
-        if (dns != null) {
-            // Observe only members that survived packing. A reply can race
-            // output, and a concurrent edit must not resurrect old queries.
-            for (item in batch) if (item.included) dns.observeRouted(item.bytes, item.bytes.size, item.current)
-            if (!active()) return
+        var pending: MutableList<(Boolean) -> Unit>? = null
+        var sent = false
+        try {
+            if (dns != null) {
+                for (item in batch) if (item.included) {
+                    val finish = dns.stageRouted(item.bytes, item.bytes.size, item.current) ?: continue
+                    if (pending == null) pending = ArrayList()
+                    pending.add(finish)
+                }
+                if (!active()) return
+            }
+            output.write(outgoing.array(), 0, outgoing.position())
+            sent = true
+        } finally {
+            pending?.forEach { it(sent) }
         }
-        output.write(outgoing.array(), 0, outgoing.position())
         // A failed or partial output must never acknowledge any member.
         for (item in batch) item.sent = item.included
     }
