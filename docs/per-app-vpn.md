@@ -4,7 +4,7 @@ Choose which apps on **B (Receiver)** use the external VPN on **A (Provider)**. 
 
 **B always uses WGNI’s local Android VPN to capture traffic.** Run the external VPN client on A only. If B’s WGNI VPN stops, Android can use B’s other networks, including for selected apps. Stop sensitive activity before disconnecting or letting a sharing timer expire.
 
-Open **Settings → Per-app VPN**. The tab for your current role opens first. Select **A · Provider** for sharing permissions and Relay, or **B · Receiver** for the app list and retries. Browsing either tab leaves the device role and wireless method unchanged. During a split session, the panel above the tabs shows this device’s routes. Use **Diagnostics** on the main screen to check internet access and review the latest issue.
+Open **Settings → Per-app VPN**. The tab for your current role opens first. Select **A · Provider** for sharing permissions and Relay, or **B · Receiver** for the app list and retries. Browsing either tab leaves the device role and wireless method unchanged. During a split session, the status panel shows this device’s routes. Use **Diagnostics** on the main screen to check internet access and review the latest issue.
 
 ## Optional WGNI Relay on A
 

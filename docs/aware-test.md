@@ -146,6 +146,15 @@ Test on Android 11 or 12 and on Android 13 or later if available. Record the scr
 - [ ] Check both light and dark themes. Confirm that the countdown appears above the elapsed connection time and that the stop button stays visible while you scroll.
 - [ ] Repeat in landscape and with large text. Open the keyboard in the code and timer fields. Check that labels remain readable, buttons do not overlap and every action is reachable by scrolling. With TalkBack on, check the names and selected states of the role and language buttons.
 
+### Resizable windows
+
+Run **Android layout checks** on a branch with the workflow to capture fresh Android 15 screenshots of the isolated preview. Check both apps in split screen on a tablet as well.
+
+- [ ] At normal font size, resize the usable window through 720 dp in both directions. Confirm that the connection controls and setup form sit side by side when wide. Expand the relay settings and scroll the form without moving the connection action. Check both roles and verify that large text brings back the stacked layout sooner.
+- [ ] While connected, compare the wide screen’s transfer totals with **Diagnostics**. Rotate the tablet and check that the session continues. In WGNI Relay, scroll the history independently of the status.
+- [ ] In **Per-app VPN** on B, open the app picker. Enter a search term, change the window width and check that the query and selection survive. With the keyboard open, verify that you can reach the list and save or cancel.
+- [ ] Select an older log event. Check that the selection and details still match when new events appear. Shrink the window and verify that tapping an event now opens a dialog.
+
 ## 9. Check the connection log
 
 - [ ] On a fresh install, verify the main screen shows **Log**, **Diagnostics** and **Settings** in that order. Open each directly. The empty log should hide **Clear**. Diagnostics should show no active session and hide **Most recent issue**. Allow fixed-code connections on A, then reopen the log on A while B connects and disconnects. Confirm that new events appear at the top without reopening the screen.

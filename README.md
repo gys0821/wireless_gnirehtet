@@ -34,6 +34,10 @@ Both devices need **Android 11 or later** and support for the selected [connecti
 
 Open **Settings → Language** from the main screen. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. Each device can use a different language. The Termux scripts always display messages in English. You can also set [Receiver DNS](#dns-settings) here while no session is running.
 
+## Tablets and split screen
+
+In a wide window, the connection status and start or stop button stay on the left while you scroll through settings on the right. When connected, you can also see how much data the two devices have exchanged. The app switches to one column when the window is too narrow for the current text size.
+
 ## Install or update
 
 See [WGNI Aware 0.7.1](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.7.1) for available downloads. Use the same WGNI Aware build on **both devices**. Only A needs Termux. GitHub’s source archives omit the compiled relay.
@@ -262,7 +266,7 @@ Android can confirm LE Coded in both directions but cannot report the actual cod
 
 ### Per-app VPN
 
-Open **Settings → Per-app VPN**. The **A · Provider** or **B · Receiver** tab opens for the current role. You can browse the other tab without changing your role or connection method. VPN sharing starts off on new installations. On A, **Android VPN settings** opens the system settings. During a split session, the panel above the tabs shows the live **Direct** and **VPN** routes for this device.
+Open **Settings → Per-app VPN**. The **A · Provider** or **B · Receiver** tab opens for the current role. You can browse the other tab without changing your role or connection method. VPN sharing starts off on new installations. On A, **Android VPN settings** opens the system settings. During a split session, the status panel shows the live **Direct** and **VPN** routes for this device.
 
 Use this option only with a trusted receiver. A can see the requested route but cannot verify which app on B asked for it. B may be able to reach private services through A’s VPN.
 
@@ -361,7 +365,7 @@ For Long Range, compare B’s signal strength and coding requests with the traff
 
 Both phones can prioritize Long Range TCP ACKs across connections while preserving packet order within each connection. Compare [local ACK send delays](docs/bluetooth-test.md#english-checklist) during simultaneous uploads and downloads.
 
-- **Log** lists the latest events first. Tap an event to see its details. After a disconnect, compare the first warning or failure before the retries on **both devices**. Match the local times and device roles. Session numbers are local to each device.
+- **Log** lists the latest events first. Tap an event to see its details. In a wide window, the selected event stays open beside the list as new events arrive. After a disconnect, compare the first warning or failure before the retries on **both devices**. Match the local times and device roles. Session numbers are local to each device.
 - **Diagnostics** shows the current connection. If a problem is listed, tap **View details** for suggested checks. If a page stalls while WGNI still shows **Connected**, compare the last peer response with the last data received. A peer can answer a heartbeat while internet traffic is stalled. Check A’s internet access and relay, then B’s DNS readings. For split traffic, check both routes in **Settings → Per-app VPN**.
 - **Diagnostics → Check internet** is optional while connected. Confirm each test to send one HTTPS request to Google’s `connectivitycheck.gstatic.com` through WGNI’s default mobile network or VPN on A, or through B’s WGNI VPN. A’s result cannot confirm which route Termux uses. Google sees the public IP address and mobile data charges may apply. If only this site fails, try another HTTPS page.
 
