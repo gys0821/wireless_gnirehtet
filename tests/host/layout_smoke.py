@@ -62,6 +62,19 @@ def launch(package):
     print(shell("am", "start", "-W", "-n", f"{package}/io.github.gys0821.wgni.{activity}"))
 
 
+def phone_layout(name, save=True):
+    actions = ("open_log", "open_diagnostics", "settings")
+    views = screen(name, "toggle", "provider", *actions, save=save)
+    assert views["toggle"][1] >= views["provider"][3]
+    previous = 0
+    for action in actions:
+        left, top, right, bottom = views[action]
+        # At 200 dpi a 48 dp target spans 60 px. Check visible bounds, including clipping.
+        assert min(right - left, bottom - top) >= 60 and left >= previous, views
+        previous = right
+    return views
+
+
 def main():
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("Use a disposable emulator.")
@@ -73,12 +86,7 @@ def main():
     shell("wm", "density", 200)
     resize(500, 1020)
     launch(APP)
-    phone = screen("phone", "toggle", "provider", "open_log", "open_diagnostics", "settings", "edit")
-    assert phone["toggle"][1] >= phone["provider"][3]
-    for action in ("open_log", "open_diagnostics", "settings"):
-        left, top, right, bottom = phone[action]
-        # The emulator uses 200 dpi, so a 48 dp tap target is 60 px.
-        assert min(right - left, bottom - top) >= 60
+    phone = phone_layout("cold-start", save=False)
     tap(phone, "edit")
     screen("phone-code", "fixed_input", "fixed_count")
     shell("input", "keyevent", "BACK")
@@ -86,10 +94,16 @@ def main():
     tap(screen("phone-log", "back"), "back")
     tap(screen("return-from-log", "open_diagnostics", save=False), "open_diagnostics")
     tap(screen("phone-diagnostics", "back", "live_state"), "back")
-    screen("return-from-diagnostics", "provider", save=False)
+    returned = phone_layout("phone")
+    assert returned["toggle"] == phone["toggle"]
     resize(1500, 1000)
-    tablet = screen("tablet", "toggle", "provider", "timer_setup_toggle", "settings")
+    tablet = screen("tablet", "toggle", "provider", "timer_enabled", "timer_setup_toggle", "settings")
     assert tablet["toggle"][2] < tablet["provider"][0]
+    tap(tablet, "timer_enabled")
+    timer = screen("tablet-timer", "timer_enabled", "quick_30", "toggle")
+    assert timer["toggle"] == tablet["toggle"]
+    tap(timer, "timer_enabled")
+    tablet = screen("closed-timer", "timer_setup_toggle", "toggle", save=False)
     tap(tablet, "timer_setup_toggle")
     opened = screen("tablet-relay-controls", "timer_pin", "toggle", "settings")
     assert opened["toggle"] == tablet["toggle"]
@@ -126,6 +140,14 @@ def main():
     launch(RELAY)
     relay = screen("tablet-relay", "open", "log_empty")
     assert relay["open"][2] < relay["log_empty"][0]
+
+    shell("cmd", "uimode", "night", "no")
+    for locale in ("en-US", "zh-CN"):
+        shell("cmd", "locale", "set-app-locales", APP, "--locales", locale)
+        resize(400, 900, "1.2")
+        launch(APP)
+        phone_layout("narrow-" + locale)
+        shell("am", "force-stop", APP)
 
 
 if __name__ == "__main__":
