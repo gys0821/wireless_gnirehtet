@@ -66,7 +66,7 @@ Save [SHA256SUMS-0.7.1](https://github.com/gys0821/wireless_gnirehtet/releases/d
 | [Manual, with app control](#start-the-relay-manually) | Python and an 8-digit relay PIN. No command permission needed. | Run the script, then tap **Allow connections**. | Tap **Stop allowing** or let the timer expire. |
 | [Automatic, with app control](#start-the-relay-automatically) | Python, relay PIN and Termux command permission. | Just tap **Allow connections**. | Tap **Stop allowing** or let the timer expire. |
 
-Both app-controlled modes work with the [sharing timer](#sharing-timer) on **or off**. Only A needs the relay PIN. Enter it at the private prompt and in WGNI on A. Keep it out of shell commands, screenshots and B’s fixed-code field.
+Both app-controlled modes work with the [sharing timer](#sharing-timer) on **or off**. Only A needs the relay PIN. Enter it at the private Termux prompt and in WGNI on A. The **Relay PIN** field in WGNI accepts up to eight digits and shows the count as you type, from `0/8` to `8/8`. Keep it out of shell commands, screenshots and B’s fixed-code field.
 
 ### Prepare Termux
 
@@ -290,15 +290,6 @@ While per-app VPN is on, use **Save changes** to edit the list. B keeps the exis
 
 If Android updates a selected app, B pauses forwarding and verifies the app’s UID and signing identity. A matching update can reconnect automatically. If verification fails or the app was removed, review the app list on B before retrying. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** on the **B · Receiver** tab within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
 
-### Apps on B report being offline over Bluetooth
-
-On B, end the session and open **Settings → Bluetooth → B · Receiver**. Both Bluetooth methods support an optional Wi-Fi Aware control link. On a fresh install, the link is off on both A and B. In-place updates preserve saved choices, including the older setting shared by both roles. WGNI requests the link only if the older Android connectivity check reports no connection. Internet packets continue over the chosen Bluetooth link even if control setup fails.
-
-* **Wi-Fi Aware control link** uses an authenticated connection to A. Enable Wi-Fi and grant Aware permissions on both devices. On A, open **Settings → Bluetooth → A · Provider** and enable **Allow Wi-Fi Aware control links**.
-* **Off** skips the control link. An in-place update also uses **Off** if B’s previous selection is no longer available.
-
-Check **Diagnostics** on B. Compare control status, the legacy Android connection result and **Check internet**. Reopen the affected app after the control connects. Android validation, app playback and speed depend on the device and the app. See [how the control link works](docs/how-it-works.md#app-connectivity-on-b) and [device tests](docs/bluetooth-test.md#english-checklist).
-
 ### Switch while connected
 
 **Optional automatic switching.** Keep A on **Auto · B chooses**. Before connecting, choose the initial method on B and enable **Switch automatically on disconnect**. The default is off. If the connection drops, B briefly retries the original method when available, then tries other permitted methods offered by A in this order — Wi-Fi Aware, Bluetooth Classic, Bluetooth LE Long Range. B keeps a working link even if a faster one becomes available.
@@ -315,7 +306,7 @@ B keeps the VPN, DNS settings and sharing deadline. During discovery the current
 
 WGNI 0.7.1 accepts fixed codes only. If an older build offers a choice, select **Fixed code** there. If both devices already have the same code saved for their roles, start at step 3.
 
-1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter 16 letters or digits from A–Z and 0–9. The app ignores spaces and letter case.
+1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter exactly 16 letters or digits (A–Z, 0–9). The counter runs from `0/16` to `16/16`. The field ignores spaces and letter case and accepts no more than 16 characters.
 2. On B, tap **Set code**. Enter the same code and tap **Save**. Android Keystore protects the key used to encrypt each role’s code with AES-GCM.
 3. On A, [start your chosen relay](#relay-commands) and tap **Allow connections**. With automatic startup, tapping **Allow connections** starts the relay for you. By default A waits indefinitely and accepts one receiver at a time.
 4. Tap **Connect** on B, approve the VPN if prompted and open a new HTTPS page. The first connection attempt has a two-minute timeout. WGNI filters ICMP, loopback traffic and fragmented IPv4 packets, so `ping` cannot verify the connection.
@@ -414,6 +405,7 @@ fi
 | `BT_PERMISSION`, `BT_SCAN` | Check the permissions above and turn Bluetooth on. For Classic, check temporary visibility on A. If Android limits repeated LE scans, let B wait for the next scan slot. |
 | `BT_LISTEN`, `BT_CONNECT`, `BT_AUTH` | Check that A offers the method selected by B, both APKs match and both devices use the same fixed code. Check that A is sharing. |
 | `BT_ADVERTISE`, `BT_PHY` | Confirm extended advertising and LE Coded PHY support. Start close together. |
+| An app on B reports no connection over Bluetooth | Check a fresh HTTPS page and **Diagnostics → Check internet**. Some apps rely on Android’s older network status, which can report no connection even when data is flowing. |
 | `BT_LOST` | Check Bluetooth and battery settings on both devices and move closer. |
 | `RELAY_CONNECT`, `RELAY_ID` | Verify that the Termux relay is running on A. |
 | `VPN_PROTECT`, `VPN_START` | Check VPN permission on B and close other VPNs. |

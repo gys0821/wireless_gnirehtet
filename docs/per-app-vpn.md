@@ -132,7 +132,7 @@ Turning the feature on or off keeps B’s Android VPN open while WGNI reconnects
 
 ## Switch wireless methods
 
-Choose the method on each device’s main screen. Before connecting, use **Settings → Bluetooth** to manage A’s visibility, B’s saved devices and the optional Wi-Fi Aware control link for each role. To switch during a session, use **Auto · B chooses** on A. On B, choose the initial method and optionally enable **Switch automatically on disconnect** before connecting. This setting controls wireless recovery only.
+Choose the method on each device’s main screen. Before connecting, use **Settings → Bluetooth** to manage A’s visibility and B’s saved Classic devices. To switch during a session, use **Auto · B chooses** on A. On B, choose the initial method and optionally enable **Switch automatically on disconnect** before connecting. This setting controls wireless recovery only.
 
 On B, use **Switch connection method** to select another method A offers. The existing path can carry traffic while the new one is prepared. Both routes may pause during handover. Selected traffic stays blocked until the new VPN route is approved.
 

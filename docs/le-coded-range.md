@@ -129,7 +129,7 @@ The routed LE writer uses the existing classifier and relay queues. It accounts 
 
 ## Compare two devices in the field
 
-Use the [Bluetooth checklist](bluetooth-test.md) and the [Long Range transfer checks](aware-test.md#11-compare-le-long-range-downloads-and-uploads). Keep the same phones, height, orientation, obstructions, screen and power settings, server and internet connection on A. First disable other internet paths on B, automatic switching and the optional Wi-Fi Aware control link. Repeat in quiet and congested 2.4 GHz conditions. Exclude addresses, codes, domain names and packet contents from shared logs.
+Use the [Bluetooth checklist](bluetooth-test.md) and the [Long Range transfer checks](aware-test.md#11-compare-le-long-range-downloads-and-uploads). Keep the same phones, height, orientation, obstructions, screen and power settings, server and internet connection on A. First disable other internet paths and automatic switching on B. Repeat in quiet and congested 2.4 GHz conditions. Exclude addresses, codes, domain names and packet contents from shared logs.
 
 | Test | Procedure | Record |
 | --- | --- | --- |
