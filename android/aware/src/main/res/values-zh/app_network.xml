@@ -1,16 +1,9 @@
 <resources>
-    <string name="log_app_network">B 的应用联网状态</string>
-    <string name="app_network_disabled">应用兼容功能已关闭</string>
-    <string name="app_network_off">未使用 Wi-Fi Aware 控制连接</string>
-    <string name="app_network_starting">正在建立 Wi-Fi Aware 控制连接</string>
-    <string name="app_network_active">已建立 Wi-Fi Aware 控制连接</string>
-    <string name="app_network_unavailable">Wi-Fi Aware 控制连接不可用</string>
     <string name="app_network_yes">是</string>
     <string name="app_network_no">否</string>
     <string name="app_network_unknown">未知</string>
     <string name="diag_app_vpn">默认网络为 WGNI VPN · %1$s</string>
     <string name="diag_app_caps">VPN 具备互联网访问能力 · %1$s · 已通过 Android 验证 · %2$s</string>
     <string name="diag_app_legacy">旧版 Android 接口显示已连接 · %1$s</string>
-    <string name="hint_app_network_active">Wi-Fi Aware 仅传送应用兼容所需的控制消息。互联网流量仍通过蓝牙传输。部分应用可能仍显示离线。</string>
     <string name="hint_app_network_offline">HTTPS 检查成功，但旧版 Android 接口报告未连接。使用该接口判断连接状态的应用可能显示离线。</string>
 </resources>

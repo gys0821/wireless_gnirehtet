@@ -62,6 +62,16 @@ class ConnectionLogTest {
         assertEquals(listOf(4L, 1L), history.entries().map { it.id })
     }
 
+    @Test fun removedBluetoothEventDoesNotHideTheLastSessionOnUpgrade() {
+        val session = history.begin(false, Transport.CLASSIC)
+        history.record(false, LogEvent.CONNECTED, session = session, transport = Transport.CLASSIC)
+        val prefs = app.getSharedPreferences("connection_log", Context.MODE_PRIVATE)
+        prefs.edit().putString("2", prefs.getString("2", "")!!.replace("CONNECTED", "APP_NETWORK")).apply()
+        assertEquals(LogEvent.START, history.entries(1).single().event)
+        history.recoverInterrupted()
+        assertEquals(listOf(LogEvent.UNFINISHED, LogEvent.START), history.entries().map { it.event })
+    }
+
     @Test fun mainOpensLogAndDiagnosticsSeparatelyWithoutLoggingNavigation() {
         val mainScreen = Robolectric.buildActivity(MainActivity::class.java).setup()
         val home = mainScreen.get()
@@ -78,7 +88,7 @@ class ConnectionLogTest {
     @Test @Config(sdk = [30, 35])
     fun liveUpdatesAndConfirmedClearLeaveSharingAndSettingsAlone() {
         val choices = app.getSharedPreferences("choices", Context.MODE_PRIVATE)
-        choices.edit().putBoolean("bt_app_network", true).apply()
+        choices.edit().putBoolean(RECEIVER_AUTO_SWITCH, true).apply()
         val deadline = SystemClock.elapsedRealtime() + 60000
         Link.deadlineMs = deadline
         Link.changeTimer = { fail("The log must not change the timer") }
@@ -108,7 +118,7 @@ class ConnectionLogTest {
         }
         assertEquals(View.VISIBLE, list.emptyView.visibility)
         assertFalse(clear.isEnabled)
-        assertTrue(choices.getBoolean("bt_app_network", false))
+        assertTrue(choices.getBoolean(RECEIVER_AUTO_SWITCH, false))
         assertEquals(true, Link.provider)
         assertEquals(deadline, Link.deadlineMs)
         assertNotNull(Link.changeTimer)

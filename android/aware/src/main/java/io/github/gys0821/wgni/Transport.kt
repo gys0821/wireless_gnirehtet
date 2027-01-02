@@ -41,34 +41,6 @@ internal fun Context.hasTransportPermissions(transport: Transport, host: Boolean
     return transport.permissions(host).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 }
 
-internal fun Context.companionEnabled() =
-    packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) &&
-        getSharedPreferences("choices", Context.MODE_PRIVATE).getBoolean("bt_app_network", false)
-
-internal enum class AppNetworkMode { OFF, AWARE }
-
-// Before the selector existed both roles shared one checkbox. Preserve that
-// choice until the user selects a receiver mode. Unknown modes stay off.
-internal fun Context.appNetworkMode(): AppNetworkMode {
-    val value = getSharedPreferences("choices", Context.MODE_PRIVATE).getString("bt_receiver_network", null)
-    if (value == null) return if (companionEnabled()) AppNetworkMode.AWARE else AppNetworkMode.OFF
-    val mode = AppNetworkMode.entries.firstOrNull { it.name == value } ?: return AppNetworkMode.OFF
-    if (mode == AppNetworkMode.AWARE && !packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)) {
-        return AppNetworkMode.OFF
-    }
-    return mode
-}
-
-// Extra permissions are requested only at explicit setup. Neither optional
-// discovery nor the app compatibility link is required for a Bluetooth session.
-internal fun Context.companionAvailable(host: Boolean, requireGrants: Boolean = true): Boolean = try {
-    (if (host) companionEnabled() else appNetworkMode() == AppNetworkMode.AWARE) &&
-        (!requireGrants || hasTransportPermissions(Transport.AWARE, host)) &&
-        awareLocationEnabled() && awareError() == null
-} catch (_: RuntimeException) {
-    false
-}
-
 internal const val RECEIVER_AUTO_SWITCH = "receiver_auto_switch"
 
 internal fun Context.receiverAutoSwitch() =
@@ -88,9 +60,6 @@ internal fun Context.setupPermissions(method: Transport, host: Boolean, initial:
                 packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
                 addAll(Transport.CLASSIC.permissions(false))
             }
-        }
-        if (method.isBluetooth && companionAvailable(host, requireGrants = false)) {
-            addAll(Transport.AWARE.permissions(host))
         }
         if (Transport.CLASSIC in methods && packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
             if (Build.VERSION.SDK_INT >= 31) add(if (host) BLUETOOTH_SCAN else BLUETOOTH_ADVERTISE)

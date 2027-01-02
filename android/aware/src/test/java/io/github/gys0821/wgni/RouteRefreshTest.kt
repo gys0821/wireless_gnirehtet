@@ -61,10 +61,10 @@ class RouteRefreshTest {
         val receiver = if (!routed) null else ReceiverRoutes(RoutePolicy(mapOf(10001 to APP_VPN_KEY)),
             { _, _, _ -> 10001 }, nanoTime = { 0L }) { if (it) allowed.countDown() }
         val host = Transfer({ false }, { null }, ready::countDown, { fault, _ -> failures.add(fault) },
-            enhanced = true, allowCompanion = true, window = 71, providerRoutes = registry, onRouteRefresh = { events.add("refresh") })
+            enhanced = true, window = 71, providerRoutes = registry, onRouteRefresh = { events.add("refresh") })
         val peer = Transfer({ true }, { error("TUN was replaced") }, ready::countDown,
             { fault, _ -> failures.add(fault) }, enhanced = true, window = 71,
-            allowCompanion = true, tunnel = tunnel, receiverRoutes = receiver)
+            tunnel = tunnel, receiverRoutes = receiver)
         host.use {
             peer.use {
                 assertFalse(peer.canRefreshRoutes)
@@ -86,7 +86,6 @@ class RouteRefreshTest {
                         if (routed) assertTrue(allowed.await(3, SECONDS))
                         assertFalse(host.canRefreshRoutes)
                         assertFalse(host.requestRouteRefresh())
-                        if (medium.isBluetooth) assertNotNull(peer.companionCode)
                         assertTrue(peer.canRefreshRoutes)
                         assertEquals(routed, host.hasRoutes)
                         assertEquals(routed, peer.hasRoutes)
@@ -110,12 +109,12 @@ class RouteRefreshTest {
 
     @Test fun ordinaryToSelectedToOrdinaryReusesTheTunnelAndRetiresTheOldRelay() = cycle()
 
-    @Test fun fixedClassicRefreshKeepsTunAndCompanionSupportAcrossFreshStreams() {
+    @Test fun fixedClassicRefreshKeepsTunAcrossFreshStreams() {
         medium = Transport.CLASSIC
         cycle()
     }
 
-    @Test fun fixedCodedRefreshKeepsTunAndCompanionSupportAcrossFreshStreams() {
+    @Test fun fixedCodedRefreshKeepsTunAcrossFreshStreams() {
         medium = Transport.CODED
         cycle()
     }

@@ -19,7 +19,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PeerWireTest {
-    private val companionCode = "A".repeat(43)
 
     // Advance directly to the wake-up time. The watchdog never uses wall time in these tests.
     private class Timer : ScheduledThreadPoolExecutor(1) {
@@ -60,11 +59,10 @@ class PeerWireTest {
             PeerWire(PeerStream(this), { events.add("timeout") }, { events.add("error") }, { timer.now }, timer,
                 onLate, coded = coded)
         fun selectable(host: Boolean, offers: Set<Transport> = setOf(Transport.CLASSIC, Transport.CODED),
-                       companionCode: String? = null, onCompanion: (() -> Unit)? = null,
                        onBoost: (() -> Unit)? = null) =
-            PeerWire(PeerStream(this, input, output, companionCode = companionCode),
+            PeerWire(PeerStream(this),
                 { events.add("timeout") }, { events.add("error") }, { timer.now }, timer,
-                host = host, offers = offers, onBoost = onBoost, onCompanion = onCompanion,
+                host = host, offers = offers, onBoost = onBoost,
                 onSwitch = { events.add("switch $it") }, onRejected = { events.add("reject $it") })
         fun expect(vararg bytes: Byte) = assertArrayEquals(bytes, sent.poll(3, SECONDS))
     }
@@ -192,42 +190,23 @@ class PeerWireTest {
         }
     }
 
-    @Test fun companionRequestRequiresNegotiationAndOnlyTravelsFromBToA() {
-        fun reject(host: Boolean, code: String?, callback: (() -> Unit)? = { fail("Unexpected request") }) {
-            val peer = Peer(byteArrayOf(9) + packet())
-            peer.selectable(host, companionCode = code, onCompanion = callback).use { wire ->
+    @Test fun retiredControlByteIsInvalidAtFrameBoundariesOnly() {
+        val data = packet(40).apply { fill(9, 28) }
+        for (host in listOf(false, true)) {
+            val peer = Peer(data + byteArrayOf(9))
+            peer.selectable(host).use { wire ->
                 wire.start()
-                if (host || code == null) assertFalse(wire.requestCompanion())
-                assertThrows(IOException::class.java) { wire.read(ByteArray(40)) }
+                val buf = ByteArray(data.size)
+                assertEquals(data.size, wire.read(buf))
+                assertArrayEquals(data, buf)
+                assertThrows(IOException::class.java) { wire.read(buf) }
                 assertTrue(peer.sent.isEmpty())
                 assertTrue(peer.events.isEmpty())
             }
         }
-        reject(true, null)
-        reject(false, null)
-        reject(false, companionCode)
-        reject(true, companionCode, callback = null)
     }
 
-    @Test fun companionRequestsStayBetweenPacketsAndAllowRetryAfterOneSecondWithoutSwitchOffers() {
-        val data = packet(40).apply { fill(9, 28) }
-        val peer = Peer(ByteArray(1000) { 9 } + data + byteArrayOf(9) + data + byteArrayOf(9) + data)
-        var requests = 0
-        peer.selectable(true, emptySet(), companionCode, onCompanion = { requests++ }).use { wire ->
-            wire.start()
-            assertFalse(wire.requestCompanion())
-            val buf = ByteArray(data.size)
-            for ((delay, expected) in listOf(0L to 1, 999L to 1, 1L to 2)) {
-                peer.timer.advance(delay)
-                assertEquals(data.size, wire.read(buf))
-                assertArrayEquals(data, buf)
-                assertEquals(expected, requests)
-                assertTrue(peer.sent.isEmpty())
-            }
-        }
-    }
-
-    @Test fun backpressuredStandbyAndCompanionHintsCoalesceWithoutDisturbingASwitch() {
+    @Test fun backpressuredStandbyHintsCoalesceWithoutDisturbingASwitch() {
         val data = packet(40).apply { this[28] = 7 }
         val peer = Peer(byteArrayOf(5, 4) + data + byteArrayOf(3))
         val blocked = CountDownLatch(1)
@@ -241,21 +220,18 @@ class PeerWireTest {
                 output.write(b, off, len)
             }
         }
-        peer.selectable(false, companionCode = companionCode) { fail("Unexpected echo") }.use { wire ->
+        peer.selectable(false) { fail("Unexpected echo") }.use { wire ->
             assertFalse(wire.boost())
-            assertFalse(wire.requestCompanion())
             wire.start()
             assertTrue(wire.requestSwitch(Transport.CODED))
             assertTrue(blocked.await(3, SECONDS))
             repeat(1_000) {
                 assertTrue(wire.boost())
-                assertTrue(wire.requestCompanion())
             }
             peer.timer.advance(20_000)
             release.countDown()
             peer.expect(4, 4)
             peer.expect(7)
-            peer.expect(9)
             peer.expect(1)
             val buf = ByteArray(40)
             assertEquals(data.size, wire.read(buf))
@@ -263,7 +239,6 @@ class PeerWireTest {
             assertEquals("switch CODED", peer.events.poll())
             assertEquals(-1, wire.read(buf))
             assertFalse(wire.boost())
-            assertFalse(wire.requestCompanion())
         }
     }
 

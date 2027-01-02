@@ -238,6 +238,8 @@ with zipfile.ZipFile(args.apk) as apk:
     if b"/once/" in code.replace(b"WGB2/CLASSIC/once/service/", b""):
         sys.exit("Unexpected one-time pairing domain in APK")
     for symbol in (
+        b"WGAWR1",
+        b"BluetoothCompanion;",
         b"rikka/shizuku",
         b"Shizuku",
         b"ITestLink;",
@@ -307,8 +309,6 @@ with zipfile.ZipFile(args.apk) as apk:
         b"CodedTunRetry;",
         b"readRemoteRssi",
         b"WGCOD1",
-        b"WGAWR1",
-        b"BluetoothCompanion;",
         b"setUnderlyingNetworks",
     ):
         if symbol not in code:

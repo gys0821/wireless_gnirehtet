@@ -16,29 +16,11 @@
                 <RadioButton android:id="@+id/bt_receiver_tab" style="@style/Segment" android:text="@string/receiver"
                     android:layout_marginStart="4dp" android:paddingHorizontal="8dp" android:saveEnabled="false"/>
             </RadioGroup>
-            <TextView android:id="@+id/bt_app_locked" style="@style/Body" android:text="@string/bt_app_locked"
+            <TextView android:id="@+id/bt_classic_locked" style="@style/Body" android:text="@string/app_routes_locked"
                 android:textColor="@color/status_warn" android:layout_marginTop="14dp" android:visibility="gone"/>
             <include layout="@layout/classic_devices"/>
             <TextView android:id="@+id/bt_classic_note" style="@style/Body" android:layout_marginTop="14dp"
                 android:visibility="gone"/>
-            <TextView style="@style/Section" android:text="@string/bt_app_section"/>
-            <TextView style="@style/Body" android:text="@string/bt_app_help"/>
-            <LinearLayout android:id="@+id/bt_app_settings" style="@style/Panel" android:accessibilityPaneTitle="@string/provider" android:visibility="gone">
-                <CheckBox android:id="@+id/bt_app_network" style="@style/Option"
-                    android:text="@string/bt_app_network" android:saveEnabled="false"/>
-                <TextView style="@style/Body" android:text="@string/bt_aware_help" android:layout_marginTop="8dp"/>
-            </LinearLayout>
-            <LinearLayout android:id="@+id/bt_receiver_settings" style="@style/Panel" android:accessibilityPaneTitle="@string/receiver" android:visibility="gone">
-                <RadioGroup android:id="@+id/bt_receiver_network" android:orientation="vertical" android:saveEnabled="false"
-                    android:layout_width="match_parent" android:layout_height="wrap_content">
-                    <RadioButton android:id="@+id/bt_receiver_off" style="@style/Option" android:saveEnabled="false"
-                        android:text="@string/bt_receiver_off"/>
-                    <RadioButton android:id="@+id/bt_receiver_aware" style="@style/Option" android:saveEnabled="false"
-                        android:text="@string/bt_receiver_aware" android:layout_marginTop="8dp"/>
-                </RadioGroup>
-            </LinearLayout>
-            <TextView android:id="@+id/bt_unsupported" style="@style/Body" android:layout_marginTop="10dp"
-                android:text="@string/bt_aware_unsupported" android:visibility="gone"/>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

@@ -6,7 +6,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
-import java.util.Base64
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -84,7 +83,7 @@ class BluetoothProtocolTest {
     private inner class Session(
         transport: Transport = Transport.CLASSIC, peerTransport: Transport = transport,
         peerCode: String = code, peerHost: Boolean = false, tamper: Boolean = false,
-        companion: Boolean = false, peerCompanion: Boolean = companion, alterGreeting: Int? = null,
+        alterGreeting: Int? = null,
         routes: Boolean = false, peerRoutes: Boolean = routes
     ) {
         val toA = Channel(tamper, alterGreeting)
@@ -99,11 +98,11 @@ class BluetoothProtocolTest {
 
         init {
             val host = FutureTask {
-                runCatching { BluetoothProtocol.authenticate(rawA, true, transport, code, companion, routes) }
+                runCatching { BluetoothProtocol.authenticate(rawA, true, transport, code, classicRoutes = routes) }
             }
             thread(isDaemon = true) { host.run() }
             resultB = runCatching {
-                BluetoothProtocol.authenticate(rawB, peerHost, peerTransport, peerCode, peerCompanion, peerRoutes)
+                BluetoothProtocol.authenticate(rawB, peerHost, peerTransport, peerCode, classicRoutes = peerRoutes)
             }
             resultA = host.get(3, TimeUnit.SECONDS)
         }
@@ -141,13 +140,12 @@ class BluetoothProtocolTest {
         assertTrue(Session(tamper = true).resultA.exceptionOrNull() is IOException)
     }
 
-    @Test fun bluetoothRoutesRequireMutualSupportAndCoexistWithTheCompanion() {
+    @Test fun bluetoothRoutesRequireMutualSupportAndPreserveCodingHints() {
         for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
             for (a in listOf(false, true)) for (b in listOf(false, true)) {
-                val s = Session(method, companion = true, routes = a, peerRoutes = b)
+                val s = Session(method, routes = a, peerRoutes = b)
                 for (stream in listOf(s.a, s.b)) {
                     assertEquals(a && b, stream.classicRoutes)
-                    assertNotNull(stream.companionCode)
                     assertEquals(method == Transport.CODED, stream.codedHints)
                 }
                 s.b.output.write(message)
@@ -185,46 +183,21 @@ class BluetoothProtocolTest {
         }
     }
 
-    @Test fun awareCompanionRequiresBothPeersAndPreservesLegacyRecordsAndCoding() {
+    @Test fun routeOffsetsAndLegacyRecordsStayCompatibleWithoutTheControlLink() {
         for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
-            for (a in listOf(false, true)) for (b in listOf(false, true)) {
-                val s = Session(method, companion = a, peerCompanion = b)
-                for (peer in listOf(s.a, s.b)) {
-                    assertEquals(a && b, peer.companionCode != null)
-                    assertEquals(method == Transport.CODED, peer.codedHints)
-                }
-                val key = originalKey(s, method, "A-to-B")
-                s.a.output.write(message)
-                assertArrayEquals(originalRecord(key, 0L, message), s.toB.pending.single())
-                assertArrayEquals(message, ByteArray(message.size).also(s.b.input::readFully))
-            }
-        }
-    }
-
-    @Test fun awareCompanionIsProofBoundAndDerivesOneFreshPassphrasePerSession() {
-        val passphrases = mutableSetOf<String>()
-        for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
+            val s = Session(method, routes = true)
             val start = if (method == Transport.CODED) 11 else 5
-            val altered = Session(method, companion = true, alterGreeting = start)
-            assertTrue(altered.resultA.exceptionOrNull() is IOException)
-            assertTrue(altered.resultB.exceptionOrNull() is IOException)
-            repeat(2) {
-                val s = Session(method, companion = true)
-                val passphrase = requireNotNull(s.a.companionCode)
-                assertTrue(passphrase == s.b.companionCode)
-                assertTrue(passphrase.matches(Regex("[A-Za-z0-9_-]{43}")))
-                assertTrue(passphrases.add(passphrase))
-                val expected = expandedKey(s, method, "Wi-Fi-Aware/companion/v1")
-                assertTrue(expected.contentEquals(Base64.getUrlDecoder().decode(passphrase)))
-                for (channel in listOf(s.toA, s.toB)) {
-                    val bytes = channel.sent.toByteArray()
-                    assertEquals(37 + 32, bytes.size)
-                    assertArrayEquals("WGAWR1".toByteArray(), bytes.copyOfRange(start, start + 6))
-                    assertFalse(channel.sent.toString("ISO-8859-1").contains(passphrase))
-                }
-                assertFalse(s.a.toString().contains(passphrase))
-                assertFalse(s.b.toString().contains(passphrase))
+            val marker = (if (method == Transport.CODED) "WGR2" else "WGRTE1").toByteArray()
+            for (channel in listOf(s.toA, s.toB)) {
+                val bytes = channel.sent.toByteArray()
+                assertEquals(37 + 32, bytes.size)
+                assertFalse(bytes.copyOfRange(start, start + 6).contentEquals("WGAWR1".toByteArray()))
+                assertArrayEquals(marker, bytes.copyOfRange(start + 6, start + 6 + marker.size))
             }
+            val key = originalKey(s, method, "A-to-B")
+            s.a.output.write(message)
+            assertArrayEquals(originalRecord(key, 0L, message), s.toB.pending.single())
+            assertArrayEquals(message, ByteArray(message.size).also(s.b.input::readFully))
         }
     }
 

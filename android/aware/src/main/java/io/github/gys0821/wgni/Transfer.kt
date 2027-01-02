@@ -149,8 +149,6 @@ internal class Transfer(
     private val onStandby: (StandbySession) -> Unit = {},
     private val beforeAttach: (() -> Boolean)? = null,
     private val onBoost: () -> Unit = {},
-    private val allowCompanion: Boolean = false,
-    private val onCompanion: () -> Unit = {},
     private val probeTarget: Transport? = null,
     private val onProbe: ((Transport) -> Unit)? = null,
     private val onProbeReady: (() -> Unit)? = null,
@@ -178,8 +176,6 @@ internal class Transfer(
     // short-lived helper never reaches activateCoded or sends a coding hint.
     private var coded: CodedLink? = null
     @Volatile private var codingHints = false
-    @Volatile var companionCode: String? = null
-        private set
     @Volatile private var codedSender: CodedSender? = null
     @Volatile private var codedRoutes: CodedRouteWriter? = null
     private var codedTx: Int? = null
@@ -243,8 +239,6 @@ internal class Transfer(
     fun needsCodedStandby() = !ended && wire?.needsCodedStandby() == true
 
     fun boost(): Boolean = !ended && wire?.boost() == true
-
-    fun requestCompanion(): Boolean = !ended && wire?.requestCompanion() == true
 
     fun requestSwitch(target: Transport) = !ended && wire?.requestSwitch(target) == true
 
@@ -355,7 +349,6 @@ internal class Transfer(
             onLate = checkQuality, host = host, offers = methods,
             onSwitch = { if (!ended) onSwitch(it) }, onRejected = { if (!ended) onRejected(it) },
             onBoost = if (wg03) onBoost else null,
-            onCompanion = if (host && stream.companionCode != null) onCompanion else null,
             onCoding = if (host && stream.codedHints) { value -> coded?.peerCoding(value) } else null,
             coded = bluetoothTransport == Transport.CODED, routes = routeTable,
             standbyRoutes = BuildConfig.APP_ROUTES && session?.supportsRoutes == true &&
@@ -592,8 +585,7 @@ internal class Transfer(
             val allowRoutes = BuildConfig.APP_ROUTES && receiverGate == null && probeTarget == null &&
                 (!host || (onRouteRefresh != null && offers.isEmpty()) || standby?.supportsRoutes == true)
             val encrypted = BluetoothProtocol.authenticate(peer, host, transport, code,
-                companion = allowCompanion && probeTarget == null, classicRoutes = allowRoutes)
-            companionCode = encrypted.companionCode
+                classicRoutes = allowRoutes)
             if (host) serve(encrypted, relayPort) else receive(encrypted)
         }
     }

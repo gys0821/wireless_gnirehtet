@@ -160,14 +160,6 @@ class LinkService : VpnService() {
     private var link: Closeable? = null
     private val enhanced get() = if (auto) autoEnhanced else direct != null || bluetooth || (link as? AwareLink)?.enhanced == true
     private var transfer: Transfer? = null
-    private var controlLink: BluetoothCompanion? = null
-    private var controlState = CompanionState.OFF
-    private var retriedControl = false
-    // Android applies setUnderlyingNetworks asynchronously. Sample the legacy
-    // result after the update, provided this is still the same live transfer.
-    private val reportControl = Runnable {
-        if (!host && active && !stopping) record(LogEvent.APP_NETWORK, snapshot = snapshot())
-    }
     @Volatile private var tunnel: TunnelSession? = null
     private var dnsServers: List<InetAddress> = emptyList()
     private var generation = 0L
@@ -231,8 +223,7 @@ class LinkService : VpnService() {
             replyTimeouts = replyTimeouts, error = ErrorInfo.from(error) ?: timer?.failureInfo,
             classic = classicStats(), classicVisible = if (host) Link.classicVisible else null,
             coded = transfer?.codedStats ?: (link as? CodedLink)?.stats ?: receiverMove?.codedStats,
-            apps = if (!host && active) AppConnectivity.read(cm, controlState,
-                if (bluetooth) appNetworkMode() else AppNetworkMode.OFF) else null,
+            apps = if (!host && active) AppConnectivity.read(cm) else null,
             switchTarget = requested ?: pendingSwitch ?: switching?.to,
             assisting = assistance?.methods.orEmpty() +
                 (if (active && requested != null) setOf(transport) else emptySet()),
@@ -988,7 +979,6 @@ class LinkService : VpnService() {
             providerRoutes = providerRoutes,
             routeRefresh = { if (current(attempt) && active) directLoss(R.string.receiver_route_changing, null) },
             issueSession = true, boost = { if (current(attempt) && active) boostStandby() },
-            companionRequested = { if (current(attempt)) startControlLink() },
             listening = { methods ->
                 if (currentProvider(provider)) {
                     Link.offered = methods
@@ -1152,7 +1142,6 @@ class LinkService : VpnService() {
             },
             checkQuality = { if (live()) checkQuality() },
             boost = { if (live()) boostStandby() },
-            companionRequested = { if (live()) startControlLink() },
             requestSwitch = { if (live()) task?.rejectSwitch(it) },
             failed = { method, reason, fault, error ->
                 if (live()) {
@@ -1378,9 +1367,6 @@ class LinkService : VpnService() {
         Link.clearReceiverRoutes()
         lastMoveClassic = null
         requested = target
-        // Give a real handover (including its Aware discovery helper)
-        // priority on devices with only one available Aware data path.
-        stopControlLink(clearUnderlying = true)
         bluetoothAssistAt = SystemClock.uptimeMillis() + 3_000L
         record(if (automatic) LogEvent.AUTO_SWITCH else LogEvent.DIRECT_REQUEST, method = target)
         record(LogEvent.SWITCHING, method = target)
@@ -1425,7 +1411,7 @@ class LinkService : VpnService() {
         // deadline. Cancelling a search must never restart the sharing timer.
         Link.show(if (active) R.string.active else R.string.direct_recovery, false,
             diagnostic = if (cancelled) null else labels.getString(R.string.switch_failed))
-        if (active) scheduleControlLink() else {
+        if (!active) {
             autoSwitch.run()
             if (requested == null) tryDirect()
         }
@@ -1650,7 +1636,6 @@ class LinkService : VpnService() {
                     }
                 },
                 receiverGate = (application as? BuildVariant)?.receiverGate(),
-                allowCompanion = method.isBluetooth && companionAvailable(host = false),
                 onOffers = { offers = it }, dnsMonitor = monitor,
                 dnsCache = if (method == Transport.CODED) DnsCache(servers) else null,
                 checkQuality = { main.post { if (live()) checkQuality() } },
@@ -1887,8 +1872,6 @@ class LinkService : VpnService() {
             window = window,
             accepted = { acceptedWindow = it },
             onStandby = { acceptedStandby = it },
-            allowCompanion = bluetooth && companionAvailable(host),
-            onCompanion = { main.post { if (current(attempt)) startControlLink() } },
             onOffers = { methods -> main.post { if (current(attempt)) receivedOffers = methods } },
             onSwitch = { target -> main.post {
                 if (current(attempt) && active && !host && pendingSwitch == target) beginSwitch(target)
@@ -1967,7 +1950,6 @@ class LinkService : VpnService() {
         if (!host && directFrom != null && !bluetooth) receiverForeground(false)
         active = true
         stage = Stage.ACTIVE
-        retriedControl = false
         quality = QualityWatch(coded = transport == Transport.CODED)
         standbyPolicy = StandbyPolicy()
         nextBoost = 0L
@@ -1989,7 +1971,6 @@ class LinkService : VpnService() {
                     else -> LogEvent.PROBE_FAILED
                 }
                 record(event, snapshot = snapshot().copy(probe = result, probeMs = ms))
-                if (result == ProbeResult.OK && controlState == CompanionState.UNAVAILABLE) scheduleControlLink()
             }
         }
         if (direct != null) {
@@ -2016,85 +1997,8 @@ class LinkService : VpnService() {
             else -> LogEvent.CONNECTED
         }
         record(event, reason = if (enhanced) null else R.string.legacy_peer, snapshot = snapshot())
-        scheduleControlLink()
         if (auto || move != null || directFrom != null) updateNotification(recovering = false)
         if (transfer != null) poll.run()
-    }
-
-    // Bluetooth sockets have no Android Network. Apps that ask for the VPN's
-    // first underlying NetworkInfo can therefore see "offline" with a working
-    // tunnel. The optional Aware companion carries no tunnel packets.
-    private fun scheduleControlLink(delayMs: Long = 1_500) {
-        if (host || !bluetooth || transfer == null || requested != null ||
-            controlLink != null || !running || stopping || !active) return
-        if (appNetworkMode() != AppNetworkMode.AWARE || transfer?.companionCode == null) return
-        main.removeCallbacks(checkAppNetwork)
-        // Allow Android to apply a new VPN/route and release any previous NDP.
-        main.postDelayed(checkAppNetwork, delayMs)
-    }
-
-    private val checkAppNetwork = object : Runnable {
-        override fun run() {
-            if (!active || host || !bluetooth || stopping || requested != null || controlLink != null) return
-            if (AppConnectivity.legacyConnected(cm) != false) {
-                // No Aware scan while another path suffices. Check locally
-                // in case B later disables its mobile data.
-                main.postDelayed(this, 20_000)
-                return
-            }
-            startControlLink()
-        }
-    }
-
-    private fun startControlLink() {
-        val task = transfer ?: return
-        if (!running || stopping || !bluetooth || !active || requested != null) return
-        val key = task.companionCode ?: return
-        if (!companionAvailable(host)) return
-        // B requests this only after admission. A new request after a cancelled
-        // handover may reach A before Android reports the old path lost.
-        if (host) stopControlLink(clearUnderlying = false)
-        else if (controlLink != null || !task.requestCompanion()) return
-        lateinit var channel: BluetoothCompanion
-        fun live() = controlLink === channel && transfer === task && active && !stopping
-        fun lost() {
-            if (!live()) return
-            val established = controlState == CompanionState.ACTIVE
-            stopControlLink(clearUnderlying = true)
-            controlState = CompanionState.UNAVAILABLE
-            if (!host) {
-                main.postDelayed(reportControl, 750)
-                if (established && !retriedControl) {
-                    retriedControl = true
-                    scheduleControlLink(delayMs = 10_000)
-                }
-            }
-        }
-        fun ready(network: Network) {
-            if (!live() || controlState != CompanionState.STARTING) return
-            if (host || runCatching { setUnderlyingNetworks(arrayOf(network)) }.getOrDefault(false)) {
-                controlState = CompanionState.ACTIVE
-                if (!host) main.postDelayed(reportControl, 750)
-            } else lost()
-        }
-        channel = BluetoothCompanion(this, main, host, key, { protect(it) }, ::ready, ::lost)
-        controlState = CompanionState.STARTING
-        controlLink = channel
-        channel.start()
-    }
-
-    private fun stopControlLink(clearUnderlying: Boolean) {
-        main.removeCallbacks(checkAppNetwork)
-        main.removeCallbacks(reportControl)
-        val previous = controlLink
-        controlLink = null
-        if (!host && clearUnderlying && controlState == CompanionState.ACTIVE) {
-            // null restores the normal Bluetooth default. An empty array would
-            // explicitly tell Android that the VPN is disconnected.
-            runCatching { setUnderlyingNetworks(null) }
-        }
-        controlState = CompanionState.OFF
-        previous?.close()
     }
 
     private fun disconnected(fault: Fault, error: Exception? = null) {
@@ -2279,8 +2183,6 @@ class LinkService : VpnService() {
         if (receiverPolicy != null) Link.updateAppVpn(null)
         earlyCoded = false
         earlyCodedFailed = false
-        // A handover may already have applied the next VPN route.
-        stopControlLink(clearUnderlying = false)
         main.removeCallbacks(poll)
         main.removeCallbacks(reopenMethods)
         main.removeCallbacks(replyDeadline)

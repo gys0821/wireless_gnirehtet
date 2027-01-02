@@ -211,6 +211,8 @@ class TransportUiTest {
             app.setupPermissions(Transport.AWARE, false))
         assertEquals(setOf(NEARBY_WIFI_DEVICES),
             app.setupPermissions(Transport.AWARE, false, initial = false))
+        assertTrue(NEARBY_WIFI_DEVICES in app.setupPermissions(Transport.CODED, false))
+        assertFalse(NEARBY_WIFI_DEVICES in app.setupPermissions(Transport.CODED, false, initial = false))
         activity.findViewById<Button>(R.id.provider).performClick()
         assertFalse(option.isShown)
         assertEquals(setOf(NEARBY_WIFI_DEVICES), app.setupPermissions(Transport.AWARE, true))
@@ -799,29 +801,21 @@ class TransportUiTest {
         assertFalse(renew.isShown)
     }
 
-    @Test fun awareControlPermissionIsOptionalForAllBluetoothReceivers() {
+    @Test fun legacyBluetoothChoicesCannotRequestAwarePermissions() {
         enableAware()
-        val methods = listOf(Transport.CLASSIC, Transport.CODED)
-        for (method in methods) {
+        val options = app.getSharedPreferences("choices", 0)
+        options.edit().putBoolean("bt_app_network", true).putString("bt_receiver_network", "AWARE").apply()
+        for (method in listOf(Transport.CLASSIC, Transport.CODED)) {
             assertFalse(NEARBY_WIFI_DEVICES in app.setupPermissions(method, false))
             assertFalse(NEARBY_WIFI_DEVICES in app.setupPermissions(method, true))
-        }
-        val options = app.getSharedPreferences("choices", 0)
-        options.edit().putBoolean("bt_app_network", true).putString("bt_receiver_network", AppNetworkMode.AWARE.name).apply()
-        for (method in methods) {
-            assertTrue(NEARBY_WIFI_DEVICES in app.setupPermissions(method, false))
-            assertTrue(NEARBY_WIFI_DEVICES in app.setupPermissions(method, true))
         }
         ShadowVpnService.setPrepareResult(null)
         activity.findViewById<Button>(R.id.receiver).performClick()
         select(Transport.CODED)
         toggle.performClick()
+        assertFalse(NEARBY_WIFI_DEVICES in shadowOf(activity).lastRequestedPermission.requestedPermissions)
         permissionResult(BLUETOOTH_CONNECT, BLUETOOTH_SCAN)
         assertEquals("CODED", requireNotNull(shadowOf(app).nextStartedService).getStringExtra("transport"))
-        assertFalse(app.companionAvailable(false))
-        options.edit().putBoolean("bt_app_network", false).putString("bt_receiver_network", AppNetworkMode.OFF.name).apply()
-        assertFalse(NEARBY_WIFI_DEVICES in app.setupPermissions(Transport.CLASSIC, false))
-        assertFalse(NEARBY_WIFI_DEVICES in app.setupPermissions(Transport.CODED, true))
     }
 
     @Test fun classicReceiverUsesOnlyTheCodeWithoutAPairedDeviceOrChooser() {

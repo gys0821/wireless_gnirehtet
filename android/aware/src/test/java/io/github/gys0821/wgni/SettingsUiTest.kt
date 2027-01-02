@@ -9,7 +9,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.RadioGroup
 import android.widget.TextView
 import org.junit.After
@@ -50,7 +49,6 @@ class SettingsUiTest {
         assertEquals(screen.getString(R.string.language_system), screen.findViewById<TextView>(R.id.current_language).text)
         assertNull(screen.findViewById<View>(R.id.languages))
         assertNull(screen.findViewById<View>(R.id.classic_saved))
-        assertNull(screen.findViewById<View>(R.id.bt_app_network))
         assertNull(screen.findViewById<View>(R.id.app_routes_allow))
         screen.findViewById<View>(R.id.open_language).performClick()
         assertEquals(LanguageSettingsActivity::class.java.name, shadowOf(screen).nextStartedActivity.component?.className)
@@ -69,130 +67,52 @@ class SettingsUiTest {
         home.pause().stop().destroy()
     }
 
-    @Test fun bluetoothControlLinksDefaultOffAndRememberIndependentChoices() {
-        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
-        assertFalse(app.companionEnabled())
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
+    @Test fun bluetoothRoleTabSurvivesRotationWithoutChangingTheMainRole() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH, true)
+        options.edit().putBoolean("host", true).apply()
         val settings = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).setup()
-        fun tab(id: Int) = settings.get().findViewById<View>(id).performClick()
-        fun toggle() = settings.get().findViewById<CheckBox>(R.id.bt_app_network)
-        assertEquals(View.VISIBLE, settings.get().findViewById<View>(R.id.bt_app_settings).visibility)
-        assertFalse(toggle().isChecked)
-        assertTrue(toggle().isEnabled)
-        fun receiver() = settings.get().findViewById<RadioGroup>(R.id.bt_receiver_network)
-        assertEquals(R.id.bt_receiver_off, receiver().checkedRadioButtonId)
-        toggle().performClick()
-        assertTrue(app.companionEnabled())
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
+        fun selected() = settings.get().findViewById<RadioGroup>(R.id.bt_roles).checkedRadioButtonId
+        assertEquals(R.id.bt_provider_tab, selected())
+        settings.get().findViewById<View>(R.id.bt_receiver_tab).performClick()
         settings.recreate()
-        assertTrue(toggle().isChecked)
-        assertEquals(R.id.bt_receiver_off, receiver().checkedRadioButtonId)
-        tab(R.id.bt_receiver_tab)
-        assertFalse(toggle().isShown)
-        assertTrue(receiver().isShown)
-        settings.get().findViewById<View>(R.id.bt_receiver_aware).performClick()
-        tab(R.id.bt_provider_tab)
-        toggle().performClick()
-        assertFalse(options.getBoolean("bt_app_network", true))
-        assertFalse(app.companionEnabled())
-        assertEquals(AppNetworkMode.AWARE, app.appNetworkMode())
-        settings.recreate()
-        assertFalse(toggle().isChecked)
-        assertEquals(R.id.bt_receiver_aware, receiver().checkedRadioButtonId)
-        tab(R.id.bt_receiver_tab)
-        settings.get().findViewById<View>(R.id.bt_receiver_off).performClick()
-        settings.recreate()
-        assertTrue(receiver().isShown)
-        assertFalse(toggle().isShown)
-        assertTrue(options.getBoolean("host", true))
-        tab(R.id.bt_provider_tab)
-        toggle().performClick()
-        assertTrue(app.companionEnabled())
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
+        assertEquals(R.id.bt_receiver_tab, selected())
+        assertTrue(options.getBoolean("host", false))
+        val note = settings.get().findViewById<TextView>(R.id.bt_classic_note)
+        assertTrue(note.isShown)
+        assertEquals(app.getString(R.string.settings_classic_code), note.text)
         assertNull(shadowOf(app).nextStartedService)
         settings.pause().stop().destroy()
     }
 
-    @Test fun receiverMigratesLegacyOptOutAndKeepsAwareIndependentOfProvider() {
-        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
-        options.edit().putBoolean("bt_app_network", false).apply()
-        val settings = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).setup()
-        fun selected() = settings.get().findViewById<RadioGroup>(R.id.bt_receiver_network).checkedRadioButtonId
-        assertEquals(R.id.bt_receiver_off, selected())
-        settings.get().findViewById<View>(R.id.bt_app_network).performClick()
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
-        assertTrue(app.companionEnabled())
-        settings.get().findViewById<View>(R.id.bt_receiver_tab).performClick()
-        settings.get().findViewById<View>(R.id.bt_receiver_aware).performClick()
-        settings.get().findViewById<View>(R.id.bt_provider_tab).performClick()
-        settings.get().findViewById<View>(R.id.bt_app_network).performClick()
-        settings.recreate()
-        assertEquals(R.id.bt_receiver_aware, selected())
-        assertEquals(AppNetworkMode.AWARE, app.appNetworkMode())
-        assertFalse(app.companionEnabled())
-        settings.pause().stop().destroy()
-    }
-
-    @Test fun removedReceiverModeStaysOffUntilExplicitlyChanged() {
-        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
-        options.edit().putString("bt_receiver_network", "SHIZUKU").putBoolean("bt_app_network", true).apply()
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
-        val settings = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).setup()
-        val receiver = settings.get().findViewById<RadioGroup>(R.id.bt_receiver_network)
-        assertEquals(2, receiver.childCount)
-        assertEquals(R.id.bt_receiver_off, receiver.checkedRadioButtonId)
-        assertTrue(app.companionEnabled())
-        assertNull(shadowOf(app).nextStartedService)
-        settings.get().findViewById<View>(R.id.bt_receiver_tab).performClick()
-        receiver.findViewById<View>(R.id.bt_receiver_aware).performClick()
-        settings.recreate()
-        assertEquals(AppNetworkMode.AWARE, app.appNetworkMode())
-        settings.pause().stop().destroy()
-    }
-
-    @Test fun bluetoothControlLinkLocksUntilSharingOrReceivingEnds() {
-        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
-        options.edit().putBoolean("bt_app_network", true).apply()
-        assertEquals(AppNetworkMode.AWARE, app.appNetworkMode())
+    @Test fun bluetoothSettingsStayLockedDuringSharingAndReceiving() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH, true)
         Link.show(R.string.fixed_waiting, true)
         val settings = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).setup()
-        val toggle = settings.get().findViewById<CheckBox>(R.id.bt_app_network)
-        val note = settings.get().findViewById<View>(R.id.bt_app_locked)
-        val group = settings.get().findViewById<RadioGroup>(R.id.bt_receiver_network)
-        fun checkReceiverEnabled(enabled: Boolean) {
-            for (i in 0 until group.childCount) assertEquals(enabled, group.getChildAt(i).isEnabled)
-        }
-        assertFalse(toggle.isEnabled)
-        checkReceiverEnabled(false)
-        assertEquals(View.VISIBLE, note.visibility)
+        val locked = settings.get().findViewById<View>(R.id.bt_classic_locked)
+        val note = settings.get().findViewById<View>(R.id.bt_classic_note)
+        assertTrue(locked.isShown)
+        assertFalse(note.isShown)
         Link.show(R.string.idle)
-        assertTrue(toggle.isEnabled)
-        checkReceiverEnabled(true)
-        assertEquals(View.GONE, note.visibility)
-        toggle.performClick()
+        assertFalse(locked.isShown)
+        assertTrue(note.isShown)
         Link.show(R.string.active, false)
-        checkReceiverEnabled(false)
-        assertFalse(toggle.isEnabled)
-        assertFalse(toggle.isChecked)
-        assertFalse(app.companionEnabled())
+        assertTrue(locked.isShown)
+        assertFalse(note.isShown)
         settings.pause().stop().destroy()
     }
 
     @Test @Config(sdk = [30])
-    fun unsupportedAwareLeavesOnlyOffSelected() {
-        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, false)
-        options.edit().putBoolean("bt_app_network", true).apply()
+    fun unsupportedClassicShowsTheDeviceNoticeOnBothTabs() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH, false)
         val settings = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).setup()
         val screen = settings.get()
-        assertEquals(View.GONE, screen.findViewById<View>(R.id.bt_app_settings).visibility)
-        assertFalse(app.companionEnabled())
-        assertTrue(screen.findViewById<View>(R.id.bt_unsupported).isShown)
-        screen.findViewById<View>(R.id.bt_receiver_tab).performClick()
-        assertFalse(screen.findViewById<View>(R.id.bt_receiver_aware).isEnabled)
-        assertTrue(screen.findViewById<View>(R.id.bt_receiver_off).isEnabled)
-        assertEquals(AppNetworkMode.OFF, app.appNetworkMode())
-        assertEquals(R.id.bt_receiver_off, screen.findViewById<RadioGroup>(R.id.bt_receiver_network).checkedRadioButtonId)
-        assertNull(shadowOf(app).nextStartedService)
+        for (tab in listOf(R.id.bt_provider_tab, R.id.bt_receiver_tab)) {
+            screen.findViewById<View>(tab).performClick()
+            val note = screen.findViewById<TextView>(R.id.bt_classic_note)
+            assertTrue(note.isShown)
+            assertEquals(app.getString(R.string.bt_unsupported), note.text)
+            assertFalse(screen.findViewById<View>(R.id.classic_reconnect_controls).isShown)
+        }
         settings.pause().stop().destroy()
     }
 

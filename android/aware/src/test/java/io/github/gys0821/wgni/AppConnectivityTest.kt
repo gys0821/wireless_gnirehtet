@@ -62,17 +62,17 @@ class AppConnectivityTest {
         shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         ReflectionHelpers.callInstanceMethod<NetworkCapabilities>(caps, "setOwnerUid",
             from(Int::class.javaPrimitiveType!!, Process.myUid()))
-        val early = AppConnectivity(CompanionState.STARTING, vpn = true, internet = true,
+        val early = AppConnectivity(vpn = true, internet = true,
             validated = false, legacyConnected = false)
-        assertEquals(early, AppConnectivity.read(cm, CompanionState.STARTING))
+        assertEquals(early, AppConnectivity.read(cm))
         shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        val ready = early.copy(state = CompanionState.ACTIVE, validated = true)
-        assertEquals(ready, AppConnectivity.read(cm, CompanionState.ACTIVE))
+        val ready = early.copy(validated = true)
+        assertEquals(ready, AppConnectivity.read(cm))
         networks.info = ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
             ConnectivityManager.TYPE_WIFI, 0, true, NetworkInfo.State.CONNECTED)
-        assertEquals(ready.copy(legacyConnected = true), AppConnectivity.read(cm, CompanionState.ACTIVE))
+        assertEquals(ready.copy(legacyConnected = true), AppConnectivity.read(cm))
         networks.denyLegacy = true
-        assertEquals(ready.copy(legacyConnected = null), AppConnectivity.read(cm, CompanionState.ACTIVE))
+        assertEquals(ready.copy(legacyConnected = null), AppConnectivity.read(cm))
     }
 
     @Test fun otherNetworksAndFailedReadsNeverSupplyOurVpnFlags() {
@@ -84,73 +84,45 @@ class AppConnectivityTest {
         ReflectionHelpers.callInstanceMethod<NetworkCapabilities>(caps, "setOwnerUid",
             from(Int::class.javaPrimitiveType!!, Process.myUid() + 1))
         val detached = AppConnectivity(vpn = false, legacyConnected = false)
-        assertEquals(detached, AppConnectivity.read(cm, CompanionState.OFF))
+        assertEquals(detached, AppConnectivity.read(cm))
         networks.denyCaps = true
-        assertEquals(detached.copy(vpn = null), AppConnectivity.read(cm, CompanionState.OFF))
+        assertEquals(detached.copy(vpn = null), AppConnectivity.read(cm))
         networks.current = null
-        assertEquals(detached, AppConnectivity.read(cm, CompanionState.OFF))
+        assertEquals(detached, AppConnectivity.read(cm))
     }
 
     @Test fun historyAcceptsOnlyKnownStatusValuesAndKeepsOlderSnapshotsIntact() {
         assertFalse(active.json().has("apps"))
         assertEquals(active, Snapshot.read(active.json()))
-        for (state in CompanionState.entries) {
-            val snapshot = active.copy(apps = AppConnectivity(state, true, true, null, false))
-            assertEquals(snapshot, Snapshot.read(JSONObject(snapshot.json().toString())))
-            val old = snapshot.json()
-            old.getJSONObject("apps").remove("mode")
-            assertEquals(snapshot, Snapshot.read(old))
-        }
+        val snapshot = active.copy(apps = AppConnectivity(true, true, null, false))
+        assertEquals(snapshot, Snapshot.read(JSONObject(snapshot.json().toString())))
         val raw = active.json().put("apps", JSONObject().put("state", "private name")
             .put("mode", "private name").put("issue", "private name")
             .put("vpn", "true").put("legacyConnected", 0).put("network", "private name"))
         val safe = Snapshot.read(raw)
-        assertEquals(AppConnectivity(mode = AppNetworkMode.OFF), safe.apps)
+        assertEquals(AppConnectivity(), safe.apps)
         assertFalse(safe.json().toString().contains("private name"))
     }
 
-    @Test fun removedModeDoesNotTurnIntoAnActiveAwareLinkInHistory() {
-        val raw = active.json().put("apps", JSONObject().put("mode", "SHIZUKU")
+    @Test fun olderSnapshotsKeepNetworkReadingsAndDropControlLinkFields() {
+        val raw = active.json().put("apps", JSONObject().put("mode", "AWARE")
             .put("state", "ACTIVE").put("issue", "LOST").put("vpn", true).put("validated", false))
         val snapshot = Snapshot.read(raw)
-        assertEquals(AppConnectivity(mode = AppNetworkMode.OFF, vpn = true, validated = false), snapshot.apps)
+        assertEquals(AppConnectivity(vpn = true, validated = false), snapshot.apps)
         val saved = snapshot.json().getJSONObject("apps")
         assertFalse(saved.has("issue"))
-        assertEquals("OFF", saved.getString("mode"))
+        assertFalse(saved.has("mode"))
+        assertFalse(saved.has("state"))
         assertEquals(snapshot, Snapshot.read(snapshot.json()))
     }
 
-    @Test fun disabledAndIdleModesDifferAndAwareDoesNotClaimValidation() {
-        val text = LogText(app)
-        fun status(mode: AppNetworkMode, state: CompanionState = CompanionState.OFF): String {
-            val apps = AppConnectivity(state, vpn = true, validated = false, mode = mode)
-            val snapshot = active.copy(transport = Transport.CLASSIC, apps = apps)
-            assertEquals(snapshot, Snapshot.read(snapshot.json()))
-            return text.readings(snapshot, false, live = true)
-        }
-        assertTrue(status(AppNetworkMode.OFF).contains(app.getString(R.string.app_network_disabled)))
-        assertTrue(status(AppNetworkMode.AWARE).contains(app.getString(R.string.app_network_off)))
-        val starting = status(AppNetworkMode.AWARE, CompanionState.STARTING)
-        assertTrue(starting.contains(app.getString(R.string.app_network_starting)))
-        val ready = status(AppNetworkMode.AWARE, CompanionState.ACTIVE)
-        assertTrue(ready.contains(app.getString(R.string.app_network_active)))
-        assertTrue(ready.contains(app.getString(R.string.hint_app_network_active)))
-        assertTrue(ready.contains(app.getString(R.string.diag_app_caps,
-            app.getString(R.string.app_network_unknown), app.getString(R.string.app_network_no))))
-    }
-
-    @Test fun localizedControlLinkAndSuccessfulProbeExplainOfflineWithoutClaimingAnAppIsOnline() {
-        val sample = AppConnectivity(CompanionState.ACTIVE, true, true, true, false)
+    @Test fun successfulProbeExplainsLegacyOfflineStatusInEveryLanguage() {
+        val sample = AppConnectivity(true, true, true, false)
         val connected = active.copy(apps = sample)
         val history = ConnectionLog(app)
-        history.record(false, LogEvent.APP_NETWORK, snapshot = connected)
         history.record(false, LogEvent.PROBE_OK, snapshot = connected.copy(probe = ProbeResult.OK))
         val entries = ConnectionLog(app).entries()
         val probe = entries.first()
-        val event = entries.last()
-        assertEquals(connected, event.snapshot)
-        assertTrue(event.event.advisory)
-        assertFalse(event.event.issue || event.event.terminal)
         for (language in listOf("en", "ko", "zh-CN")) {
             val context = app.createConfigurationContext(Configuration().apply {
                 setLocale(Locale.forLanguageTag(language))
@@ -158,17 +130,14 @@ class AppConnectivityTest {
             val text = LogText(context)
             val export = text.export(entries)
             val live = text.readings(connected, false, live = true)
-            val title = context.getString(R.string.app_network_active)
             val mismatch = context.getString(R.string.hint_app_network_offline)
-            assertEquals(title, text.title(event))
-            for (line in listOf(title, context.getString(R.string.hint_app_network_active),
+            for (line in listOf(
                 context.getString(R.string.diag_app_vpn, context.getString(R.string.app_network_yes)),
                 context.getString(R.string.diag_app_legacy, context.getString(R.string.app_network_no)))) {
                 assertTrue(live.contains(line))
                 assertTrue(export.contains(line))
                 assertFalse(text.readings(connected, true).contains(line))
             }
-            assertFalse(text.readings(connected.copy(transport = Transport.AWARE), false).contains(title))
             assertTrue(export.contains(mismatch))
             assertTrue(requireNotNull(text.reason(probe)).contains(mismatch))
             assertFalse(text.details(probe.copy(host = true)).contains(mismatch))

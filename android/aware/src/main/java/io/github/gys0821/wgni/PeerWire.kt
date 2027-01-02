@@ -17,7 +17,7 @@ import kotlin.concurrent.withLock
 // The service bounds Bluetooth setup by closing the socket on timeout.
 internal class PeerStream(
     val socket: Closeable, input: InputStream, output: OutputStream, val codedHints: Boolean = false,
-    val companionCode: String? = null, val buffered: Boolean = false, val classicRoutes: Boolean = false
+    val buffered: Boolean = false, val classicRoutes: Boolean = false
 ) {
     constructor(socket: Socket) : this(socket, socket.getInputStream(), socket.getOutputStream())
     val input = DataInputStream(input)
@@ -64,7 +64,6 @@ internal class PeerWire(
     private val onRejected: (Transport) -> Unit = {},
     private val onBoost: (() -> Unit)? = null,
     private val onCoding: ((Int) -> Unit)? = null,
-    private val onCompanion: (() -> Unit)? = null,
     private val coded: Boolean = false,
     routes: RouteTable? = null,
     fixedAware: Boolean = false,
@@ -80,7 +79,6 @@ internal class PeerWire(
         const val SWITCH_REJECT = 6
         const val BOOST = 7
         const val CODING = 8
-        const val COMPANION = 9
         const val ROUTE_REFRESH = 0x0d
         const val IDLE_MS = 20_000L
         const val RESPONSE_MS = 10_000L
@@ -104,7 +102,7 @@ internal class PeerWire(
     private val output = peer.output
     private val codec = routes?.let(::RouteFrameCodec)
     private val refreshable = if (offers.isNotEmpty()) standbyRoutes
-        else peer.classicRoutes || (!coded && !peer.codedHints && fixedAware && peer.companionCode == null)
+        else peer.classicRoutes || (!coded && !peer.codedHints && fixedAware)
     // Sole reader only. Copy this alongside the IP bytes before the next read.
     var readRoute: RouteRef? = null
         private set
@@ -120,7 +118,6 @@ internal class PeerWire(
     private val expired = mutableSetOf<Transport>()
     private var lastReceived = clock()
     private var nextBoost = lastReceived
-    private var nextCompanion = lastReceived
     private var lastCoding = 0
     private var nextCoding = lastReceived
     private var deadline = lastReceived + IDLE_MS
@@ -183,15 +180,6 @@ internal class PeerWire(
                     val coding = input.readUnsignedByte()
                     if (coding != 2 && coding != 8) throw IOException("Invalid coding hint")
                     if (received(first) && noteCoding(coding)) onCoding(coding)
-                }
-                COMPANION -> {
-                    if (!host || peer.companionCode == null || onCompanion == null) {
-                        throw IOException("Unexpected companion request")
-                    }
-                    if (received(first) && clock() >= nextCompanion) {
-                        nextCompanion = clock() + 1_000L
-                        onCompanion()
-                    }
                 }
                 ROUTE_REFRESH -> {
                     // B can retire this stream, never approve a new route. The
@@ -287,14 +275,6 @@ internal class PeerWire(
     @Synchronized fun requestCoding(coding: Int): Boolean {
         if (!started || state != State.OPEN || host || !peer.codedHints || (coding != 2 && coding != 8)) return false
         if (noteCoding(coding)) enqueue(CODING)
-        return true
-    }
-
-    // The WGB2 exchange already derived the passphrase. B sends only a
-    // one-byte request when it needs A to open the auxiliary Aware link.
-    @Synchronized fun requestCompanion(): Boolean {
-        if (!started || state != State.OPEN || host || peer.companionCode == null) return false
-        enqueue(COMPANION)
         return true
     }
 

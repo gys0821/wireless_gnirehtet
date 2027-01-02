@@ -1,16 +1,9 @@
 <resources>
-    <string name="log_app_network">App connectivity on B</string>
-    <string name="app_network_disabled">App compatibility support off</string>
-    <string name="app_network_off">Wi-Fi Aware control link inactive</string>
-    <string name="app_network_starting">Starting the Wi-Fi Aware control link</string>
-    <string name="app_network_active">Wi-Fi Aware control link connected</string>
-    <string name="app_network_unavailable">Wi-Fi Aware control link unavailable</string>
     <string name="app_network_yes">Yes</string>
     <string name="app_network_no">No</string>
     <string name="app_network_unknown">Unknown</string>
     <string name="diag_app_vpn">WGNI VPN is the default network · %1$s</string>
     <string name="diag_app_caps">VPN internet capability · %1$s · Android validation · %2$s</string>
     <string name="diag_app_legacy">Legacy Android API reports a connection · %1$s</string>
-    <string name="hint_app_network_active">Wi-Fi Aware carries control messages for app compatibility. Internet traffic stays on Bluetooth. Some apps may still report offline.</string>
     <string name="hint_app_network_offline">The HTTPS check succeeded, but the legacy Android API reported no connection. Apps using that check may show offline.</string>
 </resources>

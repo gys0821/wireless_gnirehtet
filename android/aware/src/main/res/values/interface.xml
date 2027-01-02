@@ -18,7 +18,7 @@
     <string name="settings_app">App</string>
     <string name="open_about">About WGNI</string>
     <string name="settings_bluetooth">Bluetooth</string>
-    <string name="settings_bluetooth_note">Saved devices, visibility and app connectivity</string>
+    <string name="settings_bluetooth_note">Saved devices and visibility</string>
     <string name="settings_classic_code">Save a fixed code for this role on the main screen to set up Bluetooth Classic.</string>
     <string name="review_connection_settings">Check your connection settings before connecting.</string>
     <string name="transport_help">About this connection method</string>

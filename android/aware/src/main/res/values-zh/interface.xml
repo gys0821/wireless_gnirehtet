@@ -14,7 +14,7 @@
     <string name="settings_app">应用</string>
     <string name="open_about">关于 WGNI</string>
     <string name="settings_bluetooth">蓝牙</string>
-    <string name="settings_bluetooth_note">已保存的设备、可见性和应用联网状态</string>
+    <string name="settings_bluetooth_note">已保存的设备和可见性</string>
     <string name="settings_classic_code">请先在主屏幕为此角色保存固定代码，然后再设置传统蓝牙。</string>
     <string name="review_connection_settings">连接前，请检查设置中的网络选项。</string>
     <string name="transport_help">连接方式说明</string>

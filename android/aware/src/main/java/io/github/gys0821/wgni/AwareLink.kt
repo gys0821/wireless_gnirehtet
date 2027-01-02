@@ -31,8 +31,7 @@ internal class AwareLink(
     private val rediscover: (Fault) -> Unit,
     private val ready: (Network, Inet6Address, Inet6Address) -> Unit,
     private val fail: (Int) -> Unit,
-    private val disconnected: (Fault) -> Unit,
-    private val port: Int = DATA_PORT
+    private val disconnected: (Fault) -> Unit
 ) : Closeable {
     private val cm = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
     private val aware = requireNotNull(context.getSystemService(WifiAwareManager::class.java))
@@ -146,7 +145,7 @@ internal class AwareLink(
         main.removeCallbacks(replyTimeout)
         val specifier = WifiAwareNetworkSpecifier.Builder(requireNotNull(discovery), peer)
             .setPskPassphrase(code)
-        if (host) specifier.setPort(port).setTransportProtocol(6)
+        if (host) specifier.setPort(DATA_PORT).setTransportProtocol(6)
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI_AWARE)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

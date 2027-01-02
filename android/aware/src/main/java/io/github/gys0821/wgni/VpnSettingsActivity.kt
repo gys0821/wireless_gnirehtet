@@ -268,7 +268,7 @@ class VpnSettingsActivity : WgniActivity() {
             Link.receiverRouteLocked -> R.string.vpn_session_locked
             Link.provider == false -> Link.message
             Link.provider == true -> if (Link.vpnReapproval == null) R.string.vpn_not_used else null
-            method == Transport.AWARE && !aware -> R.string.bt_aware_unsupported
+            method == Transport.AWARE && !aware -> R.string.unsupported
             method == Transport.CLASSIC && !classic -> R.string.bt_unsupported
             method == Transport.CODED && !coded -> R.string.coded_unsupported
             else -> R.string.vpn_how

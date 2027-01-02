@@ -14,7 +14,7 @@
     <string name="settings_app">앱</string>
     <string name="open_about">앱 정보</string>
     <string name="settings_bluetooth">블루투스</string>
-    <string name="settings_bluetooth_note">저장 기기, 기기 공개, 앱 연결 상태</string>
+    <string name="settings_bluetooth_note">저장된 기기 및 기기 공개 설정</string>
     <string name="settings_classic_code">블루투스 클래식을 설정하려면 메인 화면에서 이 역할의 고정 코드를 먼저 저장하세요.</string>
     <string name="review_connection_settings">연결하기 전에 설정에서 네트워크 항목을 확인하세요.</string>
     <string name="transport_help">통신 방식 안내</string>

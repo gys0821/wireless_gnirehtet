@@ -7,7 +7,6 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -19,8 +18,9 @@ import javax.crypto.spec.SecretKeySpec
 internal object BluetoothProtocol {
     private val random = SecureRandom()
     private val codingPrefix = "WGCOD1".toByteArray()
-    private val companionMarker = "WGAWR1".toByteArray()
-    // Keep Classic's existing offset and LE's coding and companion slots.
+    // Keep the six reserved bytes random. Older WGB2 peers expect the route
+    // marker at byte 6 for Classic and byte 12 for LE Coded.
+    private const val RESERVED_BYTES = 6
     // Only a mutually advertised marker permits tagged packets.
     private val classicRoutesMarker = "WGRTE1".toByteArray()
     private val codedRoutesMarker = "WGR2".toByteArray()
@@ -65,7 +65,7 @@ internal object BluetoothProtocol {
 
     fun authenticate(
         peer: PeerStream, host: Boolean, transport: Transport, code: String,
-        companion: Boolean = false, classicRoutes: Boolean = false
+        classicRoutes: Boolean = false
     ): PeerStream {
         val context = domain(transport)
         val secret = code.toByteArray()
@@ -80,9 +80,7 @@ internal object BluetoothProtocol {
         val challenge = ByteArray(32).also(random::nextBytes)
         val coded = transport == Transport.CODED
         if (coded) codingPrefix.copyInto(challenge)
-        val companionOffset = if (coded) codingPrefix.size else 0
-        if (companion) companionMarker.copyInto(challenge, companionOffset)
-        val routeOffset = companionOffset + companionMarker.size
+        val routeOffset = RESERVED_BYTES + if (coded) codingPrefix.size else 0
         val routeMarker = if (coded) codedRoutesMarker else classicRoutesMarker
         if (classicRoutes) routeMarker.copyInto(challenge, routeOffset)
         val local = header(host) + challenge
@@ -107,12 +105,9 @@ internal object BluetoothProtocol {
         }
         fun advertised(marker: ByteArray, offset: Int) =
             marker.indices.all { remote[expected.size + offset + it] == marker[it] }
-        val companionCode = if (companion && advertised(companionMarker, companionOffset)) {
-            Base64.getUrlEncoder().withoutPadding().encodeToString(expand("Wi-Fi-Aware/companion/v1"))
-        } else null
         val records = Records(peer)
         return PeerStream(peer.socket, records.input(key(!host)), records.output(key(host)),
-            codedHints = coded && advertised(codingPrefix, 0), companionCode = companionCode, buffered = true,
+            codedHints = coded && advertised(codingPrefix, 0), buffered = true,
             classicRoutes = classicRoutes && advertised(routeMarker, routeOffset))
     }
 

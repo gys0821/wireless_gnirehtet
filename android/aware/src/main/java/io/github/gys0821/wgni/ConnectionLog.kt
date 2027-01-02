@@ -12,7 +12,6 @@ internal enum class LogEvent(val title: Int, val color: Int = R.color.secondary)
     CLASSIC_HIDDEN(R.string.log_classic_hidden),
     CODED_TUNING(R.string.log_coded_tuning),
     CODED_FALLBACK(R.string.log_coded_fallback),
-    APP_NETWORK(R.string.log_app_network),
     ASSIST_START(R.string.log_assist_start),
     ASSIST_FOUND(R.string.log_assist_found, R.color.focus),
     ASSIST_FAILED(R.string.log_assist_failed),
@@ -61,7 +60,7 @@ internal enum class LogEvent(val title: Int, val color: Int = R.color.secondary)
     // Advisory events may refer to a different radio than the current link.
     val advisory get() = when (this) {
         ASSIST_START, ASSIST_FOUND, ASSIST_FAILED, CLASSIC_SEARCH, CLASSIC_VISIBLE, CLASSIC_HIDDEN,
-        CODED_TUNING, CODED_FALLBACK, APP_NETWORK, SWITCH_CANCELLED -> true
+        CODED_TUNING, CODED_FALLBACK, SWITCH_CANCELLED -> true
         else -> false
     }
 
@@ -153,7 +152,7 @@ internal class ConnectionLog(context: Context) {
     fun entries(limit: Int = LIMIT): List<Entry> {
         val items = prefs.all
         val head = items[HEAD] as? Long ?: return emptyList()
-        return (0 until minOf(limit, LIMIT)).mapNotNull { offset ->
+        return (0 until LIMIT).asSequence().mapNotNull { offset ->
             val id = head - offset
             if (id <= 0) return@mapNotNull null
             val raw = items[slot(id)] as? String ?: return@mapNotNull null
@@ -168,7 +167,7 @@ internal class ConnectionLog(context: Context) {
                     fault, row.optLong("value"), row.optLong("session"),
                     row.optJSONObject("snapshot")?.let { runCatching { Snapshot.read(it) }.getOrNull() }, transport)
             }.getOrNull()
-        }
+        }.take(limit.coerceAtLeast(0)).toList()
     }
 
     fun clear() {

@@ -38,7 +38,6 @@ internal class LogText(private val context: Context) {
     }
 
     fun title(entry: ConnectionLog.Entry): String = when (entry.event) {
-        LogEvent.APP_NETWORK -> text(entry.snapshot?.apps?.let(::appNetworkTitle) ?: entry.event.title)
         LogEvent.CODED_TUNING -> entry.snapshot?.coded?.coding?.let { text(R.string.log_coded_request, it) }
             ?: text(entry.event.title)
         LogEvent.CLASSIC_VISIBLE, LogEvent.CLASSIC_HIDDEN ->
@@ -292,17 +291,7 @@ internal class LogText(private val context: Context) {
         }
     }
 
-    private fun appNetworkTitle(apps: AppConnectivity) = when (apps.mode) {
-        AppNetworkMode.OFF -> R.string.app_network_disabled
-        AppNetworkMode.AWARE -> when (apps.state) {
-            CompanionState.OFF -> R.string.app_network_off
-            CompanionState.STARTING -> R.string.app_network_starting
-            CompanionState.ACTIVE -> R.string.app_network_active
-            CompanionState.UNAVAILABLE -> R.string.app_network_unavailable
-        }
-    }
-
-    private fun MutableList<String>.addAppConnectivity(apps: AppConnectivity, bluetooth: Boolean) {
+    private fun MutableList<String>.addAppConnectivity(apps: AppConnectivity) {
         fun status(value: Boolean?) = text(when (value) {
             true -> R.string.app_network_yes
             false -> R.string.app_network_no
@@ -311,11 +300,6 @@ internal class LogText(private val context: Context) {
         add(text(R.string.diag_app_vpn, status(apps.vpn)))
         if (apps.vpn == true) add(text(R.string.diag_app_caps, status(apps.internet), status(apps.validated)))
         add(text(R.string.diag_app_legacy, status(apps.legacyConnected)))
-        if (!bluetooth) return
-        add(text(appNetworkTitle(apps)))
-        if (apps.mode == AppNetworkMode.AWARE && apps.state == CompanionState.ACTIVE) {
-            add(text(R.string.hint_app_network_active))
-        }
     }
 
     fun readings(s: Snapshot, host: Boolean, live: Boolean = false): String = buildList {
@@ -348,7 +332,7 @@ internal class LogText(private val context: Context) {
             if (!host && s.transport == Transport.CODED && s.stage == Stage.ACTIVE) add(text(R.string.diag_coded_phy))
         }
         s.coded?.let { addCoded(it, host, s.transport == Transport.CODED && s.stage == Stage.ACTIVE) }
-        if (!host) s.apps?.let { addAppConnectivity(it, s.transport.isBluetooth) }
+        if (!host) s.apps?.let { addAppConnectivity(it) }
         if (!live) overview(s).takeIf { it.isNotEmpty() }?.let { add(it) }
         s.route?.let {
             val route = when (it) {
