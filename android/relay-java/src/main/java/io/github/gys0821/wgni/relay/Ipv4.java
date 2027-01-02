@@ -94,9 +94,13 @@ final class Ipv4 {
                     ports == key.ports && protocol == key.protocol;
         }
 
+        int destinationPort() {
+            return ports & 0xffff;
+        }
+
         InetSocketAddress address() throws UnknownHostException {
             byte[] address = ByteBuffer.allocate(4).putInt(destination).array();
-            return new InetSocketAddress(InetAddress.getByAddress(address), ports & 0xffff);
+            return new InetSocketAddress(InetAddress.getByAddress(address), destinationPort());
         }
 
         byte[] udp(ByteBuffer data) {
@@ -125,14 +129,27 @@ final class Ipv4 {
             return b;
         }
 
+        // Only the TCP header changes. Keep the original sequence, payload,
+        // control flags and IP checksum, including on a repeated FIN.
+        void refreshAck(byte[] packet, int ack, int window) {
+            ByteBuffer b = ByteBuffer.wrap(packet);
+            if (b.getInt(28) == ack && b.getShort(34) == (short) window) return;
+            b.putInt(28, ack).putShort(34, (short) window).putShort(36, (short) 0);
+            transportChecksum(b, 36);
+        }
+
         private byte[] finish(ByteBuffer b, int field) {
+            b.putShort(10, checksum(b.array(), 0, 20, 0));
+            transportChecksum(b, field);
+            return b.array();
+        }
+
+        private void transportChecksum(ByteBuffer b, int field) {
             int pseudo = (source >>> 16) + (source & 0xffff) +
                     (destination >>> 16) + (destination & 0xffff) + protocol + b.capacity() - 20;
             byte[] raw = b.array();
-            b.putShort(10, checksum(raw, 0, 20, 0));
             short sum = checksum(raw, 20, raw.length, pseudo);
             b.putShort(field, sum == 0 && protocol == UDP ? (short) 0xffff : sum);
-            return raw;
         }
     }
 

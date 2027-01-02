@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
+    android:paddingHorizontal="20dp" android:paddingBottom="12dp" android:screenReaderFocusable="true">
+    <View android:layout_width="match_parent" android:layout_height="1dp"
+        android:background="@color/line" android:layout_marginBottom="12dp"/>
+    <TextView android:id="@+id/event" style="@style/Label" android:drawableStart="@drawable/indicator"
+        android:drawablePadding="8dp" android:gravity="center_vertical"/>
+    <TextView android:id="@+id/when_recorded" style="@style/Body" android:layout_marginStart="20dp"
+        android:layout_marginTop="3dp" android:fontFeatureSettings="tnum"/>
+    <TextView android:id="@+id/reason" style="@style/Body" android:layout_marginStart="20dp"
+        android:layout_marginTop="5dp" android:textColor="@color/status_warn"/>
+</LinearLayout>

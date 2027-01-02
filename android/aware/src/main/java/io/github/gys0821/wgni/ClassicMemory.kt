@@ -4,9 +4,14 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.AtomicFile
 import java.io.File
 import java.util.concurrent.TimeUnit
+
+internal var SharedPreferences.skipClassicVisibility: Boolean
+    get() = getBoolean("classic_skip_visibility", false)
+    set(value) { edit().putBoolean("classic_skip_visibility", value).apply() }
 
 internal data class SavedClassicProvider(val address: String, val alias: String, val savedAt: Long) {
     fun label() = if (alias.isBlank()) address else "$alias ($address)"
@@ -53,6 +58,7 @@ internal class ClassicMemory(
     }
 
     private val preferences get() = context.getSharedPreferences("choices", Context.MODE_PRIVATE)
+    val hasSavedTarget get() = useSaved && devices().isNotEmpty()
     var useSaved: Boolean
         get() = preferences.getBoolean("classic_saved_connect", true)
         set(value) { preferences.edit().putBoolean("classic_saved_connect", value).apply() }

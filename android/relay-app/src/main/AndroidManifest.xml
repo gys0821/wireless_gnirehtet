@@ -1,0 +1,26 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="${applicationId}.BIND_RELAY"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <queries>
+        <package android:name="${relayClient}" />
+    </queries>
+    <application android:name=".RelayApplication" android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_rules" android:icon="@drawable/ic_relay"
+        android:label="@string/app_name" android:theme="@style/RelayTheme"
+        android:supportsRtl="true" android:usesCleartextTraffic="false">
+        <!-- Some VPN clients list only apps that have a launcher activity. -->
+        <activity android:name=".StatusActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".RelayService" android:exported="true"
+            android:permission="${applicationId}.BIND_RELAY">
+            <meta-data android:name="io.github.gys0821.wgni.RELAY_PROTOCOL" android:value="1" />
+            <meta-data android:name="io.github.gys0821.wgni.RELAY_CLIENT" android:value="${relayClient}" />
+        </service>
+    </application>
+</manifest>

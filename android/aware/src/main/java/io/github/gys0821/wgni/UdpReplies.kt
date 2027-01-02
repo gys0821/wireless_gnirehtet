@@ -9,11 +9,12 @@ import java.util.concurrent.TimeUnit
 // nonblocking write runs under the approval locks. Accounting runs afterwards.
 internal interface UdpReplySink {
     fun write(packet: ByteArray): Boolean?
+    fun retryDns(packet: ByteArray, write: () -> Boolean?): Boolean = false
     fun completed(packet: ByteArray, written: Boolean)
 }
 
 internal class UdpReply(
-    val key: FlowKey, val binding: RouteFlows.Binding, val approval: Any,
+    val key: FlowKey, val binding: RouteFlows.Binding, var approval: Any,
     val packet: ByteArray, val start: Long, val sink: UdpReplySink
 )
 
@@ -39,6 +40,17 @@ internal class UdpReplies(
         var active: UdpReply? = null
         var bytes = 0
         var running = false
+
+        fun start(): Boolean {
+            if (running) return true
+            return try {
+                workers.execute(this)
+                running = true
+                true
+            } catch (_: RejectedExecutionException) {
+                false
+            }
+        }
 
         fun clear() {
             while (waiting.isNotEmpty()) {
@@ -83,19 +95,52 @@ internal class UdpReplies(
             meter.overflow()
             return false
         }
-        if (!lane.running) {
-            try {
-                workers.execute(lane)
-            } catch (_: RejectedExecutionException) {
-                meter.limited()
-                return false
-            }
-            lane.running = true
+        if (!lane.start()) {
+            meter.limited()
+            return false
         }
         lane.waiting.addLast(UdpReply(key, binding, approval, packet.copyOf(size), start, sink))
         lane.bytes += size
         meter.queued(depth + 1)
         return true
+    }
+
+    // Called under the classifier's commit barrier. Retain exact packets,
+    // timestamps and FIFO order, including a pending lookup for a stable UID.
+    @Synchronized fun updatePolicy(before: Any, after: Any, unchanged: (Int) -> Boolean) {
+        fun keep(item: UdpReply): Boolean {
+            if (item.approval !== before || !unchanged(item.binding.uid)) return false
+            item.approval = after
+            return true
+        }
+        val entries = lanes.entries.iterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            val lane = entry.value
+            lane.waiting.removeAll { item ->
+                if (keep(item)) false else {
+                    lane.bytes -= item.packet.size
+                    lane.meter.rejected()
+                    discard()
+                    true
+                }
+            }
+            val active = lane.active ?: continue
+            if (keep(active)) continue
+            // A changed UID may still be blocked inside Android. Leave that
+            // worker only its stale packet and let a fresh lane run the rest.
+            if (lane.waiting.isEmpty()) {
+                entries.remove()
+                continue
+            }
+            val fresh = Lane(lane.meter)
+            fresh.waiting.addAll(lane.waiting)
+            lane.waiting.clear()
+            fresh.bytes = lane.bytes - active.packet.size
+            lane.bytes = active.packet.size
+            if (!fresh.start()) fresh.clear()
+            entry.setValue(fresh)
+        }
     }
 
     // A fresh approval must not queue behind a suspended call on an old one.

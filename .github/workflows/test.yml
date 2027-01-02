@@ -23,11 +23,13 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Test per-app routing and check the regular WGNI Aware APK
+      - name: Test per-app routing and check WGNI Aware and WGNI Relay
         run: |
-          ./gradlew :relay-java:test :aware:testDebugUnitTest :aware:lintDebug :aware:assembleDebug
-          python3 scripts/check_apk.py android/aware/build/outputs/apk/debug/aware-debug.apk
-          ./gradlew :aware:assembleRelease :aware:testReleaseUnitTest --tests '*AppRoutesUpgradeTest'
+          ./gradlew :relay-java:test :aware:testDebugUnitTest :aware:lintDebug :aware:assembleDebug \
+              :relay-app:testDebugUnitTest :relay-app:lintDebug :relay-app:assembleDebug
+          python3 scripts/check_apk.py android/aware/build/outputs/apk/debug/aware-debug.apk \
+              --relay-apk android/relay-app/build/outputs/apk/debug/relay-app-debug.apk
+          ./gradlew :aware:assembleRelease :relay-app:assembleRelease :aware:testReleaseUnitTest --tests '*AppRoutesUpgradeTest'
           python3 scripts/check_apk.py android/aware/build/outputs/apk/release/aware-release-unsigned.apk
 
       - name: Check the isolated WGNI Routes preview

@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.EditText
 import android.widget.TextView
 import javax.crypto.KeyGenerator
@@ -122,7 +123,15 @@ class TransportUiTest {
         checkDialog(R.id.transport_picker)
         checkDialog(R.id.edit)
         activity.findViewById<View>(R.id.receiver).performClick()
-        checkDialog(R.id.dns_edit)
+        assertNull(activity.findViewById<View>(R.id.dns_edit))
+        controller.pause().stop()
+        val settings = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        settings.get().findViewById<View>(R.id.dns_edit).performClick()
+        val editor = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(editor.isShowing)
+        assertScreenshotsAllowed(editor.window)
+        settings.pause().stop().destroy()
+        controller.restart().start().resume()
     }
 
     @Test fun autoIsOnlyForProvidersAndChoicesSurviveChangingRoles() {
@@ -539,18 +548,30 @@ class TransportUiTest {
         assertTrue(selector.isEnabled)
     }
 
+    private fun openBluetooth(): org.robolectric.android.controller.ActivityController<BluetoothSettingsActivity> {
+        controller.pause().stop()
+        val bt = Robolectric.buildActivity(BluetoothSettingsActivity::class.java).create()
+        ReflectionHelpers.setField(bt.get(), "codes", codes)
+        return bt.start().resume().visible()
+    }
+
     @Test fun fixedProviderCanSkipVisibilityWithoutDisablingClassicInAuto() {
         shadowOf(app).grantPermissions(BLUETOOTH_CONNECT, BLUETOOTH_ADVERTISE, BLUETOOTH_SCAN)
-        val panel = activity.findViewById<View>(R.id.classic_reconnect_controls)
-        val option = activity.findViewById<CheckBox>(R.id.classic_saved)
+        assertNull(activity.findViewById<View>(R.id.classic_reconnect_controls))
+        val bt = openBluetooth()
+        val screen = bt.get()
+        val panel = screen.findViewById<View>(R.id.classic_reconnect_controls)
+        val option = screen.findViewById<CheckBox>(R.id.classic_saved)
         assertTrue(panel.isShown)
         assertEquals(app.getString(R.string.bt_skip_visibility), option.text)
         assertFalse(option.isChecked)
-        assertFalse(activity.findViewById<View>(R.id.classic_device_row).isShown)
+        assertFalse(screen.findViewById<View>(R.id.classic_device_row).isShown)
         option.performClick()
+        bt.pause().stop()
+        controller.restart().start().resume()
         for (method in listOf(Transport.AUTO, Transport.CLASSIC)) {
             select(method)
-            assertTrue(option.isChecked)
+            assertTrue(app.getSharedPreferences("choices", 0).skipClassicVisibility)
             toggle.performClick()
             assertNull(shadowOf(activity).nextStartedActivity)
             val intent = requireNotNull(shadowOf(app).nextStartedService)
@@ -558,12 +579,17 @@ class TransportUiTest {
             assertTrue(intent.getBooleanExtra("host", false))
             assertFalse(intent.getBooleanExtra("skipClassic", false))
         }
+        Link.show(R.string.idle)
         select(Transport.CODED)
-        assertFalse(panel.isShown)
+        assertNull(activity.findViewById<View>(R.id.classic_saved))
         select(Transport.CLASSIC)
+        controller.pause().stop()
+        bt.restart().start().resume()
         assertTrue(panel.isShown)
         assertTrue(option.isChecked)
         option.performClick()
+        bt.pause().stop().destroy()
+        controller.restart().start().resume()
         toggle.performClick()
         visibilityRequest()
     }
@@ -575,9 +601,12 @@ class TransportUiTest {
         ShadowVpnService.setPrepareResult(null)
         activity.findViewById<Button>(R.id.receiver).performClick()
         select(Transport.CLASSIC)
-        val panel = activity.findViewById<View>(R.id.classic_reconnect_controls)
-        val option = activity.findViewById<CheckBox>(R.id.classic_saved)
-        val pick = activity.findViewById<Button>(R.id.classic_device_pick)
+        val bt = openBluetooth()
+        val screen = bt.get()
+        assertTrue(screen.findViewById<RadioButton>(R.id.bt_receiver_tab).isChecked)
+        val panel = screen.findViewById<View>(R.id.classic_reconnect_controls)
+        val option = screen.findViewById<CheckBox>(R.id.classic_saved)
+        val pick = screen.findViewById<Button>(R.id.classic_device_pick)
         assertFalse(panel.isShown)
         val code = PairCode.generate()
         codes.save(false, code)
@@ -586,7 +615,7 @@ class TransportUiTest {
         assertFalse(option.isShown)
         assertFalse(pick.isShown)
         val address = "12:34:56:78:9A:BC"
-        activity.findViewById<Button>(R.id.classic_device_add).performClick()
+        screen.findViewById<Button>(R.id.classic_device_add).performClick()
         val add = ShadowAlertDialog.getLatestAlertDialog()
         assertScreenshotsAllowed(add.window)
         val fields = shadowOf(add).view as LinearLayout
@@ -610,12 +639,14 @@ class TransportUiTest {
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(address, memory.load(code)?.address)
-        activity.findViewById<Button>(R.id.classic_device_alias).performClick()
+        screen.findViewById<Button>(R.id.classic_device_alias).performClick()
         val rename = ShadowAlertDialog.getLatestAlertDialog()
         ((shadowOf(rename).view as LinearLayout).getChildAt(0) as EditText).setText("Primary")
         rename.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         assertEquals("Primary ($address)", pick.text)
         assertFalse(pick.isSaveEnabled)
+        bt.pause().stop()
+        controller.restart().start().resume()
         toggle.performClick()
         assertNull(shadowOf(activity).nextStartedActivity)
         val intent = requireNotNull(shadowOf(app).nextStartedService)
@@ -627,13 +658,21 @@ class TransportUiTest {
             assertFalse(prefs.contains(value))
             assertFalse(extras.toString().contains(value))
         }
+        Link.show(R.string.idle)
+        controller.pause().stop()
+        bt.restart().start().resume()
         option.performClick()
         assertNull(memory.load(code))
+        bt.pause().stop()
+        controller.restart().start().resume()
         toggle.performClick()
         shadowOf(activity).receiveResult(visibilityRequest(), Activity.RESULT_CANCELED, null)
         val search = requireNotNull(shadowOf(app).nextStartedService)
         assertFalse(search.getBooleanExtra("savedClassic", true))
-        activity.findViewById<Button>(R.id.classic_device_delete).performClick()
+        Link.show(R.string.idle)
+        controller.pause().stop()
+        bt.restart().start().resume()
+        screen.findViewById<Button>(R.id.classic_device_delete).performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("Second", memory.devices().single().alias)
@@ -641,6 +680,8 @@ class TransportUiTest {
         Link.show(R.string.active, false)
         assertFalse(panel.isShown)
         assertEquals("", pick.text)
+        bt.pause().stop().destroy()
+        controller.restart().start().resume()
     }
 
     @Test fun savedClassicTargetAvoidsReverseVisibilityOnlyWhenEnabled() {
@@ -859,7 +900,13 @@ class TransportUiTest {
     fun longRangeSessionShowsKoreanTransportRoleAndFixedCode() {
         select(Transport.CODED)
         assertEquals("장거리 블루투스 LE", selector.text)
-        assertTrue(activity.findViewById<TextView>(R.id.transport_intro).text.contains("LE Coded PHY"))
+        assertFalse(activity.findViewById<View>(R.id.transport_intro).isShown)
+        val info = activity.findViewById<View>(R.id.transport_help)
+        assertTrue(info.isShown)
+        info.performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(shadowOf(dialog).message.contains("LE Coded PHY"))
+        dialog.dismiss()
         Link.transport = Transport.CODED
         Link.show(R.string.active, false)
         val header = activity.findViewById<TextView>(R.id.transport).text

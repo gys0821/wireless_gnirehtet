@@ -5,10 +5,19 @@
     <string name="language_system">시스템 기본값</string>
     <string name="device_role">이 기기의 역할</string>
     <string name="receiver_dns">수신 기기 DNS</string>
-    <string name="dns_idle">B에서 다음 VPN 연결부터 적용됩니다.</string>
     <string name="dns_locked">연결이나 공유를 종료한 후 DNS 설정을 변경할 수 있습니다.</string>
     <string name="quick_minutes">%1$d분</string>
-    <string name="about_version">버전 %1$s</string>
+    <string name="about_version">버전 %1$s · 빌드 %2$d</string>
     <string name="receiver_safety">신뢰하는 제공 기기에만 연결하세요. B의 데이터는 A를 통해 전송됩니다.</string>
     <string name="session_mode">%1$s  /  %2$s</string>
+    <string name="settings_network">네트워크</string>
+    <string name="settings_app">앱</string>
+    <string name="open_about">앱 정보</string>
+    <string name="settings_bluetooth">블루투스</string>
+    <string name="settings_bluetooth_note">저장 기기, 기기 공개, 앱 연결 상태</string>
+    <string name="settings_classic_code">블루투스 클래식을 설정하려면 메인 화면에서 이 역할의 고정 코드를 먼저 저장하세요.</string>
+    <string name="review_connection_settings">연결하기 전에 설정에서 네트워크 항목을 확인하세요.</string>
+    <string name="transport_help">통신 방식 안내</string>
+    <string name="provider_ready_help">Termux에서 릴레이를 켜고 ‘연결 허용’을 누르세요.</string>
+    <string name="receiver_ready_help">A에서 연결을 허용하면 ‘연결’을 누르세요.</string>
 </resources>

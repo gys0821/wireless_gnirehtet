@@ -79,21 +79,23 @@ class ReceiverVpnUiTest {
         }
     }
 
-    @Test fun homeCanEnableSavedVpnAndOpenTheAppListDuringReception() {
+    @Test fun receiverTabCanEnableSavedVpnAndOpenTheAppListDuringReception() {
         val before = saved(false)
         val changes = mutableListOf<AppRouteSelection>()
         Link.transport = Transport.AWARE
         Link.show(R.string.active, false)
         Link.receiverRoutes = { changes.add(it) }
-        val panel = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         try {
             val screen = panel.get()
-            val quick = screen.findViewById<TextView>(R.id.receiver_vpn_toggle)
-            assertTrue(quick.isShown)
-            assertEquals(screen.getString(R.string.app_routes_enable), quick.text.toString())
-            quick.performClick()
+            val toggle = screen.findViewById<TextView>(R.id.app_routes_disable)
+            assertTrue(toggle.isShown && toggle.isEnabled)
+            assertEquals(screen.getString(R.string.app_routes_enable), toggle.text.toString())
+            toggle.performClick()
             assertEquals(listOf(before.copy(enabled = true)), changes)
-            screen.findViewById<View>(R.id.app_routes_edit).performClick()
+            val edit = screen.findViewById<View>(R.id.app_routes_edit)
+            assertTrue(edit.isShown && edit.isEnabled)
+            edit.performClick()
             assertEquals(AppRouteActivity::class.java.name, shadowOf(screen).nextStartedActivity.component?.className)
             assertFalse(store.providerAllowed())
         } finally {
@@ -187,11 +189,11 @@ class ReceiverVpnUiTest {
         try {
             val screen = panel.get()
             val move = screen.findViewById<Button>(R.id.switch_transport)
-            val warning = screen.findViewById<View>(R.id.app_routes_warning)
-            assertEquals(View.VISIBLE, warning.visibility)
+            assertTrue(Link.receiverRouteLocked)
+            assertNull(screen.findViewById<View>(R.id.app_routes_edit))
             Link.receiverRoutes = { true }
             Link.listener?.invoke()
-            assertEquals(View.GONE, warning.visibility)
+            assertFalse(Link.receiverRouteLocked)
             assertEquals(View.VISIBLE, move.visibility)
             Link.receiverChecking = true
             Link.listener?.invoke()

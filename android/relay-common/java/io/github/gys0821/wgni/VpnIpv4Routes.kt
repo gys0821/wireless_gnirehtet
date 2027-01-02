@@ -1,12 +1,25 @@
 package io.github.gys0821.wgni
 
 import android.net.IpPrefix
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 // Canonical coverage of the confirmed VPN. Equivalent CIDR decompositions
 // compare equal, including overlapping entries and two complementary /1s.
 @ConsistentCopyVisibility
 internal data class VpnIpv4Routes private constructor(private val ranges: List<LongRange>) {
     val full get() = ranges.size == 1 && ranges[0] == 0L..0xffff_ffffL
+
+    // Compare canonical coverage across UIDs without putting route tables in Binder parcels.
+    fun fingerprint(): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val pair = ByteBuffer.allocate(8)
+        for (range in ranges) {
+            pair.clear()
+            digest.update(pair.putInt(range.first.toInt()).putInt(range.last.toInt()).array())
+        }
+        return digest.digest()
+    }
 
     // Only immutable packet bytes enter the relay. Never create a socket for
     // a hole in a split route table, even if the OS has a physical default.

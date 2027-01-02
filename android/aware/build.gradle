@@ -20,12 +20,13 @@ android {
         applicationId 'io.github.gys0821.wgni'
         minSdk 30
         targetSdk 35
-        versionCode 34
+        versionCode 42
         versionName '0.7.0'
         // Build availability only. Both sharing consent and app selection
         // still default to off, including on upgrade from 0.6.2.
         buildConfigField 'boolean', 'APP_ROUTES', (!routeProbe).toString()
     }
+    sourceSets.main.java.srcDir '../relay-api/java'
     if (preview != null) {
         if (!(preview ==~ /[a-z][a-z0-9]{0,31}/)) {
             throw new GradleException('Invalid WGNI preview identifier')
@@ -49,9 +50,12 @@ android {
         // Both package.sh (debug) and a release-key build need the adapter.
         // Keep the WGNI Routes test label out of ordinary APKs.
         sourceSets.main.java.srcDir 'src/appRoutes/java'
+        sourceSets.main.java.srcDir '../relay-common/java'
         sourceSets.debug.manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
         sourceSets.release.manifest.srcFile 'src/appRoutes/AndroidManifest.xml'
         sourceSets.test.java.srcDir 'src/testAppRoutes/java'
+        // Exercise both ends of the channel without packaging the server in Aware.
+        sourceSets.test.java.srcDir '../relay-common/host'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

@@ -32,6 +32,10 @@ internal class RelayMux(
 ) : Closeable {
     private companion object {
         const val LIMIT = 64
+        // Keep normal PAUSE/RESUME thresholds. An Aware helper can have a
+        // batch in its output queue and another in the socket pair already.
+        const val IPC_TCP_LIMIT = LIMIT + 2 * LIMIT
+        const val IPC_DNS_RESERVE = 8
         const val TCP_RESERVE = 8
         const val MIXED_HIGH = 56
         const val MIXED_LOW = 48
@@ -48,12 +52,17 @@ internal class RelayMux(
     ) {
         val started = System.nanoTime()
         var charge: CodedRouteWriter.Charge? = null
+        var reservedDns = false
     }
 
     private class Slot(val grant: RouteGrant, val classic: Boolean, val coded: CodedRouteWriter?) {
         // DNS hints are local to one authenticated route and attempt. Reset
         // under the slot lock at every withdrawal before opening a new epoch.
-        val queries = if (coded != null) CodedDnsQueries { System.nanoTime() / 1_000_000L } else null
+        val queries = if (coded != null || (!classic && grant.id == 1))
+            CodedDnsQueries { System.nanoTime() / 1_000_000L } else null
+        val buffered get() = !classic && grant.id == 1 &&
+            (active as? FlowControlledRoute)?.bufferedTcpReplies == true
+        var reservedDns = 0
         @Volatile var active: RouteConnector? = null
         var watch: Closeable? = null
         @Volatile var revision = 0L
@@ -82,6 +91,7 @@ internal class RelayMux(
                 if (coded != null) coded.release(checkNotNull(it.charge))
             }
             replies.clear()
+            reservedDns = 0
             inFlight = 0
             bytes = 0
             tcpPackets = 0
@@ -98,6 +108,7 @@ internal class RelayMux(
             val item = replies.getOrNull(index) ?: return null
             if (item.bytes.size + RouteFrameCodec.HEADER > room) return null
             replies.removeAt(index)
+            if (item.reservedDns) reservedDns--
             if (coded != null) coded.release(checkNotNull(item.charge))
             bytes -= cost(item)
             if (item.key.protocol == 6) {
@@ -300,7 +311,8 @@ internal class RelayMux(
         }
         try {
             if (slot.queries != null && key.protocol == 17 && key.remotePort == 53) slot.lock.withLock {
-                if (slot.active === connector) slot.queries.observe(data, data.size)
+                if (slot.active === connector && (coded != null || slot.buffered))
+                    slot.queries.observe(data, data.size)
             }
             // Register before handoff, including for synchronous replies.
             if (closed || slot.active !== connector || !connector.trySend(OwnedPacket(data))) {
@@ -338,9 +350,22 @@ internal class RelayMux(
     }
 
     private fun enqueue(slot: Slot, item: Reply, meter: PacketMetrics): Boolean = slot.lock.withLock {
+        // A single queue owns ordering, expiry and withdrawal. Only allow
+        // the extra TCP slots after asking the helper to pause. Match DNS
+        // to a request once, so arbitrary UDP cannot occupy the reserve.
+        val dns = item.key.protocol == 17 && item.key.remotePort == 53 &&
+            current(slot, item) && slot.queries?.consume(item.bytes, item.bytes.size) == true
+        val buffered = slot.paused && slot.buffered
+        item.reservedDns = buffered && dns && slot.replies.size >= MIXED_LOW &&
+            slot.reservedDns < IPC_DNS_RESERVE
+        val limit = when {
+            item.reservedDns -> IPC_TCP_LIMIT + IPC_DNS_RESERVE
+            buffered && item.key.protocol == 6 -> IPC_TCP_LIMIT + slot.reservedDns
+            else -> LIMIT
+        }
         // Only the dedicated Rust reader may wait. Rust has already advanced
         // its TCP sequence, so it must not skip a byte on a transient stall.
-        while (slot.replies.size == LIMIT && current(slot, item)) {
+        while (slot.replies.size >= limit && current(slot, item)) {
             if (slot.grant.id != 0 || item.key.protocol != 6) {
                 overflow(meter, slot.replies.size)
                 return false
@@ -360,10 +385,9 @@ internal class RelayMux(
         // UDP sockets remain readable while TCP is paused. Leave room for
         // recovery instead of letting datagrams refill every drained slot.
         val high = coded?.high ?: classicHigh
-        val kind = coded?.kind(item.bytes, item.bytes.size, item.key.protocol == 17 &&
-            slot.queries?.consume(item.bytes, item.bytes.size) == true)
+        val kind = coded?.kind(item.bytes, item.bytes.size, dns)
         if (slot.paused && item.key.protocol == 17 && kind != CodedRouteWriter.Kind.DNS &&
-            !slot.canRefill(item, high)) {
+            !item.reservedDns && !slot.canRefill(item, high)) {
             overflow(meter, slot.replies.size)
             return false
         }
@@ -393,6 +417,7 @@ internal class RelayMux(
             slot.tcpPackets++
             slot.tcpBytes += item.bytes.size
         }
+        if (item.reservedDns) slot.reservedDns++
         slot.replies.addLast(item)
         slot.bytes += slot.cost(item)
         meter.queued(slot.replies.size)

@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+
+def preview = providers.gradleProperty('wgniPreview').orNull
+if (preview != null && !(preview ==~ /[a-z][a-z0-9]{0,31}/)) {
+    throw new GradleException('Invalid WGNI preview identifier')
+}
+// One helper and one signature permission per client, including isolated previews.
+def clientId = 'io.github.gys0821.wgni' + (preview == null ? '' : '.preview.' + preview)
+
+android {
+    namespace 'io.github.gys0821.wgni.helper'
+    compileSdk 35
+    buildFeatures {
+        buildConfig true
+    }
+    defaultConfig {
+        applicationId "${clientId}.helper"
+        minSdk 30
+        targetSdk 35
+        versionCode 9
+        versionName '1.0'
+        manifestPlaceholders = [relayClient: clientId]
+        buildConfigField 'String', 'CLIENT', '"' + clientId + '"'
+    }
+    if (preview != null) {
+        buildTypes.debug {
+            debuggable false
+        }
+    }
+    bundle { language { enableSplit = false } }
+    sourceSets.main.java.srcDir '../relay-api/java'
+    sourceSets.main.java.srcDir '../relay-common/java'
+    sourceSets.main.java.srcDir '../relay-common/host'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.includeAndroidResources = true
+    }
+}
+
+if (preview != null) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) {
+        it.enable = false
+    }
+}
+
+dependencies {
+    implementation project(':relay-java')
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}

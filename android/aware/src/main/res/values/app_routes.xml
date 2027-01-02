@@ -5,7 +5,7 @@
     <string name="app_routes_confirm">Allow B to use the current VPN? Check the VPN app and server on A before sharing.</string>
     <string name="app_routes_auto_reapprove">Automatically reapprove during this session</string>
     <string name="app_routes_auto_warning">If Android hides the VPN app’s identity, a different VPN covering the same IPv4 addresses could also be approved.</string>
-    <string name="app_routes_no_vpn">No active VPN detected. Only the regular connection is available. To unblock selected apps, connect the VPN and approve it in Diagnostics on A.</string>
+    <string name="app_routes_no_vpn">No active VPN detected. Only the regular connection is available. To unblock selected apps, connect the VPN on A and approve it in Settings → Per-app VPN.</string>
     <string name="app_routes_wait_vpn">Selected apps on B are blocked. On A, connect a VPN that includes this WGNI app.</string>
     <string name="app_routes_restored_vpn">The previous VPN is available again. Selected apps on B are blocked until you approve it again.</string>
     <string name="app_routes_new_vpn">A new VPN is available. Selected apps on B are blocked until you approve it.</string>

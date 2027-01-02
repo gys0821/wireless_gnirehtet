@@ -27,7 +27,9 @@ internal class RoutingApplication : Application(), AppRoutePlatform {
     override fun ownerLookup(): SocketOwner = cm::getConnectionOwnerUid
     override fun registry(confirmedNetwork: Long, autoReapprove: Boolean,
                           event: (VpnRouteEvent) -> Unit): RouteRegistry {
-        val vpn = VpnEgressMonitor(cm, confirmedNetwork, event, autoReapprove)
+        // A sharing window keeps its original backend, even through radio handovers.
+        val helper = if (AppRouteStore(this).separateRelay()) RelayBinding(this) else null
+        val vpn = VpnEgressMonitor(cm, confirmedNetwork, event, autoReapprove, helper)
         return RouteRegistry(listOf(vpn), vpn::diagnostics, vpn)
     }
 }
@@ -37,7 +39,8 @@ internal class RoutingApplication : Application(), AppRoutePlatform {
 internal class VpnEgressMonitor(
     private val cm: ConnectivityManager, handle: Long,
     private val event: (VpnRouteEvent) -> Unit = {},
-    autoReapprove: Boolean = false
+    autoReapprove: Boolean = false,
+    private val helper: RelayDialer? = null
 ) : RouteSource, VpnReapproval {
     override val grant = RouteGrant(APP_VPN_KEY, 1, 3)
     private data class Scope(val routes: VpnIpv4Routes, val ownerUid: Int)
@@ -55,7 +58,7 @@ internal class VpnEgressMonitor(
     }
 
     private val observers = mutableSetOf<Watch>()
-    private val active = mutableSetOf<AndroidVpnConnector>()
+    private val active = mutableSetOf<VpnConnector>()
     private val outside = AtomicLong()
     private var retiredCapacityDrops = 0L
     private var registered = false
@@ -89,7 +92,7 @@ internal class VpnEgressMonitor(
             active.isEmpty() -> "WAIT_RECEIVER"
             else -> "SOCKETS_OK"
         }
-        val summary = "A · VPN CHECK · $status"
+        val summary = "A · VPN CHECK · $status" + if (helper != null) " · WGNI Relay" else ""
         val ranges = lastRoutes ?: return summary
         val scope = if (ranges.full) "FULL" else "PARTIAL"
         val drops = capacityDrops()
@@ -398,16 +401,30 @@ internal class VpnEgressMonitor(
         val permitted = { lease === owner && attemptActive() }
         check(permitted() && ref.id == grant.id && ref.epoch in 1..0xffff_ffffL)
         val bindError = AtomicReference<VpnBlockReason?>()
+        var channel: RelayStream? = null
+        fun cause(fallback: VpnBlockReason) =
+            channel?.failure?.blockReason() ?: bindError.get() ?: fallback
+        val retired: (VpnConnector, Boolean) -> Unit = { old, broken ->
+            val reason = if (helper == null) VpnBlockReason.RELAY_FAILURE else VpnBlockReason.HELPER_LOST
+            if (broken && fail(permitted, cause(reason))) failed()
+            synchronized(this) {
+                if (active.remove(old)) retiredCapacityDrops += old.capacityDrops
+            }
+        }
         val connector = try {
-            AndroidVpnConnector(ref, owner.vpn, owner.scope.routes, outside, permitted,
-                bindError::set, reply) { retired, broken ->
-                if (broken && fail(permitted, bindError.get() ?: VpnBlockReason.RELAY_FAILURE)) failed()
-                synchronized(this) {
-                    if (active.remove(retired)) retiredCapacityDrops += retired.capacityDrops
-                }
+            if (helper == null) AndroidVpnConnector(ref, owner.vpn, owner.scope.routes, outside, permitted,
+                bindError::set, reply, retired)
+            else {
+                bindError.set(VpnBlockReason.HELPER_OPEN)
+                val pipe = helper.open(owner.vpn.networkHandle, owner.scope.routes.fingerprint(),
+                    reply is ClassicReplies, permitted)
+                channel = pipe
+                RemoteVpnConnector(ref, owner.scope.routes, outside, permitted, reply, retired, pipe)
+                    .also { it.start() }
+                    .also { bindError.set(null) }
             }
         } catch (e: Exception) {
-            fail(permitted, bindError.get() ?: VpnBlockReason.OPEN_CONNECTOR)
+            fail(permitted, cause(VpnBlockReason.OPEN_CONNECTOR))
             throw e
         }
         synchronized(this) {
@@ -435,6 +452,25 @@ internal class VpnEgressMonitor(
     }
 }
 
+private fun RelayFailure.blockReason() = when (this) {
+    RelayFailure.DEFAULT_CHANGED -> VpnBlockReason.HELPER_DEFAULT_CHANGED
+    RelayFailure.CAPABILITIES -> VpnBlockReason.HELPER_CAPABILITIES
+    RelayFailure.ROUTES -> VpnBlockReason.HELPER_ROUTES
+    RelayFailure.BLOCKED -> VpnBlockReason.HELPER_BLOCKED
+    RelayFailure.NETWORK_LOST -> VpnBlockReason.HELPER_NETWORK_LOST
+    RelayFailure.BIND_TCP -> VpnBlockReason.HELPER_BIND_TCP
+    RelayFailure.BIND_UDP -> VpnBlockReason.HELPER_BIND_UDP
+    RelayFailure.ENGINE -> VpnBlockReason.HELPER_ENGINE
+    RelayFailure.CHANNEL -> VpnBlockReason.HELPER_CHANNEL
+    RelayFailure.SERVICE -> VpnBlockReason.HELPER_SERVICE
+    RelayFailure.CONTROL -> VpnBlockReason.HELPER_CONTROL
+}
+
+internal interface VpnConnector : RouteConnector, FlowControlledRoute {
+    val closed: Boolean
+    val capacityDrops: Long
+}
+
 private class AndroidVpnConnector(
     override val ref: RouteRef,
     network: Network,
@@ -443,10 +479,10 @@ private class AndroidVpnConnector(
     private val permitted: () -> Boolean,
     private val bindFailed: (VpnBlockReason) -> Unit,
     reply: (ByteArray) -> Unit,
-    private val retired: (AndroidVpnConnector, Boolean) -> Unit
-) : RouteConnector, FlowControlledRoute {
+    private val retired: (VpnConnector, Boolean) -> Unit
+) : VpnConnector {
     private val stopped = AtomicBoolean()
-    val closed get() = stopped.get()
+    override val closed get() = stopped.get()
 
     private val binder = object : VpnRelay.Binder {
         override fun valid() = !closed && permitted()
@@ -483,7 +519,7 @@ private class AndroidVpnConnector(
     private val relay = vpnRelay(binder, reply) {
         if (stopped.compareAndSet(false, true)) retired(this, true)
     }
-    val capacityDrops get() = relay.capacityDrops()
+    override val capacityDrops get() = relay.capacityDrops()
 
     override fun setReadPaused(paused: Boolean) {
         if (!closed) relay.setReadPaused(paused)

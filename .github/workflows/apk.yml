@@ -12,9 +12,15 @@ jobs:
       - name: Build and check the isolated preview
         run: |
           PREVIEW="r${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
-          bash gradlew -PwgniPreview="$PREVIEW" :relay-java:test :aware:testDebugUnitTest :aware:assembleDebug
-          python3 scripts/check_apk.py --preview "$PREVIEW" android/aware/build/outputs/apk/debug/aware-debug.apk
+          bash gradlew -PwgniPreview="$PREVIEW" :relay-java:test :aware:testDebugUnitTest :aware:assembleDebug \
+              :relay-app:testDebugUnitTest :relay-app:assembleDebug
+          mkdir -p "$RUNNER_TEMP/wgni-pair"
+          cp android/aware/build/outputs/apk/debug/aware-debug.apk \
+              android/relay-app/build/outputs/apk/debug/relay-app-debug.apk "$RUNNER_TEMP/wgni-pair/"
+          python3 scripts/check_apk.py --preview "$PREVIEW" "$RUNNER_TEMP/wgni-pair/aware-debug.apk" \
+              --relay-apk "$RUNNER_TEMP/wgni-pair/relay-app-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: wgni-aware-apk
-          path: android/aware/build/outputs/apk/debug/aware-debug.apk
+          path: ${{ runner.temp }}/wgni-pair/*.apk
+          if-no-files-found: error

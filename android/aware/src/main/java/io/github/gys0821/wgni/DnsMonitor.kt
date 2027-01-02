@@ -30,8 +30,11 @@ internal class DnsMonitor(
         const val LIMIT = 128
     }
 
-    private class Request(val start: Long, var warned: Boolean = false, var sentAt: Long? = null)
-    private val addresses = servers.map { it.address }
+    private class Request(val start: Long, var sending: Boolean = false, var warned: Boolean = false, var sentAt: Long? = null)
+    private val addresses = servers.mapNotNull {
+        val bytes = it.address
+        if (bytes.size == 4) bytes.ipv4(0) else null
+    }.toIntArray()
     private val requests = mutableMapOf<Long, Request>()
     private var slow = 0
     private var errors = 0
@@ -44,7 +47,11 @@ internal class DnsMonitor(
     private var replyMs: Long? = null
     private var tunDrops = 0L
     private var delayed = false
-    private var needsAnswer = false
+    // A warning can outlive the request that raised it. Retiring a socket
+    // cancels only that socket's warning, including after request expiry.
+    private val unanswered = mutableSetOf<Long>()
+    private var overflow = false
+    private var retirements = 0L
     private var recoverAt: Long? = null
     private var closed = false
     private var deadline = Long.MAX_VALUE
@@ -60,16 +67,14 @@ internal class DnsMonitor(
     }
 
     private fun ByteArray.word(i: Int) = (this[i].toInt() and 255) * 256 + (this[i + 1].toInt() and 255)
+    private fun ByteArray.ipv4(i: Int) = (word(i) shl 16) or word(i + 2)
 
     // Both directions reuse their packet buffers. Filter before taking the lock.
     private fun key(packet: ByteArray, size: Int, reply: Boolean): Long? {
         if (size !in 40..packet.size || packet[0] != 0x45.toByte() || packet[9] != 17.toByte()) return null
         if (packet.word(if (reply) 20 else 22) != 53 || (packet[30] < 0) != reply) return null
         if (packet.word(24) != size - 20 || packet.word(6) and 0x3fff != 0) return null
-        val ip = if (reply) 12 else 16
-        val server = addresses.indexOfFirst { addr ->
-            addr.size == 4 && addr.indices.all { packet[ip + it] == addr[it] }
-        }
+        val server = addresses.indexOf(packet.ipv4(if (reply) 12 else 16))
         if (server < 0) return null
         val client = packet.word(if (reply) 22 else 20)
         return (server.toLong() shl 32) or (client.toLong() shl 16) or packet.word(28).toLong()
@@ -78,6 +83,68 @@ internal class DnsMonitor(
     fun observe(packet: ByteArray, size: Int, reply: Boolean) {
         val key = key(packet, size, reply) ?: return
         track(key, if (reply) packet[31].toInt() and 15 else null)
+    }
+
+    // The classifier may call retired() while it holds its flow locks.
+    // Never call back into it under this monitor, or let an earlier check
+    // recreate a pending query after a concurrent retirement.
+    // A response can race output, but a packet rejected at the final
+    // ownership check has no response to wait for. Only arm the timeout
+    // after a successful write. Retries never own the original request.
+    fun stageRouted(packet: ByteArray, size: Int, current: () -> Boolean): ((Boolean) -> Unit)? {
+        val key = key(packet, size, reply = false) ?: return null
+        val before = synchronized(this) {
+            if (closed) return null
+            retirements
+        }
+        if (!current()) return null
+        val request = synchronized(this) {
+            if (closed || before != retirements || requests.size == LIMIT || key in requests) return null
+            Request(SystemClock.elapsedRealtime(), sending = true).also { requests[key] = it }
+        }
+        return { sent ->
+            synchronized(this) {
+                // A reply, retirement or close may already have consumed it.
+                if (requests[key] === request) {
+                    if (!sent) requests.remove(key)
+                    else {
+                        request.sending = false
+                        schedule(request.start + SLOW_MS, SystemClock.elapsedRealtime())
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized fun retired(key: FlowKey) {
+        if (closed || key.protocol != 17 || key.remotePort != 53) return
+        val server = addresses.indexOf(key.remoteIp)
+        if (server < 0) return
+        retirements++
+        val socket = (server.toLong() shl 16) or key.localPort.toLong()
+        val removed = requests.keys.removeAll { it ushr 16 == socket }
+        val warned = unanswered.remove(socket)
+        if (delayed && (removed || warned)) {
+            val now = SystemClock.elapsedRealtime()
+            schedule(now, now)
+        }
+    }
+
+    // Retain at most one window of socket identities. Beyond it only an
+    // actual matched answer can clear the extra warnings.
+    private fun needAnswer(key: Long) {
+        val socket = key ushr 16
+        if (unanswered.size < LIMIT) unanswered.add(socket)
+        else if (socket !in unanswered) overflow = true
+    }
+
+    // Checking for a retry must not consume an answer before TUN accepts it.
+    fun pendingReply(packet: ByteArray): Boolean {
+        val key = key(packet, packet.size, reply = true) ?: return false
+        synchronized(this) {
+            val request = requests[key] ?: return false
+            return SystemClock.elapsedRealtime() - request.start < EXPIRE_MS
+        }
     }
 
     // A reply may race the local write completion. Never re-create a request
@@ -107,7 +174,7 @@ internal class DnsMonitor(
             val now = SystemClock.elapsedRealtime()
             if (!request.warned && now - request.start >= SLOW_MS) slow++
             if (delayed && request.warned) {
-                if (dropped) needsAnswer = true
+                if (dropped) needAnswer(key)
                 schedule(now, now)
             }
         }
@@ -145,9 +212,10 @@ internal class DnsMonitor(
         if (rcode != 0 && rcode != 3) {
             errors++
             lastError = rcode
-            if (request.warned) needsAnswer = true
+            if (request.warned) needAnswer(key)
         } else if (delayed) {
-            needsAnswer = false
+            unanswered.clear()
+            overflow = false
             if (recoverAt == null) schedule(now, now)
         }
     }
@@ -167,14 +235,15 @@ internal class DnsMonitor(
             val now = SystemClock.elapsedRealtime()
             var nextCheck = Long.MAX_VALUE
             var overdue = false
-            val iterator = requests.values.iterator()
+            val iterator = requests.entries.iterator()
             while (iterator.hasNext()) {
-                val request = iterator.next()
+                val (key, request) = iterator.next()
+                if (request.sending) continue
                 val age = now - request.start
                 if (!request.warned && age >= SLOW_MS) {
                     slow++
                     request.warned = true
-                    needsAnswer = true
+                    needAnswer(key)
                 }
                 if (age >= EXPIRE_MS) {
                     iterator.remove()
@@ -186,7 +255,7 @@ internal class DnsMonitor(
             }
             // Expiry alone never indicates recovery. Require a matched answer
             // and wait for other overdue requests to finish or age out.
-            var next = overdue || needsAnswer
+            var next = overdue || unanswered.isNotEmpty() || overflow
             if (coded && delayed && !next) {
                 // A burst of replies crossing eight seconds in succession
                 // should yield one warning. Fast replies don't extend the wait.
@@ -208,6 +277,7 @@ internal class DnsMonitor(
     @Synchronized fun close() {
         closed = true
         requests.clear()
+        unanswered.clear()
         main.removeCallbacks(timeout)
     }
 }

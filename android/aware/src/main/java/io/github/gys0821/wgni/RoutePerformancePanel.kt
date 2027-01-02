@@ -6,7 +6,7 @@ import android.widget.TextView
 
 // Only render the extended readout on demand. The samples contain no socket,
 // app or network identity and do not hold a reference to a transfer.
-internal class RoutePerformancePanel(private val screen: DiagnosticsActivity) {
+internal class RoutePerformancePanel(private val screen: VpnSettingsActivity) {
     private val toggle = screen.findViewById<Button>(R.id.route_performance)
     private val details = screen.findViewById<TextView>(R.id.route_performance_details)
     private var current: PerformanceSample? = null

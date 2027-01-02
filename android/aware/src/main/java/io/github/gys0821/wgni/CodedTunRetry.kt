@@ -43,6 +43,14 @@ internal class CodedTunRetry(
         return true
     }
 
+    // A retired socket has no further data to retransmit its reset. Allow
+    // one short EAGAIN retry from the classifier writer, sharing the budget.
+    fun retryReset(write: () -> Boolean?): Boolean? {
+        if (ended()) return null
+        if (!pause(clock(), 1L)) return false
+        return if (ended()) null else write()
+    }
+
     // Routed DNS shares the existing wait budget. The reply worker must
     // re-check the current socket owner and perform the nonblocking write
     // inside its original policy / route / binding barrier after each wait.

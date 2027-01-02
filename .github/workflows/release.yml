@@ -66,7 +66,7 @@ jobs:
             cargo-${{ runner.os }}-
 
       - name: Run VPN relay tests, Android unit tests and lint
-        run: ./gradlew :relay-java:test :aware:testDebugUnitTest :aware:lintDebug
+        run: ./gradlew :relay-java:test :aware:testDebugUnitTest :aware:lintDebug :relay-app:testDebugUnitTest :relay-app:lintDebug
 
       - name: Run host relay tests
         run: bash tests/host/run.sh
@@ -79,6 +79,7 @@ jobs:
           (cd dist && sha256sum -c "SHA256SUMS-$VERSION")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "apk=dist/WGNI-Aware-${VERSION}-debug.apk" >> "$GITHUB_OUTPUT"
+          echo "helper=dist/WGNI-Relay-${VERSION}-debug.apk" >> "$GITHUB_OUTPUT"
           echo "zip=dist/wgni-aware-${VERSION}.zip" >> "$GITHUB_OUTPUT"
           echo "sums=dist/SHA256SUMS-${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -88,6 +89,7 @@ jobs:
           name: wgni-aware-release-${{ steps.package.outputs.version }}
           path: |
             ${{ steps.package.outputs.apk }}
+            ${{ steps.package.outputs.helper }}
             ${{ steps.package.outputs.zip }}
             ${{ steps.package.outputs.sums }}
           if-no-files-found: error
@@ -128,17 +130,20 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           cat <<EOF > release-notes.md
-          **Debug build.** This APK uses the runner's test key. It cannot update a release-signed installation.
+          **Debug build.** Both APKs use the runner's test key. They cannot update a release-signed installation.
           Keep the installed app and use an APK signed with the original release key to preserve your settings.
 
           Per-app VPN is off by default. To use it, install this version on both devices and select Wi-Fi Aware on both.
           In the VPN app on A, include WGNI Aware and exclude Termux. Select the apps to route over the VPN on B.
+          For separate data usage reporting, install WGNI Relay on A, include it in the same VPN,
+          and enable **Separate VPN data usage** in WGNI Aware on A.
 
           ## Release Assets
 
           - \`WGNI-Aware-${VERSION}-debug.apk\` — Android APK to install on both Provider (A) and Receiver (B)
-          - \`wgni-aware-${VERSION}.zip\` — Full bundle including ARM64 Termux relay (\`gnirehtet\`), APK, scripts, docs, and licenses
-          - \`SHA256SUMS-${VERSION}\` — SHA-256 checksums for verifying the APK and ZIP
+          - \`WGNI-Relay-${VERSION}-debug.apk\` — Optional relay for Provider (A) only
+          - \`wgni-aware-${VERSION}.zip\` — Full bundle including ARM64 Termux relay (\`gnirehtet\`), both APKs, scripts, docs, and licenses
+          - \`SHA256SUMS-${VERSION}\` — SHA-256 checksums for verifying both APKs and the ZIP
 
           ### Verify checksums
 
@@ -159,6 +164,7 @@ jobs:
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           DRAFT: ${{ steps.meta.outputs.draft }}
           APK: ${{ steps.package.outputs.apk }}
+          HELPER: ${{ steps.package.outputs.helper }}
           ZIP: ${{ steps.package.outputs.zip }}
           SUMS: ${{ steps.package.outputs.sums }}
         run: |
@@ -168,12 +174,13 @@ jobs:
             assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
             while IFS= read -r asset; do
               if [[ ( "$asset" == *.apk && "$asset" != *-debug.apk ) ||
-                    "$asset" == "${APK##*/}" || "$asset" == "${ZIP##*/}" || "$asset" == "${SUMS##*/}" ]]; then
+                    "$asset" == "${APK##*/}" || "$asset" == "${HELPER##*/}" ||
+                    "$asset" == "${ZIP##*/}" || "$asset" == "${SUMS##*/}" ]]; then
                 echo "::error::Release already contains an APK or a conflicting asset. Files and notes were left untouched."
                 exit 1
               fi
             done <<< "$assets"
-            gh release upload "$TAG" "$APK" "$ZIP" "$SUMS"
+            gh release upload "$TAG" "$APK" "$HELPER" "$ZIP" "$SUMS"
             EDIT_ARGS=(--title "$TITLE" --notes-file release-notes.md)
             if [[ "$PRERELEASE" == "true" ]]; then
               EDIT_ARGS+=(--prerelease)
@@ -199,5 +206,5 @@ jobs:
             if [[ "$DRAFT" == "true" ]]; then
               CREATE_ARGS+=(--draft)
             fi
-            gh release create "$TAG" "$APK" "$ZIP" "$SUMS" "${CREATE_ARGS[@]}"
+            gh release create "$TAG" "$APK" "$HELPER" "$ZIP" "$SUMS" "${CREATE_ARGS[@]}"
           fi

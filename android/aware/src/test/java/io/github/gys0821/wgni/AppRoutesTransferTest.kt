@@ -318,6 +318,16 @@ class AppRoutesTransferTest {
             selected(path, 32001, tcp = true)
             assertTrue(peer.updateReceiverPolicy(RoutePolicy(mapOf(10103 to APP_VPN_KEY))))
             assertFalse(receiver.policy.usable)
+            // Release both endpoints without moving any application data
+            // onto Direct. The client can now initiate a fresh connection.
+            val clientReset = tun.incoming.next()
+            val relayReset = path.incoming.next()
+            assertEquals(FlowKey.parse(packet(32001, true), 40), FlowKey.parse(clientReset, 40, reply = true))
+            assertEquals(FlowKey.parse(packet(32001, true), 40), FlowKey.parse(relayReset, 40))
+            assertEquals(4, clientReset[33].toInt())
+            assertEquals(4, relayReset[33].toInt())
+            assertEquals(201, ByteBuffer.wrap(clientReset).getInt(24))
+            assertEquals(101, ByteBuffer.wrap(relayReset).getInt(24))
             fun ack(port: Int) = packet(port, tcp = true).apply {
                 ByteBuffer.wrap(this).putInt(24, 101).putInt(28, 201).put(33, 0x10)
             }
@@ -380,6 +390,13 @@ class AppRoutesTransferTest {
             checkNotNull(vpn.change)(false)
             assertFalse(readiness.next())
             assertTrue(first.closed)
+            // Only the retired VPN TCP socket gets a local reset. It
+            // must not leak to Direct or the old provider connector.
+            val reset = tun.incoming.next()
+            assertEquals(FlowKey.parse(packet(32003, true), 40),
+                FlowKey.parse(reset, reset.size, reply = true))
+            assertEquals(4, reset[33].toInt())
+            assertEquals(201, ByteBuffer.wrap(reset).getInt(24))
             first.reply(packet(32002, reply = true))
             tun.send(packet(32002))
             tun.send(packet(32004, tcp = true))

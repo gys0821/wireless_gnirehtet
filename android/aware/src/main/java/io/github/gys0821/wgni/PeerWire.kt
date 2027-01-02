@@ -377,14 +377,24 @@ internal class PeerWire(
 
     // A stale packet (-1) is distinct from a closed sender (0). Count only
     // IPv4 bytes on success, as in the original wire format.
-    fun writeRouted(buf: ByteArray, n: Int, ref: RouteRef, stillCurrent: () -> Boolean = { true }): Int {
+    fun writeRouted(
+        buf: ByteArray, n: Int, ref: RouteRef, dns: DnsMonitor? = null, stillCurrent: () -> Boolean = { true }
+    ): Int {
         if (codec == null) throw IOException("Unexpected route data")
         validate(buf, n)
         writeLock.withLock {
             if (state != State.OPEN) return 0
-            if (!stillCurrent() || !codec.permits(ref, buf)) return -1
-            codec.writeData(output, buf, n, ref)
-            return n
+            if (!codec.permits(ref, buf)) return -1
+            val finish = dns?.stageRouted(buf, n, stillCurrent)
+            var sent = false
+            try {
+                if (!stillCurrent()) return -1
+                codec.writeData(output, buf, n, ref)
+                sent = true
+                return n
+            } finally {
+                finish?.invoke(sent)
+            }
         }
     }
 

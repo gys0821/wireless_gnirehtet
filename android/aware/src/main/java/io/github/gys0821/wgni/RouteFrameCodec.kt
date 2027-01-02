@@ -94,9 +94,6 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
     fun writeBatch(output: DataOutputStream, batch: List<RoutedWrite>, dns: DnsMonitor?, active: () -> Boolean) {
         for (item in batch) {
             item.included = item.current() && permits(item.ref, item.bytes)
-            // Replies can race the write. Observe outgoing queries before
-            // commit and keep potentially blocking diagnostics out of it.
-            if (item.included) dns?.observe(item.bytes, item.bytes.size, reply = false)
         }
         // A later member's validation can race a change to an earlier one.
         // No owner lookup or I/O in this pass. Check the shared approval
@@ -112,7 +109,22 @@ internal class RouteFrameCodec(private val routes: RouteTable) {
             outgoing.put(item.bytes)
         }
         if (outgoing.position() == 0 || !active()) return
-        output.write(outgoing.array(), 0, outgoing.position())
+        var pending: MutableList<(Boolean) -> Unit>? = null
+        var sent = false
+        try {
+            if (dns != null) {
+                for (item in batch) if (item.included) {
+                    val finish = dns.stageRouted(item.bytes, item.bytes.size, item.current) ?: continue
+                    if (pending == null) pending = ArrayList()
+                    pending.add(finish)
+                }
+                if (!active()) return
+            }
+            output.write(outgoing.array(), 0, outgoing.position())
+            sent = true
+        } finally {
+            pending?.forEach { it(sent) }
+        }
         // A failed or partial output must never acknowledge any member.
         for (item in batch) item.sent = item.included
     }

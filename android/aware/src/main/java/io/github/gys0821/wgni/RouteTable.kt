@@ -12,11 +12,11 @@ internal fun RouteGrant.supports(protocol: Int) = when (protocol) {
 }
 
 // One immutable grant set per attempt. A grant alone never makes a route ready.
-internal class RouteTable(grants: List<RouteGrant>) {
+internal class RouteTable(grants: List<RouteGrant>, dns: DnsMonitor? = null) {
     val grants: List<RouteGrant> = Collections.unmodifiableList(ArrayList(grants))
     init { RouteHandshake.checkGrants(this.grants) }
     val metrics = RouteMetrics()
-    val flows = RouteFlows(this.grants, metrics)
+    val flows = RouteFlows(this.grants, metrics, dns)
 
     private class Entry(val grant: RouteGrant) {
         var current: RouteRef? = null

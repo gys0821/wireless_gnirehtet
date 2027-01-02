@@ -30,7 +30,7 @@ internal class DnsDialog(private val activity: Activity, private val options: Sh
     }
 
     fun edit() {
-        if (Link.provider != null || current != null) return
+        if (!Link.canEditAppRoutes || current != null) return
         val saved = DnsSettings.load(options)
         val view = activity.layoutInflater.inflate(R.layout.dns_editor, null, false) as ScrollView
         val group = view.findViewById<RadioGroup>(R.id.dns_preset)
@@ -71,7 +71,7 @@ internal class DnsDialog(private val activity: Activity, private val options: Sh
         dialog.setOnDismissListener { if (current === dialog) current = null }
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (Link.provider != null) return@setOnClickListener
+            if (!Link.canEditAppRoutes) return@setOnClickListener
             val preset = choices[group.checkedRadioButtonId] ?: return@setOnClickListener
             val settings = DnsSettings(preset, primary.text.toString().trim(), secondary.text.toString().trim())
             if (settings.servers() == null) {

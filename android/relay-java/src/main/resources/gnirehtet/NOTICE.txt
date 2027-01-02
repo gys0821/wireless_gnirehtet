@@ -10,3 +10,11 @@ WGNI modifications
   session queue, a callback, and mandatory per-socket network binding.
 - Added connection limits, expiration, TCP retransmission, half-close support
   and packet generation for an IPv4 MTU of 1500. No loopback remapping.
+- Added cancellation notifications for queued Bluetooth Classic responses
+  when the relay runs in a separate Android application.
+- Added a bounded UDP DNS reserve and early cleanup of answered queries.
+- Released canceled socket preparation jobs without waiting for a native bind.
+- Added ACK-driven download windows, fast loss recovery and measured
+  retransmission timers for Wi-Fi Aware VPN sockets.
+- Added zero-window probes to recover lost Wi-Fi Aware TCP window updates.
+- Refresh the TCP acknowledgement and receive window on retransmission.

@@ -14,6 +14,10 @@ internal class RoutePolicy(
 ) {
     private val rules = byUid.toMap()
     private val identities = apps.toMap()
+    // Compare only the packages sharing a UID. Build this index once on
+    // the resolver worker, before an edit visits the live flow table.
+    private val appsByUid = identities.entries.groupBy { it.value.uid }
+        .mapValues { (_, entries) -> entries.toSet() }
     val packages: Set<String> = Collections.unmodifiableSet(identities.keys)
     val requiredKeys: Set<String> = Collections.unmodifiableSet(setOf(APP_DIRECT_KEY) + rules.values)
 
@@ -29,6 +33,9 @@ internal class RoutePolicy(
 
     fun sameIdentity(fresh: RoutePolicy?) = fresh != null &&
         fresh.identities == identities && fresh.rules == rules
+
+    fun sameRoute(uid: Int, next: RoutePolicy) =
+        keyFor(uid) == next.keyFor(uid) && appsByUid[uid] == next.appsByUid[uid]
 
     fun resumeVerified(fresh: RoutePolicy?): Boolean {
         val verified = sameIdentity(fresh)

@@ -453,7 +453,7 @@ internal class Transfer(
         val start = System.nanoTime()
         writingSince = start / 1_000_000L
         try {
-            val count = checkNotNull(wire).writeRouted(data, data.size, ref) { !ended && current() }
+            val count = checkNotNull(wire).writeRouted(data, data.size, ref, dnsMonitor) { !ended && current() }
             if (count <= 0) return false
             sent += count
             routeTable?.let {
@@ -475,7 +475,7 @@ internal class Transfer(
             val approval = source?.currentApproval
             if (source != null && approval == null) return
             checkNotNull(wire).writeClassicBatch(batch, dnsMonitor) {
-                !ended && source?.currentApproval === approval
+                !ended && (source == null || source.currentApproval === approval || source.batchCurrent(batch))
             }
             val elapsed = System.nanoTime() - start
             val table = checkNotNull(routeTable)
@@ -795,7 +795,7 @@ internal class Transfer(
                         (bluetoothTransport ?: Transport.AWARE) !in methods))
                     return fail(Fault.ROUTE_TRANSPORT)
                 routeTable = RouteTable(RouteHandshake.request(peer.input, peer.output,
-                    receiverRoutes.policy.requiredKeys))
+                    receiverRoutes.policy.requiredKeys), dnsMonitor)
             }
             offered
         } else null
@@ -816,6 +816,7 @@ internal class Transfer(
         if (methods.isNotEmpty() && !ended) onOffers(methods.toSet())
         val ready = if (session != null) CountDownLatch(1) else null
         if (ready == null) startWire(peer, false, methods, null)
+        if (tunRetry == null && (bluetoothTransport == null || receiverRoutes != null)) tunRetry = CodedTunRetry({ ended })
         val routing = receiverRoutes?.let { config ->
             // Retain the handshake read timeout through the first Direct
             // advertisement. Do not publish a sender with an empty route
@@ -830,17 +831,15 @@ internal class Transfer(
                 // submit data until A confirms ownership of this attempt.
                 startWire(peer, false, methods, session, deferStart = true)
             }
-            track(FlowClassifier(config, checkNotNull(routeTable), { data, ref, current ->
-                dnsMonitor?.observe(data, data.size, reply = false)
-                writeRouted(data, ref, current)
-            }, ::fail, classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes)).also { classifier = it }
+            track(FlowClassifier(config, checkNotNull(routeTable), ::writeRouted, ::fail,
+                classicBatch = if (peer.classicRoutes) ::writeClassicBatch else null, coded = codedRoutes,
+                resets = PolicyResets(tunRetry, attempt::writeReply))).also { classifier = it }
         }
-        if (tunRetry == null && (bluetoothTransport == null || routing != null)) tunRetry = CodedTunRetry({ ended })
         // Network answers, cached answers and coalesced copies all use the
         // same TUN attempt and retry budget. Only real replies update latency.
         fun deliver(
             packet: ByteArray, size: Int, synthetic: Boolean = false, binding: RouteFlows.Binding? = null
-        ) {
+        ): Boolean {
             if (!attempt.write(packet, size)) {
                 val meter = routeTable?.metrics?.fromPeer(binding?.ref)
                 meter?.tunBusy()
@@ -858,11 +857,12 @@ internal class Transfer(
                         meter?.tunLost()
                         recordDrop(packet)
                     }
-                    return
+                    return false
                 }
             }
             if (synthetic) dnsMonitor?.satisfied(packet, size)
             else dnsMonitor?.observe(packet, size, reply = true)
+            return true
         }
         fun forward(packet: ByteArray, size: Int) {
             if (ended) return
@@ -923,6 +923,8 @@ internal class Transfer(
         }
         val udp = if (routing == null) null else object : UdpReplySink {
             override fun write(packet: ByteArray) = if (ended) null else attempt.writeReply(packet)
+            override fun retryDns(packet: ByteArray, write: () -> Boolean?) =
+                dnsMonitor?.pendingReply(packet) == true && tunRetry?.retryRoutedDns(write) == true
             override fun completed(packet: ByteArray, written: Boolean) {
                 if (ended) return
                 if (written) dnsMonitor?.observe(packet, packet.size, reply = true)
@@ -945,7 +947,7 @@ internal class Transfer(
                     if (!ended) {
                         step = Fault.VPN_WRITE
                         deliver(buf, n, binding = binding)
-                    }
+                    } else false
                 }
                 if (!accepted) filtered.incrementAndGet()
                 continue

@@ -81,6 +81,82 @@ class VpnPressureIntegrationTest {
         }
     }
 
+    @Test fun editingOneUidReleasesItsVpnSocketsAndKeepsAnotherSelectedAppOnline() {
+        val source = Source()
+        val registry = RouteRegistry(listOf(source))
+        val grants = checkNotNull(registry.approve(setOf(APP_DIRECT_KEY, APP_VPN_KEY)))
+        val provider = RouteTable(grants)
+        val receiver = RouteTable(grants)
+        val wire = LinkedBlockingQueue<ByteArray>()
+        val resets = LinkedBlockingQueue<ByteArray>()
+        val route = LinkedBlockingQueue<RouteRef>()
+        val faults = LinkedBlockingQueue<Fault>()
+        val direct = object : RouteConnector {
+            override val ref = RouteRef(0, 1)
+            override fun trySend(packet: OwnedPacket) = error("Unexpected fallback")
+            override fun close() = Unit
+        }
+        val mux = RelayMux(registry, provider, { ref, up ->
+            provider.update(ref, up)
+            receiver.update(ref, up)
+            if (up && ref.id == 1) route.add(ref)
+        }, { bytes, _, current -> current() && wire.offer(bytes) }, { fault, _ -> faults.add(fault) })
+        val sockets = mutableListOf<Socket>()
+        val both = RoutePolicy(mapOf(1 to APP_VPN_KEY, 2 to APP_VPN_KEY))
+        val config = ReceiverRoutes(both, { _, local, _ -> if (local.port in 31001..31063) 1 else 2 },
+            nanoTime = { 0L })
+        try {
+            mux.start(direct)
+            val vpn = checkNotNull(route.poll(3, SECONDS))
+            FlowClassifier(config, receiver, { bytes, ref, current ->
+                check(vpn == ref)
+                current() && run { mux.submit(ref, bytes, bytes.size); true }
+            }, { fault, _ -> faults.add(fault) }, resets = PolicyResets { resets.offer(it) }).use { app ->
+                ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+                    server.soTimeout = 3000
+                    fun send(packet: ByteArray) = app.submit(packet, packet.size)
+                    fun receive(): ByteArray {
+                        val bytes = checkNotNull(wire.poll(3, SECONDS)) { "No reply, faults=$faults" }
+                        assertTrue(app.accepts(bytes, bytes.size, vpn))
+                        return bytes
+                    }
+                    fun open(index: Int) {
+                        val flow = Download(index)
+                        send(flow.request(server.localPort, syn = true))
+                        sockets.add(server.accept())
+                        val reply = ByteBuffer.wrap(receive())
+                        assertEquals(0x12, reply.get(33).toInt())
+                        flow.next = reply.getInt(24) + 1
+                        send(flow.request(server.localPort))
+                    }
+                    for (index in 0..63) open(index)
+                    assertEquals(64, source.relay.tcpCount())
+                    assertTrue(app.updatePolicy(RoutePolicy(mapOf(2 to APP_VPN_KEY))))
+                    val retired = (1..63).map {
+                        val packet = checkNotNull(resets.poll(3, SECONDS))
+                        assertEquals(4, packet[33].toInt())
+                        checkNotNull(FlowKey.parse(packet, packet.size, reply = true)).localPort
+                    }
+                    assertEquals((31001..31063).toSet(), retired.toSet())
+                    val deadline = System.nanoTime() + SECONDS.toNanos(3)
+                    while (source.relay.tcpCount() > 1 && System.nanoTime() < deadline) Thread.sleep(2)
+                    assertEquals(1, source.relay.tcpCount())
+                    sockets.first().getOutputStream().write(77)
+                    assertEquals(77, receive().last().toInt())
+                    open(64)
+                    assertEquals(2, source.relay.tcpCount())
+                    assertEquals(0L, source.relay.capacityDrops())
+                    assertEquals(0L, mux.discarded)
+                    assertTrue(faults.isEmpty())
+                }
+            }
+        } finally {
+            mux.close()
+            registry.close()
+            sockets.forEach { it.close() }
+        }
+    }
+
     @Test fun blockedWriterPausesAndResumesThreeDownloadsWithoutLosingTcpData() = downloads(false)
 
     @Test fun classicHoldsThreeDownloadsPastFirstTimeoutAndResumesWithoutDuplicatingData() = downloads(true)

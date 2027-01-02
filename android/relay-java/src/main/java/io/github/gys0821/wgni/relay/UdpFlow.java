@@ -14,19 +14,68 @@ import java.util.ArrayDeque;
 
 final class UdpFlow extends Flow {
     static final long TIMEOUT_MS = 120_000;
+    static final long ANSWERED_DNS_MS = 5_000;
+    static final int MAX_DNS_IDS = 16;
     private static final int MAX_PENDING = 16;
     private static final int MAX_PAYLOAD = Ipv4.MTU - 28;
     private final DatagramChannel channel;
     private ArrayDeque<ByteBuffer> pending;
 
-    UdpFlow(VpnRelay relay, SelectionKey selection, Ipv4.Key key, long deadline) throws IOException {
+    // Only the selector accesses these. Null means ordinary UDP semantics.
+    private short[] dnsIds;
+    private int outstanding;
+    private boolean answered;
+
+    UdpFlow(VpnRelay relay, SelectionKey selection, Ipv4.Key key, long deadline, boolean dnsPort)
+            throws IOException {
         super(relay, selection, key);
+        if (dnsPort) dnsIds = new short[MAX_DNS_IDS];
         channel = (DatagramChannel) selection.channel();
         InetSocketAddress destination = key.address();
         relay.checkConnect(deadline);
         channel.connect(destination);
         relay.checkValid();
         selection.interestOps(SelectionKey.OP_READ);
+    }
+
+    // Recognize standard queries with one question. A root question is at
+    // least five bytes after the DNS header (name, QTYPE and QCLASS).
+    static int dnsQueryId(ByteBuffer data) {
+        int offset = data.position();
+        if (data.remaining() < 17 || (data.get(offset + 2) & 0xf8) != 0
+                || data.getShort(offset + 4) != 1) return -1;
+        return data.getShort(offset) & 0xffff;
+    }
+
+    private void sentQuery(int queryId) {
+        answered = false;
+        if (queryId < 0) {
+            dnsIds = null;
+            return;
+        }
+        short id = (short) queryId;
+        for (int i = 0; i < outstanding; i++) {
+            if (dnsIds[i] == id) return; // Retransmission.
+        }
+        // Fall back to the normal timeout rather than forget an in-flight ID.
+        if (outstanding == dnsIds.length) dnsIds = null;
+        else dnsIds[outstanding++] = id;
+    }
+
+    private void receivedAnswer(ByteBuffer data) {
+        if (data.remaining() < 12 || (data.get(2) & 0xf8) != 0x80) return;
+        short id = data.getShort(0);
+        for (int i = 0; i < outstanding; i++) {
+            if (dnsIds[i] == id) {
+                dnsIds[i] = dnsIds[--outstanding];
+                answered = outstanding == 0;
+                return;
+            }
+        }
+    }
+
+    boolean answeredDns() {
+        return answered && pending == null;
     }
 
     @Override void input(Ipv4 packet) throws IOException {
@@ -45,8 +94,10 @@ final class UdpFlow extends Flow {
 
     private boolean write(ByteBuffer payload) throws IOException {
         relay.checkValid();
+        int queryId = dnsIds == null ? -1 : dnsQueryId(payload);
         channel.write(payload);
         if (payload.hasRemaining()) return false;
+        if (dnsIds != null) sentQuery(queryId);
         activeAt = relay.now();
         return true;
     }
@@ -66,17 +117,19 @@ final class UdpFlow extends Flow {
                 if (data.position() > MAX_PAYLOAD) relay.droppedDatagram();
                 else {
                     activeAt = relay.now();
-                    relay.emit(key.udp(data.flip()));
+                    data.flip();
+                    if (dnsIds != null) receivedAnswer(data);
+                    relay.emit(key.udp(data));
                 }
             }
         }
     }
 
     @Override long deadline() {
-        return activeAt + TIMEOUT_MS;
+        return activeAt + (answeredDns() ? ANSWERED_DNS_MS : TIMEOUT_MS);
     }
 
     @Override void maintain(long now) {
-        if (now - activeAt >= TIMEOUT_MS) close();
+        if (now >= deadline()) close();
     }
 }

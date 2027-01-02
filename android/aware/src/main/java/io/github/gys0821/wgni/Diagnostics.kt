@@ -52,6 +52,19 @@ internal enum class VpnBlockReason(val message: Int) {
     BIND_TCP(R.string.vpn_history_tcp),
     BIND_UDP(R.string.vpn_history_udp),
     RELAY_FAILURE(R.string.vpn_history_relay),
+    HELPER_OPEN(R.string.vpn_helper_open),
+    HELPER_LOST(R.string.vpn_helper_lost),
+    HELPER_DEFAULT_CHANGED(R.string.vpn_helper_default_changed),
+    HELPER_CAPABILITIES(R.string.vpn_helper_capabilities),
+    HELPER_ROUTES(R.string.vpn_helper_routes),
+    HELPER_BLOCKED(R.string.vpn_helper_blocked),
+    HELPER_NETWORK_LOST(R.string.vpn_helper_network_lost),
+    HELPER_BIND_TCP(R.string.vpn_helper_bind_tcp),
+    HELPER_BIND_UDP(R.string.vpn_helper_bind_udp),
+    HELPER_ENGINE(R.string.vpn_helper_engine),
+    HELPER_CHANNEL(R.string.vpn_helper_channel),
+    HELPER_SERVICE(R.string.vpn_helper_service),
+    HELPER_CONTROL(R.string.vpn_helper_control),
     OPEN_CONNECTOR(R.string.vpn_history_open)
 }
 

@@ -18,6 +18,7 @@ class RelayMuxTest {
         val reply: (ByteArray) -> Unit,
         val failed: () -> Unit
     ) : RouteConnector, FlowControlledRoute {
+        override var bufferedTcpReplies = false
         val pressure = LinkedBlockingQueue<Boolean>()
         override fun setReadPaused(paused: Boolean) { pressure.add(paused) }
 
@@ -478,6 +479,47 @@ class RelayMuxTest {
         assertEquals(0L, stats.toPeer.limited)
         assertEquals(65L, stats.toPeer.wait.count) // SYN-ACK and 64 replies
         assertEquals(2L, stats.fromPeer.wait.count)
+    }
+
+    @Test fun inFlightHelperTcpAndMatchedDnsHaveSeparateBoundsDuringPause() = runMux {
+        vpn.bufferedTcpReplies = true
+        establish(vpn, 31501)
+        repeat(9) {
+            val query = codedDnsPacket(false, id = it)
+            mux.submit(vpn.ref, query, query.size)
+            assertArrayEquals(query, vpn.accepted.next())
+        }
+        holdWire {
+            repeat(192) { vpn.reply(data(31501, it)) }
+            assertTrue(vpn.pressure.next())
+            assertEquals(0L, mux.discarded)
+            vpn.reply(data(31501, 192))
+            vpn.reply(codedDnsPacket(true, id = 99))
+            repeat(8) { vpn.reply(codedDnsPacket(true, id = it)) }
+            assertEquals(200, table.metrics.sample().vpn.toPeer.peak)
+            assertEquals(2L, mux.discarded)
+            vpn.reply(codedDnsPacket(true, id = 8))
+            vpn.reply(codedDnsPacket(true, id = 0))
+            assertEquals(4L, mux.discarded)
+        }
+        repeat(192) { assertArrayEquals(data(31501, it), writes.next().second) }
+        repeat(8) { assertArrayEquals(codedDnsPacket(true, id = it), writes.next().second) }
+        assertFalse(vpn.pressure.next())
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun withdrawingHelperDropsItsEntireInFlightBurstAndKeepsDirectAlive() = runMux {
+        vpn.bufferedTcpReplies = true
+        establish(vpn, 31501)
+        holdWire {
+            repeat(180) { vpn.reply(data(31501, it)) }
+            assertTrue(vpn.pressure.next())
+            assertEquals(0L, mux.discarded)
+            vpnSource.change(false)
+        }
+        assertFalse(states.next().second)
+        assertTrue(writes.isEmpty())
+        exchange(direct, 31502)
     }
 
     @Test fun continuousUdpCannotKeepTcpPausedAfterTheTcpBacklogDrains() = runMux {

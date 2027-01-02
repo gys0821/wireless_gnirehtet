@@ -175,6 +175,10 @@ public class VpnRelayTest {
     }
 
     private ByteBuffer reply(int protocol, int port) throws Exception {
+        return reply(protocol, port, PORT);
+    }
+
+    private ByteBuffer reply(int protocol, int port, int clientPort) throws Exception {
         byte[] packet = replies.poll(3, SECONDS);
         assertNotNull("Timed out waiting for packet", packet);
         assertTrue(packet.length <= MTU);
@@ -185,7 +189,7 @@ public class VpnRelayTest {
         assertEquals(SERVER, b.getInt(12));
         assertEquals(CLIENT, b.getInt(16));
         assertEquals(port, b.getShort(20) & 0xffff);
-        assertEquals(PORT, b.getShort(22) & 0xffff);
+        assertEquals(clientPort, b.getShort(22) & 0xffff);
         if (protocol == UDP) assertEquals(packet.length - 20, b.getShort(24));
         assertEquals(0xffff, folded(packet, 0, 20, 0));
         int pseudo = folded(packet, 12, 20, protocol + packet.length - 20);
@@ -401,6 +405,412 @@ public class VpnRelayTest {
         assertEquals(ACK, reply(TCP, port).get(33));
     }
 
+    // Wait for each byte to produce its own outstanding segment. The clock
+    // stays frozen so only ACK processing can trigger a fast retransmission.
+    private byte[][] outstanding(Socket peer, int port, int next, int count) throws Exception {
+        peer.setTcpNoDelay(true);
+        peer.setSoTimeout(3000);
+        byte[][] sent = new byte[count][];
+        for (int i = 0; i < count; i++) {
+            peer.getOutputStream().write(41 + i);
+            ByteBuffer packet = reply(TCP, port);
+            assertEquals(next + i, packet.getInt(24));
+            assertEquals(41 + i, packet.get(40));
+            sent[i] = packet.array();
+        }
+        return sent;
+    }
+
+    private void acks(int port, int seq, int ack, int window, int count) {
+        for (int i = 0; i < count; i++)
+            assertTrue(relay.trySend(tcp(port, seq, ack, ACK, window)));
+    }
+
+    private void checkAck(int port, int seq, int ack) throws Exception {
+        ByteBuffer packet = reply(TCP, port);
+        assertEquals(40, packet.capacity());
+        assertEquals(ACK, packet.get(33));
+        assertEquals(seq, packet.getInt(24));
+        assertEquals(ack, packet.getInt(28));
+    }
+
+    // reply() independently verifies both checksums. Only the upload ACK
+    // and TCP checksum may change here: every upload has drained by now.
+    private void checkRetry(int port, byte[] original, int ack) throws Exception {
+        ByteBuffer retry = reply(TCP, port);
+        byte[] expected = original.clone();
+        ByteBuffer.wrap(expected).putInt(28, ack).putShort(36, retry.getShort(36));
+        assertArrayEquals(expected, retry.array());
+    }
+
+    @Test public void awareRetryAcknowledgesProgressBeyondOneUploadWindow() throws Exception {
+        start();
+        bidirectionalLoss(false);
+    }
+
+    @Test public void classicRetryAcknowledgesProgressBeyondOneUploadWindow() throws Exception {
+        startClassic();
+        bidirectionalLoss(true);
+    }
+
+    private void bidirectionalLoss(boolean tracked) throws Exception {
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                ByteBuffer syn = reply(TCP, port);
+                int next = syn.getInt(24) + 1;
+                int maxWindow = syn.getShort(34) & 0xffff;
+                if (tracked) tickets.remove().finish(true);
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[] lost = outstanding(peer, port, next, 1)[0];
+                if (tracked) tickets.remove().finish(true);
+
+                // Drop the download while uploading beyond the receiver's
+                // acceptable ACK range (RFC 5961 section 5.2). ISN wraps too.
+                byte[] block = new byte[1460];
+                for (int i = 0; i < 48; i++) {
+                    assertTrue(relay.trySend(tcp(port, seq, next, ACK, 32000, block)));
+                    seq += block.length;
+                    assertArrayEquals(block, peer.getInputStream().readNBytes(block.length));
+                    ByteBuffer uploadAck;
+                    do {
+                        uploadAck = reply(TCP, port);
+                        assertEquals(ACK, uploadAck.get(33));
+                        maxWindow = Math.max(maxWindow, uploadAck.getShort(34) & 0xffff);
+                    } while (uploadAck.getInt(28) != seq);
+                }
+                assertTrue(seq - ByteBuffer.wrap(lost).getInt(28) > maxWindow);
+                clock.set(1_100);
+                relay.setReadPaused(true);
+                checkRetry(port, lost, seq);
+                if (tracked) tickets.remove().finish(true);
+                uploadByte(peer, port, seq, next + 1);
+                assertEquals(1, relay.retransmissions());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void retryOfLostFinIncludesTheLatestUploadAck() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                peer.setSoTimeout(3000);
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 32000, 1);
+                peer.shutdownOutput();
+                ByteBuffer fin = reply(TCP, port);
+                assertEquals(ACK | FIN, fin.get(33));
+                uploadByte(peer, port, ISN + 1, next);
+                clock.set(1_100);
+                relay.setReadPaused(true);
+                checkRetry(port, fin.array(), ISN + 2);
+                uploadByte(peer, port, ISN + 2, next + 1);
+            }
+        }
+    }
+
+    @Test public void awareProbesForLostWindowUpdateAfterAllBytesWereAcknowledged() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                peer.getOutputStream().write(new byte[] {41, 42});
+                assertEquals(41, reply(TCP, port).get(40));
+                next++;
+                // An upload forces a selector turn while the second download
+                // byte waits in the socket behind a closed receive window.
+                assertTrue(relay.trySend(tcp(port, ISN + 1, next, ACK, 0, (byte) 7)));
+                checkAck(port, next, ISN + 2);
+                peer.setSoTimeout(3000);
+                assertEquals(7, peer.getInputStream().read());
+                acks(port, ISN, next, 1, 1); // bad sequence cannot reopen it
+                checkAck(port, next, ISN + 2);
+                clock.set(1_000);
+                acks(port, ISN + 2, next + 1, 1, 1); // ACK beyond SND.NXT
+                checkAck(port, next - 1, ISN + 2);
+                acks(port, ISN + 2, next, 1, 1);
+                ByteBuffer second = reply(TCP, port);
+                assertEquals(next, second.getInt(24));
+                assertEquals(42, second.get(40));
+                uploadByte(peer, port, ISN + 2, next + 1);
+                clock.set(65_000);
+                uploadByte(peer, port, ISN + 3, next + 1);
+                assertEquals(0, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void classicZeroWindowWaitsForPeerUpdateWithoutAwareProbes() throws Exception {
+        startClassic();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 0)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                tickets.remove().finish(true);
+                peer.getOutputStream().write(42);
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN - 1, next, 0, 1);
+                checkAck(port, next, ISN + 1);
+                clock.set(65_000);
+                acks(port, ISN + 1, next, 1, 1);
+                assertEquals(42, reply(TCP, port).get(40));
+                assertTrue(tickets.remove().current());
+            }
+        }
+    }
+
+    @Test public void acknowledgingLastByteAtZeroWindowStopsIdleProbes() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                outstanding(peer, port, next, 1);
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN + 1, next + 1, 0, 1);
+                // Invalid sequence numbers force a current ACK without
+                // changing the peer window or the idle timer.
+                acks(port, ISN - 1, next + 1, 0, 1);
+                checkAck(port, next + 1, ISN + 1);
+                clock.set(65_000);
+                for (int i = 0; i < 2; i++) {
+                    acks(port, ISN - 1, next + 1, 0, 1);
+                    checkAck(port, next + 1, ISN + 1);
+                }
+                assertEquals(0, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareZeroWindowBackoffDoesNotExhaustOutstandingDataRetries() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 1)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                acks(port, ISN + 1, next, 1, 1);
+                byte[] sent = outstanding(peer, port, next, 1)[0];
+                acks(port, ISN + 1, next, 0, 1);
+                acks(port, ISN - 1, next, 1, 1); // fence the zero-window update
+                checkAck(port, next + 1, ISN + 1);
+                long due = 0;
+                for (int seconds : new int[]{1, 2, 4, 8, 16, 32, 60, 60}) {
+                    due += seconds * 1_000L;
+                    clock.set(due - 1);
+                    acks(port, ISN + 1, next - 1, 10, 1); // stale ACK cannot cancel persist
+                    acks(port, ISN - 1, next, 0, 1);
+                    checkAck(port, next + 1, ISN + 1);
+                    clock.set(due);
+                    acks(port, ISN + 1, next, 0, 1);
+                    checkAck(port, next - 1, ISN + 1);
+                }
+                assertEquals(0, relay.retransmissions());
+                acks(port, ISN + 1, next, 1, 1);
+                assertArrayEquals(sent, reply(TCP, port).array());
+                uploadByte(peer, port, ISN + 1, next + 1);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareFastRetransmitRepairsConsecutiveHolesOncePerHead() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 6);
+                // Two holes followed by four out-of-order segments.
+                acks(port, seq, next, 32000, 3);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                acks(port, seq, next, 32000, 30);
+                acks(port, seq, next + 1, 32000, 1);
+                assertArrayEquals(sent[1], reply(TCP, port).array());
+                acks(port, seq, next + 1, 32000, 30);
+                uploadByte(peer, port, seq++, next + sent.length);
+                assertEquals(2, relay.retransmissions());
+                // Another flight can recover independently.
+                next += sent.length;
+                byte[][] more = outstanding(peer, port, next, 4);
+                acks(port, seq, next, 32000, 3);
+                assertArrayEquals(more[0], reply(TCP, port).array());
+                uploadByte(peer, port, seq, next + more.length);
+                assertEquals(3, relay.retransmissions());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void windowChangesAndUploadsAreNotDuplicateAcks() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 4);
+                acks(port, seq, next, 32000, 2);
+                acks(port, seq, next, 31000, 3);
+                acks(port, seq, next, 0, 6);
+                acks(port, seq, next, 32000, 3);
+                acks(port, seq, next + 100, 32000, 4);
+                uploadByte(peer, port, seq++, next);
+                acks(port, seq, next, 32000, 2);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(0, relay.retransmissions());
+                acks(port, seq, next, 32000, 3);
+                checkRetry(port, sent[0], seq);
+                uploadByte(peer, port, seq, next + sent.length);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareRtoBacksOffAndIgnoresAmbiguousCumulativeAck() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                clock.set(20);
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 2);
+                acks(port, seq, next, 32000, 10); // Too little data for three later arrivals.
+                clock.set(219);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(220);
+                acks(port, seq, next, 32000, 1);
+                checkRetry(port, sent[0], seq);
+                clock.set(619);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(1, relay.retransmissions());
+                clock.set(620);
+                acks(port, seq, next, 32000, 1);
+                checkRetry(port, sent[0], seq);
+                // Acknowledges both the repeated head and a fresh tail. No
+                // RTT sample from either, so the next RTO stays at 200 ms.
+                clock.set(1199);
+                next += sent.length;
+                uploadByte(peer, port, seq++, next);
+                byte[][] more = outstanding(peer, port, next, 1);
+                clock.set(1399);
+                acks(port, seq, next, 32000, 1);
+                assertArrayEquals(more[0], reply(TCP, port).array());
+                assertEquals(3, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awarePauseDefersFirstRetryOnlyUntilAbsoluteDrainDeadline() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                clock.set(10);
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 1);
+                relay.setReadPaused(true);
+                clock.set(210);
+                uploadByte(peer, port, seq++, next);
+                clock.set(609);
+                uploadByte(peer, port, seq++, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(610);
+                acks(port, seq, next, 32000, 1);
+                checkRetry(port, sent[0], seq);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void delayedInOrderAcksAfterTimeoutDoNotReplayTheWholeWindow() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                int seq = ISN + 1;
+                clock.set(10);
+                acks(port, seq, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 6);
+                clock.set(230);
+                acks(port, seq, next, 32000, 1);
+                assertArrayEquals(sent[0], reply(TCP, port).array());
+                for (int i = 1; i < sent.length; i++) acks(port, seq, next + i, 32000, 1);
+                uploadByte(peer, port, seq, next + sent.length);
+                assertEquals(1, relay.retransmissions());
+            }
+        }
+    }
+
+    @Test public void awareLongAckPathRaisesTimeoutAboveTheFloor() throws Exception {
+        start();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                clock.set(250);
+                acks(port, ISN + 1, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 1);
+                // First RTT 250 ms, variation 125 ms, timeout 750 ms.
+                clock.set(999);
+                uploadByte(peer, port, ISN + 1, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(1000);
+                relay.setReadPaused(true);
+                checkRetry(port, sent[0], ISN + 2);
+            }
+        }
+    }
+
+    @Test public void classicKeepsWriteTicketsAndOneSecondMinimumOnDuplicateAcks() throws Exception {
+        startClassic();
+        try (ServerSocket server = listener()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket peer = server.accept()) {
+                int next = reply(TCP, port).getInt(24) + 1;
+                tickets.remove().finish(true);
+                acks(port, ISN + 1, next, 32000, 1);
+                byte[][] sent = outstanding(peer, port, next, 4);
+                for (byte[] ignored : sent) tickets.remove().finish(true);
+                acks(port, ISN + 1, next, 32000, 10);
+                clock.set(999);
+                uploadByte(peer, port, ISN + 1, next);
+                assertEquals(0, relay.retransmissions());
+                clock.set(1000);
+                relay.setReadPaused(true);
+                checkRetry(port, sent[0], ISN + 2);
+                assertTrue(tickets.remove().current());
+            }
+        }
+    }
+
     @Test public void classicRetryStartsAfterWriteAndLateAckCancelsQueuedCopy() throws Exception {
         startClassic();
         try (ServerSocket server = listener()) {
@@ -425,7 +835,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(2_600);
                 relay.setReadPaused(true);
-                assertArrayEquals(first, reply(TCP, port).array());
+                checkRetry(port, first, ISN + 3);
                 VpnRelay.Handoff retry = tickets.remove();
                 assertTrue(retry.current());
                 assertEquals(1, relay.retransmissions());
@@ -494,7 +904,7 @@ public class VpnRelayTest {
                 assertEquals(0, relay.retransmissions());
                 clock.set(2_400);
                 relay.setReadPaused(true);
-                assertArrayEquals(first, reply(TCP, port).array());
+                checkRetry(port, first, ISN + 2);
                 VpnRelay.Handoff retry = tickets.remove();
                 assertTrue(retry.current());
                 binder.valid = false;
@@ -651,6 +1061,41 @@ public class VpnRelayTest {
             server.send(receive(server));
             assertEquals(4, reply(UDP, server.getLocalPort()).get(28));
             assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void cancelledKeyDuringPauseResetsOnlyThatTcpSocket() throws Exception {
+        start();
+        try (ServerSocket first = listener(); ServerSocket second = listener()) {
+            int port = first.getLocalPort();
+            int kept = second.getLocalPort();
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            try (Socket closing = first.accept()) {
+                int ack = reply(TCP, port).getInt(24) + 1;
+                assertTrue(relay.trySend(tcp(port, ISN + 1, ack, ACK, 32000)));
+                assertTrue(relay.trySend(tcp(kept, ISN, 0, SYN, 32000)));
+                try (Socket remote = second.accept()) {
+                    remote.setSoTimeout(3000);
+                    int next = reply(TCP, kept).getInt(24) + 1;
+                    assertTrue(relay.trySend(tcp(kept, ISN + 1, next, ACK, 32000, (byte) 5)));
+                    assertEquals(5, remote.getInputStream().read());
+                    assertEquals(ISN + 2, reply(TCP, kept).getInt(28));
+
+                    // Cancel just one registration, with no packet for that
+                    // flow to remove it before the next interest-set change.
+                    binder.tcp.get(0).close();
+                    relay.setReadPaused(true);
+                    assertEquals(RST | ACK, reply(TCP, port).get(33));
+                    await(() -> relay.tcpCount() == 1);
+                    closing.setSoTimeout(3000);
+                    assertEquals(-1, closing.getInputStream().read());
+                    remote.getOutputStream().write(9);
+                    relay.setReadPaused(false);
+                    assertEquals(9, reply(TCP, kept).get(40));
+                    assertEquals(2, binder.tcp.size());
+                    assertEquals(0, failures.get());
+                }
+            }
         }
     }
 
@@ -965,18 +1410,19 @@ public class VpnRelayTest {
             binder.duringBind = gate;
             assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
             gate.awaitEntry();
+            binder.duringBind = () -> {};
             assertTrue(relay.trySend(tcp(port, ISN, 0, RST, 32000)));
             assertTrue(relay.trySend(tcp(port, ISN + 100, 0, SYN, 32000)));
             // Same inbox, established UDP as a fence for processing the reset.
             assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {2})));
             assertEquals(2, receive(datagrams).getData()[0]);
-            gate.release();
             try (Socket client = server.accept()) {
                 assertTrue(client.isConnected());
                 assertEquals(ISN + 101, reply(TCP, port).getInt(28));
             }
             assertEquals(2, binder.tcp.size());
-            assertTrue(binder.tcp.get(0).isClosed());
+            gate.release();
+            await(binder.tcp.get(0)::isClosed);
             assertFalse(binder.tcp.get(0).isConnected());
             assertEquals(0, failures.get());
         }
@@ -1003,6 +1449,71 @@ public class VpnRelayTest {
             }
             assertEquals(2, binder.tcp.size());
             assertEquals(0, failures.get());
+        }
+    }
+
+    @Test public void expiredNativeBindDoesNotBlockFreshDnsOrTcp() throws Exception {
+        try (DatagramSocket dns = datagrams(); ServerSocket server = listener(); Gate gate = new Gate()) {
+            startWithDns(dns);
+            int port = server.getLocalPort();
+            binder.duringBind = gate;
+            assertTrue(relay.trySend(tcp(port, ISN, 0, SYN, 32000)));
+            gate.awaitEntry();
+            binder.duringBind = () -> {};
+            clock.set(VpnRelay.BIND_MS);
+            relay.setReadPaused(true);
+            assertEquals(RST | ACK, reply(TCP, port).get(33));
+
+            // The expired bind still owns its descriptor and has not returned.
+            answer(dns, PORT, query(dns, PORT, 42));
+            assertTrue(relay.trySend(tcp(port, ISN + 10, 0, SYN, 32000)));
+            try (Socket remote = server.accept()) {
+                assertTrue(remote.isConnected());
+                assertEquals(ISN + 11, reply(TCP, port).getInt(28));
+                assertFalse(binder.tcp.get(0).isClosed());
+                gate.release();
+                await(binder.tcp.get(0)::isClosed);
+                assertFalse(binder.tcp.get(0).isConnected());
+                assertEquals(0, failures.get());
+            }
+        }
+    }
+
+    @Test public void repeatedBindTimeoutsDoNotAccumulateQueuedJobsOrStopEstablishedTraffic() throws Exception {
+        start();
+        try (DatagramSocket server = datagrams(); Gate first = new Gate(); Gate second = new Gate()) {
+            int port = server.getLocalPort();
+            assertTrue(relay.trySend(udp(port, PORT, new byte[] {1})));
+            receive(server);
+            for (int i = 1; i <= 6; i++) {
+                if (i == 1) binder.duringBind = first;
+                if (i == 2) binder.duringBind = second;
+                assertTrue(relay.trySend(udp(port, PORT + i, new byte[] {2})));
+                if (i == 1) first.awaitEntry();
+                if (i == 2) second.awaitEntry();
+                // Fence the new request with a packet on the existing socket.
+                assertTrue(relay.trySend(udp(port, PORT, new byte[] {(byte) (10 + i)})));
+                assertEquals(10 + i, receive(server).getData()[0]);
+                clock.addAndGet(VpnRelay.BIND_MS);
+                relay.setReadPaused(i % 2 == 1);
+                int expired = i;
+                await(() -> relay.udpDrops() == expired);
+            }
+            // Two native calls can remain blocked. Queued jobs must expire
+            // without starting more threads or consuming the next free slot.
+            assertEquals(3, binder.udp.size());
+            binder.duringBind = () -> {};
+            first.release();
+            await(binder.udp.get(1)::isClosed);
+            assertTrue(relay.trySend(udp(port, PORT + 1, new byte[] {99})));
+            assertEquals(99, receive(server).getData()[0]);
+            assertEquals(4, binder.udp.size());
+            // A genuine bind failure still revokes the entire VPN epoch.
+            binder.reject = true;
+            second.release();
+            assertTrue(relay.awaitStop(3000));
+            assertTrue(binder.closed());
+            assertEquals(1, failures.get());
         }
     }
 
@@ -1038,6 +1549,128 @@ public class VpnRelayTest {
             assertTrue(relay.trySend(udp(udpPort, PORT, new byte[] {99})));
             assertEquals(99, receive(datagrams).getData()[0]);
             assertEquals(0, failures.get());
+        }
+    }
+
+    private void startWithDns(DatagramSocket dns) {
+        relay = new VpnRelay(binder, replies::add, failures::incrementAndGet, clock::get, dns.getLocalPort());
+    }
+
+    private void fillUdp(DatagramSocket server, int count) throws IOException {
+        for (int i = 0; i < count; i++) {
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT + i, new byte[] {(byte) i})));
+            assertEquals(i, receive(server).getData()[0]);
+        }
+    }
+
+    private DatagramPacket query(DatagramSocket dns, int clientPort, int id) throws IOException {
+        byte[] question = {(byte) (id >>> 8), (byte) id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                1, 'a', 0, 0, 1, 0, 1};
+        assertTrue(relay.trySend(udp(dns.getLocalPort(), clientPort, question)));
+        DatagramPacket request = receive(dns);
+        assertArrayEquals(question, Arrays.copyOf(request.getData(), request.getLength()));
+        return request;
+    }
+
+    private void answer(DatagramSocket dns, int clientPort, DatagramPacket request) throws Exception {
+        request.getData()[2] |= (byte) 0x80; // QR=1, NOERROR, no answers
+        dns.send(request);
+        ByteBuffer response = reply(UDP, dns.getLocalPort(), clientPort);
+        assertEquals(ByteBuffer.wrap(request.getData()).getShort(), response.getShort(28));
+    }
+
+    @Test public void answeredDnsOnFreshSourcePortsDoesNotExhaustUdpSlots() throws Exception {
+        try (DatagramSocket dns = datagrams()) {
+            startWithDns(dns);
+            for (int i = 0; i < 2 * VpnRelay.MAX_FLOWS; i++) {
+                answer(dns, PORT + i, query(dns, PORT + i, i));
+            }
+            assertEquals(0, relay.capacityDrops());
+            assertTrue(relay.udpCount() <= VpnRelay.MAX_FLOWS);
+            assertEquals(2 * VpnRelay.MAX_FLOWS, binder.udp.size());
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 0);
+            assertTrue(binder.closed());
+        }
+    }
+
+    @Test public void saturatedUdpTableAllowsOnlyBoundedExtraDnsQueries() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            fillUdp(server, VpnRelay.MAX_FLOWS);
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), PORT + 100, new byte[] {1})));
+            await(() -> relay.capacityDrops() == 1);
+            DatagramPacket first = query(dns, PORT, 10);
+            for (int i = 1; i < VpnRelay.DNS_RESERVE; i++) query(dns, PORT + i, 10 + i);
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            int next = PORT + VpnRelay.DNS_RESERVE;
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), next,
+                    Arrays.copyOf(first.getData(), first.getLength()))));
+            await(() -> relay.capacityDrops() == 2);
+            answer(dns, PORT, first);
+            answer(dns, next, query(dns, next, 99));
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            assertEquals(2, relay.capacityDrops());
+            assertTrue(binder.udp.get(VpnRelay.MAX_FLOWS).isClosed());
+            assertFalse(binder.udp.get(0).isClosed());
+        }
+    }
+
+    @Test public void ordinaryUdpCanReclaimCompletedDnsBurstIncludingReserve() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            fillUdp(server, VpnRelay.MAX_FLOWS - 1);
+            DatagramPacket[] burst = new DatagramPacket[VpnRelay.DNS_RESERVE + 1];
+            for (int i = 0; i < burst.length; i++) burst[i] = query(dns, PORT + i, i);
+            for (int i = 0; i < burst.length; i++) answer(dns, PORT + i, burst[i]);
+            assertEquals(VpnRelay.MAX_FLOWS + VpnRelay.DNS_RESERVE, relay.udpCount());
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT + 100, new byte[] {9})));
+            assertEquals(9, receive(server).getData()[0]);
+            assertEquals(VpnRelay.MAX_FLOWS, relay.udpCount());
+            assertEquals(0, relay.capacityDrops());
+            assertFalse(binder.udp.get(0).isClosed());
+        }
+    }
+
+    @Test public void dnsFlowKeepsAllOutstandingIdsUntilTheirResponsesArrive() throws Exception {
+        try (DatagramSocket dns = datagrams(); DatagramSocket server = datagrams()) {
+            startWithDns(dns);
+            DatagramPacket first = query(dns, PORT, 41);
+            DatagramPacket second = query(dns, PORT, 42);
+            assertEquals(first.getSocketAddress(), second.getSocketAddress());
+            answer(dns, PORT, second);
+            answer(dns, PORT, second); // A duplicate response does not complete the first query.
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            assertTrue(relay.trySend(udp(server.getLocalPort(), PORT, new byte[] {9})));
+            assertEquals(9, receive(server).getData()[0]);
+            assertFalse(binder.udp.get(0).isClosed());
+            answer(dns, PORT, first);
+            clock.addAndGet(UdpFlow.ANSWERED_DNS_MS + 1);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 1);
+            assertTrue(binder.udp.get(0).isClosed());
+            assertFalse(binder.udp.get(1).isClosed());
+        }
+    }
+
+    @Test public void mixedTrafficAndDnsTrackerOverflowKeepOrdinaryUdpTimeout() throws Exception {
+        try (DatagramSocket dns = datagrams()) {
+            startWithDns(dns);
+            answer(dns, PORT, query(dns, PORT, 0));
+            assertTrue(relay.trySend(udp(dns.getLocalPort(), PORT, new byte[] {7})));
+            assertEquals(7, receive(dns).getData()[0]);
+
+            DatagramPacket[] burst = new DatagramPacket[UdpFlow.MAX_DNS_IDS + 1];
+            for (int i = 0; i < burst.length; i++) burst[i] = query(dns, PORT + 1, i);
+            for (DatagramPacket request : burst) answer(dns, PORT + 1, request);
+            clock.set(UdpFlow.ANSWERED_DNS_MS + 1);
+            query(dns, PORT + 2, 0); // Wait for the selector to process the clock jump.
+            assertEquals(3, relay.udpCount());
+            clock.set(UdpFlow.TIMEOUT_MS);
+            relay.setReadPaused(true);
+            await(() -> relay.udpCount() == 1);
+            assertFalse(binder.udp.get(2).isClosed());
         }
     }
 
