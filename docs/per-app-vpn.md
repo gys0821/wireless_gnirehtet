@@ -12,7 +12,7 @@ Open **Settings → Per-app VPN**. The tab for your current role opens first. Se
 
 1. Stop sharing. On A, install [WGNI Aware 0.7.1 (build 42) and WGNI Relay 1.0 (build 9)](../README.md#install-or-update) in the same Android user profile. Use APKs signed with the same key. B only needs WGNI Aware.
 2. On A, include **both WGNI apps** in the external VPN, exclude **Termux** and reconnect that VPN. Keep using the normal Termux relay for Direct.
-3. In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B** and **Separate VPN data usage**. Approve the VPN when sharing and select apps on B as usual. WGNI binds to the helper automatically. There is no additional PIN, VPN profile or start button.
+3. In **Settings → Per-app VPN → A · Provider**, turn on **Allow VPN requests from B** and **Separate VPN data usage**. Approve the VPN when sharing and select apps on B as usual. WGNI binds to the helper automatically. There is no additional PIN, VPN profile or start button.
 
 WGNI Relay opens the selected TCP and UDP sockets under its own Android UID. [Measure the result on your device](aware-test.md#optional-wgni-relay-on-a). Android data attribution can vary with the OS and VPN. The external VPN can retain tunnel overhead and WGNI Aware can still use mobile data for diagnostics.
 
@@ -103,14 +103,14 @@ Both app-controlled modes stop the relay when A taps **Stop allowing**, even wit
 
 ## Connect the devices
 
-1. **On A**, enable mobile data and the wireless method. Include WGNI Aware in the external VPN and exclude Termux. If you enable **Separate VPN data usage**, include WGNI Relay too. Connect the VPN and verify the server. In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B**. Only allow a trusted B. It can reach private networks through the VPN, and A cannot independently identify the app behind each request.
-2. **On A’s main screen**, select a fixed method or **Auto · B chooses**. Start the relay manually if needed. Tap **Allow connections** and approve the current VPN. Leave **Automatically reapprove during this session** checked to restore access after a matching VPN reconnects. If you started sharing before connecting the external VPN, connect it and tap **Settings → Per-app VPN → Approve current VPN**.
-3. **On B**, stop other VPNs. From the main screen, choose the same method as A or your initial method if A uses Auto. Open **Settings → Per-app VPN → B · Receiver → Choose apps to use the VPN**. Search **All apps** by name or package. Clear the search, review **Selected** and tap **Save and enable**.
+1. **On A**, enable mobile data and the wireless method. Include WGNI Aware in the external VPN and exclude Termux. If you enable **Separate VPN data usage**, include WGNI Relay too. Connect the VPN and verify the server. In **Settings → Per-app VPN → A · Provider**, turn on **Allow VPN requests from B**. Only allow a trusted B. It can reach private networks through the VPN, and A cannot independently identify the app behind each request.
+2. **On A’s main screen**, select a fixed method or **Auto · B chooses**. Start the relay manually if needed. Tap **Allow connections** and approve the current VPN. Leave **Auto-approve reconnects this session** checked to restore access after a matching VPN reconnects. If you started sharing before connecting the external VPN, connect it and tap **Settings → Per-app VPN → Approve current VPN**.
+3. **On B**, stop other VPNs. From the main screen, choose the same method as A or your initial method if A uses Auto. Open **Settings → Per-app VPN → B · Receiver → Choose apps for VPN**. Search **All apps** by name or package. Clear the search, review **Selected** and tap **Save and enable**.
 4. **On B’s main screen**, tap **Connect** and grant Android VPN permission. Check **Settings → Per-app VPN** on both devices. Once **Direct** and **VPN** both show **Ready** on B, [verify the exits](#verify-the-exits-and-recovery) with fresh requests.
 
 ### Approval and reconnection
 
-A’s **Allow per-app VPN requests from B** starts off. When enabled, A confirms the VPN for each new sharing session. **Automatic reapproval by default** starts on. Change that default while sharing is stopped. The confirmation checkbox applies only to the current session. Manual approval during recovery turns off automatic reapproval for the rest of that session.
+A’s **Allow VPN requests from B** starts off. When enabled, A confirms the VPN for each new sharing session. **Auto-reapprove by default** starts on. Change that default while sharing is stopped. The confirmation checkbox applies only to the current session. Manual approval during recovery turns off automatic reapproval for the rest of that session.
 
 The external VPN client must reconnect first. Configure automatic reconnection and server selection in that client. WGNI checks IPv4 route coverage and the VPN owner information Android provides. If Android hides the owner, a different VPN with the same coverage could qualify. Even a matching owner cannot identify a particular account or server. Choose manual approval if those details matter.
 
@@ -120,10 +120,10 @@ A can allow VPN requests while B starts with ordinary sharing. On B, open **Sett
 
 | Action | Control on B | Effect |
 | --- | --- | --- |
-| Enable for the first time | Choose apps, select **Turn on per-app VPN after saving**, then **Apply and reconnect** | B requests a VPN route from A. |
+| Enable for the first time | Choose apps, select **Enable VPN for selected apps**, then **Apply and reconnect** | B requests a VPN route from A. |
 | Edit an active selection | Choose apps and tap **Save changes** | Removed apps use Termux. Open new connections for apps that changed routes. |
 | Disable | Confirm **Turn off per-app VPN** | **All apps, including blocked apps, can use Termux.** The selection stays saved. |
-| Edit while off | Clear **Turn on per-app VPN after saving** and tap **Save list only** | Current transfers continue. |
+| Edit while off | Clear **Enable VPN for selected apps** and tap **Save list only** | Current transfers continue. |
 | Enable again | Tap **Turn on per-app VPN** | WGNI verifies the saved selection before applying it. |
 
 Editing the active list keeps the same stream. Apps with unchanged identity and route retain their connections and queued traffic. For an app added or removed, WGNI requests closure of its previous TCP connections. Fresh requests use its new route. If that app keeps using an old UDP port and stops responding, restart just that app.
