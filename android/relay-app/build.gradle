@@ -20,7 +20,7 @@ android {
         applicationId "${clientId}.helper"
         minSdk 30
         targetSdk 35
-        versionCode 8
+        versionCode 9
         versionName '1.0'
         manifestPlaceholders = [relayClient: clientId]
         buildConfigField 'String', 'CLIENT', '"' + clientId + '"'

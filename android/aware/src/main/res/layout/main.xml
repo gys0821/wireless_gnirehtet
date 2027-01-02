@@ -53,9 +53,8 @@
                 <Button android:id="@+id/bt_renew" style="@style/Control" android:text="@string/bt_renew"
                     android:visibility="gone" android:layout_marginTop="10dp"/>
             </LinearLayout>
-            <LinearLayout android:id="@+id/selectors" android:orientation="vertical"
-                android:layout_width="match_parent" android:layout_height="wrap_content">
-                <TextView style="@style/Section" android:text="@string/device_role"/>
+            <LinearLayout android:id="@+id/selectors" style="@style/Panel">
+                <TextView style="@style/Section" android:text="@string/device_role" android:layout_marginTop="0dp"/>
                 <RadioGroup android:id="@+id/roles" android:orientation="horizontal"
                     android:layout_width="match_parent" android:layout_height="wrap_content">
                     <RadioButton android:id="@+id/provider" style="@style/Role" android:text="@string/provider"
@@ -64,27 +63,22 @@
                         android:drawableTop="@drawable/ic_receive" android:layout_marginStart="5dp"/>
                 </RadioGroup>
                 <TextView style="@style/Section" android:text="@string/transport_method" android:labelFor="@id/transport_picker"/>
-                <Button android:id="@+id/transport_picker" style="@style/Control" android:saveEnabled="false"
-                    android:drawableEnd="@drawable/ic_next" android:gravity="start|center_vertical"/>
+                <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
+                    android:layout_width="match_parent" android:layout_height="wrap_content">
+                    <Button android:id="@+id/transport_picker" style="@style/Control" android:saveEnabled="false"
+                        android:layout_width="0dp" android:layout_weight="1" android:drawableEnd="@drawable/ic_next"
+                        android:gravity="start|center_vertical"/>
+                    <ImageButton android:id="@+id/transport_help" android:src="@drawable/ic_info"
+                        android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp"
+                        android:contentDescription="@string/transport_help" android:background="@drawable/choice"
+                        android:visibility="gone"/>
+                </LinearLayout>
                 <TextView android:id="@+id/transport_intro" style="@style/Body" android:layout_marginTop="8dp"/>
                 <CheckBox android:id="@+id/receiver_auto_switch" style="@style/Option"
                     android:text="@string/receiver_auto_switch" android:layout_marginTop="10dp"
                     android:visibility="gone" android:saveEnabled="false"/>
                 <TextView android:id="@+id/receiver_auto_help" style="@style/Body" android:layout_marginTop="6dp"
                     android:text="@string/receiver_auto_help" android:visibility="gone"/>
-            </LinearLayout>
-            <LinearLayout android:id="@+id/app_route_controls" android:orientation="vertical"
-                android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
-                <include layout="@layout/vpn_shortcut"/>
-                <TextView android:id="@+id/app_routes_warning" style="@style/Body" android:visibility="gone"
-                    android:text="@string/vpn_session_locked" android:textColor="@color/status_warn" android:layout_marginTop="6dp"/>
-                <Button android:id="@+id/receiver_vpn_toggle" style="@style/Control" android:layout_marginTop="6dp"
-                    android:visibility="gone"/>
-                <Button android:id="@+id/receiver_route_retry" style="@style/Control" android:layout_marginTop="6dp"
-                    android:text="@string/receiver_route_retry" android:visibility="gone"/>
-                <Button android:id="@+id/app_routes_edit" style="@style/Control" android:layout_marginTop="6dp"
-                    android:text="@string/app_routes_edit" android:drawableEnd="@drawable/ic_next"
-                    android:gravity="start|center_vertical" android:visibility="gone"/>
             </LinearLayout>
             <LinearLayout android:id="@+id/fixed_controls" style="@style/Panel">
                 <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
@@ -103,44 +97,10 @@
                     <Button android:id="@+id/forget" style="@style/CodeButton" android:text="@string/forget"
                         android:layout_marginTop="10dp" android:layout_marginStart="8dp" android:textColor="@color/danger"/>
                 </LinearLayout>
-            </LinearLayout>
-            <LinearLayout android:id="@+id/classic_reconnect_controls" style="@style/Panel" android:visibility="gone">
-                <CheckBox android:id="@+id/classic_saved" style="@style/Label"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:minHeight="48dp" android:saveEnabled="false"/>
-                <TextView android:id="@+id/classic_saved_hint" style="@style/Body"
-                    android:layout_marginTop="6dp" android:textColor="@color/secondary"/>
-                <LinearLayout android:id="@+id/classic_device_row" android:orientation="vertical"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp" android:visibility="gone"
-                    android:accessibilityPaneTitle="@string/bt_saved_devices">
-                    <Button android:id="@+id/classic_device_pick" style="@style/Control"
-                        android:saveEnabled="false" android:drawableEnd="@drawable/ic_next"
-                        android:gravity="start|center_vertical"/>
-                    <LinearLayout android:orientation="horizontal"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp">
-                        <Button android:id="@+id/classic_device_add" style="@style/CodeButton"
-                            android:text="@string/bt_device_add"/>
-                        <Button android:id="@+id/classic_device_alias" style="@style/CodeButton"
-                            android:text="@string/bt_device_alias" android:layout_marginStart="8dp"/>
-                        <Button android:id="@+id/classic_device_delete" style="@style/CodeButton"
-                            android:text="@string/bt_device_delete" android:layout_marginStart="8dp"
-                            android:textColor="@color/danger"/>
-                    </LinearLayout>
-                </LinearLayout>
+                <TextView android:id="@+id/safety" style="@style/Body" android:text="@string/fixed_notice"
+                    android:textColor="@color/muted" android:layout_marginTop="12dp"/>
             </LinearLayout>
             <include layout="@layout/timer_controls"/>
-            <LinearLayout android:id="@+id/dns_controls" style="@style/Panel" android:visibility="gone"
-                android:orientation="horizontal" android:gravity="center_vertical">
-                <TextView android:id="@+id/dns_summary" style="@style/Label"
-                    android:layout_width="0dp" android:layout_weight="1" android:layout_marginEnd="8dp"/>
-                <Button android:id="@+id/dns_edit" android:text="@string/dns_settings"
-                    style="@style/Control" android:layout_width="wrap_content" android:textColor="@color/focus"/>
-            </LinearLayout>
-            <TextView android:id="@+id/safety" style="@style/Body" android:text="@string/fixed_notice"
-                android:textColor="@color/muted" android:drawableStart="@drawable/ic_shield"
-                android:drawablePadding="9dp" android:textSize="14sp" android:layout_marginTop="18dp"/>
         </LinearLayout>
     </ScrollView>
     <Button android:id="@+id/toggle" style="@style/Primary" android:layout_marginHorizontal="20dp"

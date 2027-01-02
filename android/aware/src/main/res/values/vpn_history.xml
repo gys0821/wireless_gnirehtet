@@ -26,7 +26,7 @@
     <string name="vpn_history_udp">A could not bind a UDP socket to the VPN.</string>
     <string name="vpn_history_relay">The VPN relay on A stopped unexpectedly.</string>
     <string name="vpn_history_open">A could not start the VPN relay.</string>
-    <string name="hint_vpn_blocked">If the route is still blocked, check the VPN on A and tap “Approve current VPN” in Diagnostics. Selected apps on B stay blocked until the VPN route is ready.</string>
+    <string name="hint_vpn_blocked">If the route is still blocked, check the VPN on A and choose Settings → Per-app VPN → Approve current VPN. Selected apps on B stay blocked until the VPN route is ready.</string>
     <string name="hint_route_per_app">For per-app VPN, check the split tunneling settings in the VPN app on A. Include this WGNI app in the VPN and exclude Termux. If separate VPN data usage is on, also include WGNI Relay.</string>
     <string name="vpn_helper_open">WGNI Relay did not start. Install the matching APK on A and include both WGNI apps in the same VPN. Keep Termux excluded.</string>
     <string name="vpn_helper_lost">WGNI Relay disconnected on A. Check its VPN access. Selected apps stay blocked until it reconnects.</string>

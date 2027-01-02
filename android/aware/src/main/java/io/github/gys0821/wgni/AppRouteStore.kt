@@ -96,6 +96,11 @@ internal class AppRouteStore(context: Context) {
         null
     }
 
+    fun canStartReceiver(transport: Transport): Boolean {
+        val selection = readForDisplay() ?: return false
+        return !selection.enabled || transport.supportsFixedAppRoutes
+    }
+
     fun save(selection: AppRouteSelection): Boolean {
         if (!Link.canEditAppRoutes) {
             if (!Link.canEditReceiverRoutes) return false

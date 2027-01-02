@@ -1,0 +1,19 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout style="@style/SettingsHeader">
+        <ImageButton android:id="@+id/back" style="@style/SettingsBack" android:contentDescription="@string/back"/>
+        <TextView style="@style/SettingsTitle" android:text="@string/language"/>
+    </LinearLayout>
+    <ScrollView android:id="@+id/settings_scroll" android:clipToPadding="false"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <RadioGroup android:id="@+id/languages" android:orientation="vertical" android:saveEnabled="false"
+            android:paddingHorizontal="20dp" android:paddingBottom="24dp"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioButton android:id="@+id/language_system" style="@style/Option" android:text="@string/language_system" android:saveEnabled="false"/>
+            <RadioButton android:id="@+id/language_english" style="@style/Option" android:text="@string/language_english" android:saveEnabled="false" android:layout_marginTop="8dp"/>
+            <RadioButton android:id="@+id/language_chinese" style="@style/Option" android:text="@string/language_chinese" android:saveEnabled="false" android:layout_marginTop="8dp"/>
+            <RadioButton android:id="@+id/language_korean" style="@style/Option" android:text="@string/language_korean" android:saveEnabled="false" android:layout_marginTop="8dp"/>
+        </RadioGroup>
+    </ScrollView>
+</LinearLayout>

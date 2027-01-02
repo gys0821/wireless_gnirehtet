@@ -1,0 +1,44 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout style="@style/SettingsHeader">
+        <ImageButton android:id="@+id/back" style="@style/SettingsBack" android:contentDescription="@string/back"/>
+        <TextView style="@style/SettingsTitle" android:text="@string/settings_bluetooth"/>
+    </LinearLayout>
+    <ScrollView android:id="@+id/settings_scroll" android:clipToPadding="false"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingBottom="24dp"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioGroup android:id="@+id/bt_roles" android:orientation="horizontal" android:saveEnabled="false"
+                android:layout_width="match_parent" android:layout_height="wrap_content">
+                <RadioButton android:id="@+id/bt_provider_tab" style="@style/Segment" android:text="@string/provider"
+                    android:layout_marginEnd="4dp" android:paddingHorizontal="8dp" android:saveEnabled="false"/>
+                <RadioButton android:id="@+id/bt_receiver_tab" style="@style/Segment" android:text="@string/receiver"
+                    android:layout_marginStart="4dp" android:paddingHorizontal="8dp" android:saveEnabled="false"/>
+            </RadioGroup>
+            <TextView android:id="@+id/bt_app_locked" style="@style/Body" android:text="@string/bt_app_locked"
+                android:textColor="@color/status_warn" android:layout_marginTop="14dp" android:visibility="gone"/>
+            <include layout="@layout/classic_devices"/>
+            <TextView android:id="@+id/bt_classic_note" style="@style/Body" android:layout_marginTop="14dp"
+                android:visibility="gone"/>
+            <TextView style="@style/Section" android:text="@string/bt_app_section"/>
+            <TextView style="@style/Body" android:text="@string/bt_app_help"/>
+            <LinearLayout android:id="@+id/bt_app_settings" style="@style/Panel" android:accessibilityPaneTitle="@string/provider" android:visibility="gone">
+                <CheckBox android:id="@+id/bt_app_network" style="@style/Option"
+                    android:text="@string/bt_app_network" android:saveEnabled="false"/>
+                <TextView style="@style/Body" android:text="@string/bt_aware_help" android:layout_marginTop="8dp"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/bt_receiver_settings" style="@style/Panel" android:accessibilityPaneTitle="@string/receiver" android:visibility="gone">
+                <RadioGroup android:id="@+id/bt_receiver_network" android:orientation="vertical" android:saveEnabled="false"
+                    android:layout_width="match_parent" android:layout_height="wrap_content">
+                    <RadioButton android:id="@+id/bt_receiver_off" style="@style/Option" android:saveEnabled="false"
+                        android:text="@string/bt_receiver_off"/>
+                    <RadioButton android:id="@+id/bt_receiver_aware" style="@style/Option" android:saveEnabled="false"
+                        android:text="@string/bt_receiver_aware" android:layout_marginTop="8dp"/>
+                </RadioGroup>
+            </LinearLayout>
+            <TextView android:id="@+id/bt_unsupported" style="@style/Body" android:layout_marginTop="10dp"
+                android:text="@string/bt_aware_unsupported" android:visibility="gone"/>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

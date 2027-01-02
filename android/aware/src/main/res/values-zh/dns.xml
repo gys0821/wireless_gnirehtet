@@ -7,7 +7,7 @@
     <string name="dns_quad9">Quad9</string>
     <string name="dns_adguard">AdGuard</string>
     <string name="dns_custom">自定义</string>
-    <string name="dns_summary">DNS · %1$s\n%2$s</string>
+    <string name="dns_summary">%1$s · %2$s</string>
     <string name="dns_custom_help">请输入 A 可以访问的 DNS 服务器的 IPv4 地址。如需使用私有地址或运营商级 NAT（CGNAT）共享地址，请将两台设备上的应用都更新至 0.4.1 或更高版本。</string>
     <string name="dns_primary">DNS 1</string>
     <string name="dns_secondary">DNS 2（可选）</string>

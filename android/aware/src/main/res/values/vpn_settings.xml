@@ -13,15 +13,13 @@
     <string name="vpn_default_on">Preselected when you start sharing. You can turn it off for a single session.</string>
     <string name="vpn_default_off">Manual approval by default. You can turn on automatic reapproval for a single session.</string>
     <string name="vpn_default_detail">When your VPN app reconnects, WGNI rechecks the VPN owner and IPv4 coverage before restoring access.</string>
-    <string name="vpn_manual_detail">If the VPN reconnects, approve it in Diagnostics on A. This choice applies to this session only.</string>
+    <string name="vpn_manual_detail">If the VPN reconnects, approve it on A under Settings → Per-app VPN. This choice applies to this session only.</string>
     <string name="vpn_android_settings">Android VPN settings</string>
     <string name="vpn_settings_missing">Open VPN settings in the Android Settings app.</string>
     <string name="vpn_session_locked">This connection does not allow live VPN changes. Update WGNI on both devices and reconnect.</string>
-    <string name="vpn_auto_help">B can switch methods on its home screen. For automatic recovery, enable automatic switching on B before connecting.</string>
+    <string name="vpn_auto_help">On B, switch methods on the main screen or enable automatic switching before connecting.</string>
     <string name="vpn_coded_help">Long Range is best for small requests. Large transfers and reconnection can take longer.</string>
     <string name="vpn_switch_help">Switch methods from the home screen. Apps may need to reconnect. Selected apps stay blocked until the VPN route is ready.</string>
-    <string name="vpn_view_status">View connection diagnostics</string>
-    <string name="vpn_active_transport">%1$s · %2$s</string>
     <string name="vpn_how">Selected apps → VPN on A\nOther apps → Termux on A</string>
     <string name="vpn_allow_off">A · Requests off</string>
     <string name="vpn_allow_auto">A · Requests allowed · Automatic reapproval</string>

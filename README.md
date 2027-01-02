@@ -4,7 +4,7 @@ Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Cl
 
 [Install or update](#install-or-update) · [Quick start](#quick-start) · [Termux setup](#termux-setup-on-a) · [Relay commands](#relay-commands) · [Per-app VPN](#per-app-vpn) · [VPN setup guide](docs/per-app-vpn.md) · [Bluetooth tests](docs/bluetooth-test.md)
 
-**Relay app experiment.** This branch adds [optional VPN data usage separation](docs/per-app-vpn.md#optional-wgni-relay-on-a) to 0.7.0. The public 0.7.0 downloads below predate the feature. Use the [paired test build](#build-from-source) on A. B needs only WGNI Aware. [한국어 사용법](docs/per-app-vpn.ko.md#선택-기능-wgni-relay로-데이터-사용량-분리)
+**Relay app experiment.** This branch adds [optional VPN data usage separation](docs/per-app-vpn.md#optional-wgni-relay-on-a) to 0.7.0. The menu paths below follow this branch. The public 0.7.0 downloads predate the new layout and the optional relay app. Use the [paired test build](#build-from-source) on A. B needs only WGNI Aware. [한국어 사용법](docs/per-app-vpn.ko.md#선택-기능-wgni-relay로-데이터-사용량-분리)
 
 **New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default** and works across all three connection methods. To let B switch methods, set A to **Auto · B chooses**. A can also [start the relay automatically](#start-the-relay-automatically) and stop it when sharing ends.
 
@@ -36,7 +36,7 @@ Both devices need **Android 11 or later** and support for the selected [connecti
 
 ## Language settings
 
-Tap **Settings** at the top of the main screen. Under **Language**, choose **System default**, **English**, **Simplified Chinese** or **Korean**. Each device can use a different language. The Termux scripts always display messages in English. You can also set [Receiver DNS](#dns-settings) here while no session is running.
+Open **Settings → Language** from the main screen. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. Each device can use a different language. The Termux scripts always display messages in English. You can also set [Receiver DNS](#dns-settings) here while no session is running.
 
 ## Install or update
 
@@ -265,7 +265,7 @@ For the first two modes, follow these steps.
 
 For either Bluetooth method, turn Bluetooth on and keep the devices close for the first connection. Android 12 and later require **Nearby devices** permission. On Android 11, enable Location services and grant **Precise location** on B and on A if you want A to scan for B. Wi-Fi can remain off. Tap **Allow connections** on A and **Connect** on B. No manual Bluetooth pairing is required. WGNI authenticates and encrypts the connection in the app. Use a randomly generated code shared only with the intended peer.
 
-**Classic visibility** lets other nearby devices discover the phone you make visible. WGNI requests up to five minutes and Android controls the duration. On A, choose **Start without visibility (saved B)** for a known device. This keeps the Classic listener available in both Auto and Classic modes. B may ask when you first connect over Classic or choose Classic during a switch. Existing connections continue when visibility expires. If A is hidden, B can still try a known device or let A find it. You can also tap **Make A visible again** on A.
+**Classic visibility** lets other nearby devices discover the phone you make visible. WGNI requests up to five minutes and Android controls the duration. If B has saved A, open **Settings → Bluetooth → A · Provider** on A and enable **Start without visibility (saved B)** before sharing. This keeps the Classic listener available in both Auto and Classic modes. B may ask when you first connect over Classic or choose Classic during a switch. Existing connections continue when visibility expires. If A is hidden, B can still try a known device or let A find it. You can also tap **Make A visible again** on A.
 
 Classic can use ordinary Bluetooth LE advertisements to help the phones find each other. Internet traffic uses Classic RFCOMM. Both phones can group [complete packets](docs/how-it-works.md#3-one-round-trip-to-a-website) before sending them to reduce overhead during uploads and downloads.
 
@@ -277,19 +277,19 @@ Android can confirm LE Coded in both directions but cannot report the actual cod
 
 ### Per-app VPN
 
-Open **Per-app VPN** on the main screen or at the top of **Settings**. The controls for your current role appear first. Both roles start with VPN sharing off. On A, **Android VPN settings** opens the system settings. During a session, select **View connection diagnostics** to check both routes.
+Open **Settings → Per-app VPN**. The **A · Provider** or **B · Receiver** tab opens for the current role. You can browse the other tab without changing your role or connection method. Both roles start with VPN sharing off. On A, **Android VPN settings** opens the system settings. During a split session, the panel above the tabs shows the live **Direct** and **VPN** routes for this device.
 
 Use this option only with a trusted receiver. A can see the requested route but cannot verify which app on B asked for it. B may be able to reach private services through A’s VPN.
 
 1. **Both phones** — Stop any active WGNI sessions. Save the [same fixed code](#fixed-code). Use **Connection method** on each phone’s main screen. Choose the same method on both phones or select **Auto · B chooses** on A and the initial method on B. To try other methods if the connection drops, enable **Switch automatically on disconnect** on B’s main screen before connecting.
 2. **A** — Keep mobile data on. Start the relay in Termux unless you enabled [automatic startup](#start-the-relay-automatically). In the external VPN’s split tunneling settings, include **WGNI Aware** and exclude **Termux**. Connect the VPN and check the server. A policy that blocks Termux outside the VPN prevents the two routes from working together.
-3. **A** — In **Per-app VPN**, turn on **Allow per-app VPN requests from B**. Return to the main screen and tap **Allow connections**. With an active VPN, **Automatically reapprove during this session** starts checked by default. Clear it for manual recovery this time. Confirm the current VPN to start sharing.
-4. **B** — In **Per-app VPN → B · Receiver**, tap **Choose apps to use the VPN**. Search by name or package in **All apps**. Clear the search, review your choices in **Selected**, then tap **Save and enable**. Return to the main screen, tap **Connect** and grant Android VPN permission.
-5. **Both phones** — Check the per-app VPN panel at the top of **Diagnostics**. Once B shows **Ready** for **Direct** and **VPN**, open fresh connections from one selected and one unselected app and [check their public IPv4 addresses](docs/aware-test.md#12-test-per-app-vpn).
+3. **A** — In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B**. Return to the main screen and tap **Allow connections**. With an active VPN, **Automatically reapprove during this session** starts checked by default. Clear it for manual recovery this time. Confirm the current VPN to start sharing.
+4. **B** — In **Settings → Per-app VPN → B · Receiver**, tap **Choose apps to use the VPN**. Search by name or package in **All apps**. Clear the search, review your choices in **Selected**, then tap **Save and enable**. Return to the main screen, tap **Connect** and grant Android VPN permission.
+5. **Both phones** — Check the route status in **Settings → Per-app VPN**. Once B shows **Ready** for **Direct** and **VPN**, open fresh connections from one selected and one unselected app and [check their public IPv4 addresses](docs/aware-test.md#12-test-per-app-vpn).
 
 **Optional on this branch.** To have WGNI Relay own the VPN sockets on A, install the matching relay APK on A, include both WGNI apps in the same external VPN and enable **Separate VPN data usage** before sharing. Keep Termux excluded. The relay starts on demand. If it is unavailable, selected traffic stays blocked until recovery. [Check the data counters on your phone](docs/aware-test.md#optional-wgni-relay-on-a).
 
-**When A’s VPN disconnects**, WGNI blocks the selected traffic while B’s WGNI VPN stays active. Other apps can continue through Termux if the relay and wireless link are working. For manual recovery, reconnect the external VPN on A, check its server and tap **Diagnostics → Approve current VPN**. Start a new request on B. Some apps need a restart. If A starts sharing without a VPN, selected apps stay blocked until A approves one.
+**When A’s VPN disconnects**, WGNI blocks the selected traffic while B’s WGNI VPN stays active. Other apps can continue through Termux if the relay and wireless link are working. For manual recovery, reconnect the external VPN on A, check its server and tap **Settings → Per-app VPN → Approve current VPN**. Start a new request on B. Some apps need a restart. If A starts sharing without a VPN, selected apps stay blocked until A approves one.
 
 **Automatic reapproval by default** is on in the **A · Provider** section. Change it while sharing is stopped to set the initial choice for future sessions. Changing the checkbox in the confirmation dialog affects only that session. Stopping sharing or approving a VPN manually ends automatic reapproval for that session.
 
@@ -297,19 +297,19 @@ The external VPN client on A must reconnect first. WGNI compares the covered IPv
 
 **Protection ends when B’s WGNI VPN stops**, including after a manual disconnect, permission revocation or process termination. Android can then use B’s other networks. WGNI classifies IPv4 TCP and UDP by the socket owner. Apps sharing a UID take the same route. System DNS and requests made by a different app can travel through Termux. Verify the actual exit and behavior during loss with non-sensitive traffic.
 
-During a split session, open **Diagnostics → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. A full queue and an early admission limit have separate counters. B reports the peak per flow and breaks owner lookups down by TCP and UDP. The p95 and p99 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
+During a split session, open **Settings → Per-app VPN → Show route performance** on both phones. B shows socket owner lookup times and queue expiry. On A, a crowded VPN queue temporarily pauses TCP reads. Check retransmissions and drops separately. A full queue and an early admission limit have separate counters. B reports the peak per flow and breaks owner lookups down by TCP and UDP. The p95 and p99 figures are approximate upper bounds for local processing times in microseconds. Counters stay in memory for this connection. The VPN relay counters reset when A replaces the relay.
 
-**Change routing from B.** You can also connect with per-app VPN off. On B’s main screen or in **Per-app VPN**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
+**Change routing from B.** You can also connect with per-app VPN off. On B, open **Settings → Per-app VPN → B · Receiver**, choose apps and tap **Apply and reconnect**. Use **Turn off per-app VPN** to send all apps through Termux, including any blocked apps. Confirm the change. The saved list stays on B. Tap **Turn on per-app VPN** to use it again. While off, **Save list only** leaves traffic unchanged.
 
 While per-app VPN is on, use **Save changes** to edit the list. B keeps the existing stream and TCP bindings for apps that stay on the same route. Open fresh connections for apps that change routes. Turning the feature on or off briefly pauses both routes. WGNI keeps B’s Android VPN. On fixed Wi-Fi Aware it reopens the transfer on the same data path. On Bluetooth and in Auto it authenticates a new stream within the same sharing session. A handover negotiates fresh routes. Selected apps stay blocked until the VPN route is ready. Reopen existing connections after a switch. Long Range works best with small transfers. See the [Classic checks](docs/bluetooth-test.md#classic-per-app-vpn).
 
-If Android updates a selected app, B pauses forwarding and verifies the app’s UID and signing identity. A matching update can reconnect automatically. If verification fails or the app was removed, review the app list on B before retrying. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
+If Android updates a selected app, B pauses forwarding and verifies the app’s UID and signing identity. A matching update can reconnect automatically. If verification fails or the app was removed, review the app list on B before retrying. If A denies a live request, forwarding pauses on B. Use **Retry VPN request** on the **B · Receiver** tab within the same sharing session or explicitly turn off per-app VPN to resume ordinary sharing. If A restarts sharing to change its permission, reconnect B to the new session. B cannot change A’s permission, external VPN client or exit server.
 
 ### Apps on B report being offline over Bluetooth
 
-On B, end the session and open **Settings → Bluetooth · App connectivity → B · Receiver**. Both Bluetooth methods support an optional Wi-Fi Aware control link. On a fresh install, the link is off on both A and B. In-place updates preserve saved choices, including the older setting shared by both roles. WGNI requests the link only if the older Android connectivity check reports no connection. Internet packets continue over the chosen Bluetooth link even if control setup fails.
+On B, end the session and open **Settings → Bluetooth → B · Receiver**. Both Bluetooth methods support an optional Wi-Fi Aware control link. On a fresh install, the link is off on both A and B. In-place updates preserve saved choices, including the older setting shared by both roles. WGNI requests the link only if the older Android connectivity check reports no connection. Internet packets continue over the chosen Bluetooth link even if control setup fails.
 
-* **Wi-Fi Aware control link** uses an authenticated connection to A. Enable Wi-Fi and grant Aware permissions on both devices. Enable **Allow Wi-Fi Aware control links** on A.
+* **Wi-Fi Aware control link** uses an authenticated connection to A. Enable Wi-Fi and grant Aware permissions on both devices. On A, open **Settings → Bluetooth → A · Provider** and enable **Allow Wi-Fi Aware control links**.
 * **Off** skips the control link. An in-place update also uses **Off** if B’s previous selection is no longer available.
 
 Check **Diagnostics** on B. Compare control status, the legacy Android connection result and **Check internet**. Reopen the affected app after the control connects. Android validation, app playback and speed depend on the device and the app. See [how the control link works](docs/how-it-works.md#app-connectivity-on-b) and [device tests](docs/bluetooth-test.md#english-checklist).
@@ -337,7 +337,7 @@ WGNI 0.7.0 accepts fixed codes only. If an older build offers a choice, select *
 
 To revoke a shared code, tap **Stop allowing → Change** on A and save a new code. Update only trusted receivers. **Delete** clears the code for the selected role on the current device.
 
-**Saved Classic devices.** On B, choose **Bluetooth Classic**. Once you save the code, connect over Classic to save A automatically or tap **Save** to enter an address. Tap the current device to open **Saved A devices** and select a provider. Use **Alias** or **Delete** to edit or remove the selected entry. **Connect to saved device** is on by default. If that direct attempt fails, B searches by code. Turn it off to search for a new provider. Every connection still requires authentication.
+**Saved Classic devices.** On B, save the fixed code and connect over Classic to save A automatically. To manage devices, disconnect and open **Settings → Bluetooth → B · Receiver**. Tap **Save** to enter an address manually. Tap the current device to open **Saved A devices** and select a provider. Use **Alias** or **Delete** to edit or remove the selected entry. **Connect to saved device** is on by default. If that direct attempt fails, B searches by code. Turn it off to search for a new provider. Every connection still requires authentication.
 
 B encrypts up to 32 addresses and aliases and excludes them from backups. Each entry expires seven days after addition or the latest successful connection. Changing or deleting B’s fixed code clears the list.
 
@@ -364,7 +364,7 @@ See [relay commands](#relay-commands) to change modes or [reset a lost PIN](#cha
 
 ### DNS settings
 
-Before connecting on B, open **Settings → DNS settings** or tap **DNS settings** on the receiver screen. Choose **Default** (`8.8.8.8`), Google, Cloudflare, Quad9, AdGuard or **Custom** and tap **Save**. For custom DNS, enter one or two IPv4 addresses reachable from Termux on A. Private and CGNAT resolvers require 0.4.1 or later on both devices.
+Before connecting on B, open **Settings → Receiver DNS**. Choose **Default** (`8.8.8.8`), Google, Cloudflare, Quad9, AdGuard or **Custom** and tap **Save**. For custom DNS, enter one or two IPv4 addresses reachable from Termux on A. Private and CGNAT resolvers require 0.4.1 or later on both devices.
 
 On **LE Long Range**, WGNI keeps a [DNS cache](docs/how-it-works.md#dns-server-selection-and-response-checks) in memory on B. It separates resolvers and drops the cache when the connection ends or switches.
 
@@ -386,7 +386,7 @@ For Long Range, compare B’s signal strength and coding requests with the traff
 Both phones can prioritize Long Range TCP ACKs across connections while preserving packet order within each connection. Compare [local ACK send delays](docs/bluetooth-test.md#english-checklist) during simultaneous uploads and downloads.
 
 - **Log** lists the latest events first. Tap an event to see its details. After a disconnect, compare the first warning or failure before the retries on **both devices**. Match the local times and device roles. Session numbers are local to each device.
-- **Diagnostics** shows the current connection and the latest problem with suggested checks. If a page stalls while WGNI still shows **Connected**, compare the last peer response with the last data received. A peer can answer a heartbeat while internet traffic is stalled. Check A’s internet access and relay, then B’s DNS and VPN counters.
+- **Diagnostics** shows the current connection and the latest problem with suggested checks. If a page stalls while WGNI still shows **Connected**, compare the last peer response with the last data received. A peer can answer a heartbeat while internet traffic is stalled. Check A’s internet access and relay, then B’s DNS readings. For split traffic, check both routes in **Settings → Per-app VPN**.
 - **Diagnostics → Check internet** is optional while connected. Confirm each test to send one HTTPS request to Google’s `connectivitycheck.gstatic.com` through WGNI’s default mobile network or VPN on A, or through B’s WGNI VPN. A’s result cannot confirm which route Termux uses. Google sees the public IP address and mobile data charges may apply. If only this site fails, try another HTTPS page.
 
 **Screenshots.** WGNI allows screenshots, including dialogs. Hide visible codes, PINs and device addresses before sharing a capture.

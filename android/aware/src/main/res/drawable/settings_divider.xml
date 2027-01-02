@@ -1,0 +1,7 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="62dp" android:insetRight="14dp">
+    <shape>
+        <size android:height="1dp"/>
+        <solid android:color="@color/line"/>
+    </shape>
+</inset>

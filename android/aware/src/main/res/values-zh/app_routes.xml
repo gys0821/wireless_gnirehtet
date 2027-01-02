@@ -5,7 +5,7 @@
     <string name="app_routes_confirm">允许 B 使用当前 VPN 吗？共享前请核对 A 上的 VPN 应用和服务器。</string>
     <string name="app_routes_auto_reapprove">仅在本次共享期间自动重新授权 VPN</string>
     <string name="app_routes_auto_warning">如果 Android 隐藏了 VPN 应用的身份信息，覆盖相同 IPv4 地址范围的其他 VPN 也可能自动获得授权。</string>
-    <string name="app_routes_no_vpn">未检测到已连接的 VPN，目前只能使用普通网络。要解除对所选应用的限制，请在 A 上连接 VPN 并在“诊断”中授权。</string>
+    <string name="app_routes_no_vpn">未检测到已连接的 VPN，目前只能使用普通网络。要解除对所选应用的限制，请在 A 上连接 VPN 并在设置 → 按应用使用 VPN 中授权。</string>
     <string name="app_routes_wait_vpn">B 上所选应用的网络访问已被阻止。请在 A 上连接允许此 WGNI 应用使用的 VPN。</string>
     <string name="app_routes_restored_vpn">之前授权的 VPN 已恢复。重新授权前，B 上所选应用的网络访问仍会被阻止。</string>
     <string name="app_routes_new_vpn">检测到新的 VPN。授权前，B 上所选应用的网络访问仍会被阻止。</string>

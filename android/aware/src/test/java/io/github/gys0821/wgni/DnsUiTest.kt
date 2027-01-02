@@ -20,7 +20,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DnsUiTest {
-    private val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    private val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
     private val activity = controller.get()
     private val options = activity.getSharedPreferences("choices", Context.MODE_PRIVATE)
     private val main get() = shadowOf(Looper.getMainLooper())
@@ -48,32 +48,32 @@ class DnsUiTest {
     }
 
     @Test fun receiverPreservesDnsAcrossRoleChangesAndLocksItDuringConnection() {
-        val controls = activity.findViewById<View>(R.id.dns_controls)
         val edit = activity.findViewById<View>(R.id.dns_edit)
-        assertEquals(View.GONE, controls.visibility)
-        tap(R.id.receiver)
-        assertEquals(View.VISIBLE, controls.visibility)
+        assertTrue(edit.isShown && edit.isEnabled)
         assertTrue(summary.contains("8.8.8.8"))
         val dialog = editor(DnsPreset.CLOUDFLARE)
         assertEquals(View.GONE, dialog.findViewById<View>(R.id.dns_custom).visibility)
         assertTrue(dialog.findViewById<TextView>(R.id.dns_preview).text.contains("1.1.1.1"))
         dialog.confirm()
-        tap(R.id.provider)
-        tap(R.id.receiver)
+        options.edit().putBoolean("host", false).apply()
+        controller.pause().resume()
         assertTrue(summary.contains("Cloudflare") && summary.contains("1.1.1.1") && summary.contains("1.0.0.1"))
         Link.show(R.string.connecting, false)
-        assertEquals(View.GONE, edit.visibility)
+        assertFalse(edit.isEnabled)
         Link.show(R.string.active, false)
-        assertEquals(View.GONE, edit.visibility)
-        assertTrue(activity.findViewById<View>(R.id.toggle).isEnabled)
+        assertFalse(edit.isEnabled)
+        assertTrue(activity.findViewById<View>(R.id.dns_note).isShown)
         Link.show(R.string.idle)
-        assertEquals(View.VISIBLE, edit.visibility)
-        tap(R.id.provider)
-        assertEquals(View.GONE, controls.visibility)
+        assertTrue(edit.isEnabled)
+        assertFalse(activity.findViewById<View>(R.id.dns_note).isShown)
+        val pending = editor(DnsPreset.QUAD9)
+        Link.reserveAppRoutes()
+        assertFalse(pending.isShowing)
+        assertFalse(edit.isEnabled)
+        assertEquals(DnsPreset.CLOUDFLARE, DnsSettings.load(options).preset)
     }
 
     @Test fun customRequiresValidAddressesAndCancelKeepsSavedValues() {
-        tap(R.id.receiver)
         val dialog = editor(DnsPreset.CUSTOM)
         assertEquals(View.VISIBLE, dialog.findViewById<View>(R.id.dns_custom).visibility)
         val first = dialog.findViewById<EditText>(R.id.dns_primary)
@@ -105,7 +105,6 @@ class DnsUiTest {
     }
 
     @Test fun receiverSavesAndReopensCarrierAndPrivateDnsServers() {
-        tap(R.id.receiver)
         val dialog = editor(DnsPreset.CUSTOM)
         dialog.findViewById<EditText>(R.id.dns_primary).setText("100.80.12.34")
         dialog.findViewById<EditText>(R.id.dns_secondary).setText("192.168.1.1")
@@ -125,7 +124,7 @@ class DnsUiTest {
 
     @Test fun invalidSavedChoiceCanBeReplacedWithoutEditingThePairingCode() {
         options.edit().putString("dns_preset", "unknown").apply()
-        tap(R.id.receiver)
+        controller.pause().resume()
         assertEquals(activity.getString(R.string.dns_needs_edit), summary)
         val dialog = editor(DnsPreset.CUSTOM)
         dialog.findViewById<EditText>(R.id.dns_primary).setText("8.8.8.8")

@@ -20,7 +20,7 @@ android {
         applicationId 'io.github.gys0821.wgni'
         minSdk 30
         targetSdk 35
-        versionCode 41
+        versionCode 42
         versionName '0.7.0'
         // Build availability only. Both sharing consent and app selection
         // still default to off, including on upgrade from 0.6.2.

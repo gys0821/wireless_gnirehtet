@@ -13,15 +13,13 @@
     <string name="vpn_default_on">开始共享时默认勾选自动重新授权。你也可以仅在本次共享中关闭它。</string>
     <string name="vpn_default_off">默认手动授权。你也可以仅在本次共享中开启自动重新授权。</string>
     <string name="vpn_default_detail">外部 VPN 应用重新连接后，WGNI 会核对 VPN 应用信息和 IPv4 路由范围，再恢复共享。</string>
-    <string name="vpn_manual_detail">VPN 重新连接后，请在 A 的“诊断”中手动授权。此选择仅在本次共享中生效。</string>
+    <string name="vpn_manual_detail">VPN 重新连接后，请在 A 的“设置 → 按应用使用 VPN”中手动授权。此选择仅在本次共享中生效。</string>
     <string name="vpn_android_settings">Android VPN 设置</string>
     <string name="vpn_settings_missing">请在 Android 设置中打开 VPN 设置。</string>
     <string name="vpn_session_locked">当前连接不允许更改按应用使用 VPN 的设置。请在两台设备上更新 WGNI 并重新连接。</string>
-    <string name="vpn_auto_help">B 可在主屏幕上切换连接方式。要在断线后尝试其他方式，请在连接前在 B 上启用自动切换。</string>
+    <string name="vpn_auto_help">可在 B 的主屏幕上切换连接方式，或在连接前启用自动切换。</string>
     <string name="vpn_coded_help">长距离模式适合传送少量数据。传送大文件和重新连接可能需要更长时间。</string>
     <string name="vpn_switch_help">可在主屏幕上切换连接方式。应用可能需要重新连接。VPN 路径就绪之前，所选应用的流量将被阻止。</string>
-    <string name="vpn_view_status">查看连接诊断</string>
-    <string name="vpn_active_transport">%1$s · %2$s</string>
     <string name="vpn_how">所选应用 → A 的 VPN\n其他应用 → A 的 Termux</string>
     <string name="vpn_allow_off">A · 不允许请求</string>
     <string name="vpn_allow_auto">A · 允许请求 · 自动重新授权</string>

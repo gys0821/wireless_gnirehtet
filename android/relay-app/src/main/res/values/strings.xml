@@ -4,7 +4,7 @@
     <string name="client_name">WGNI Aware</string>
     <string name="client_version">WGNI Aware %1$s</string>
     <string name="paired">WGNI Aware recognized. Signatures match.</string>
-    <string name="update">WGNI Aware recognized. Update to build %1$d or later to open Relay from Aware.</string>
+    <string name="update">WGNI Aware recognized. Update to build %1$d or later for the new VPN settings.</string>
     <string name="missing">Install WGNI Aware from the same release on this profile.</string>
     <string name="untrusted">The WGNI Aware signature does not match. Install both apps from the same publisher.</string>
     <string name="disabled">Enable WGNI Aware in Android settings.</string>
@@ -13,7 +13,7 @@
     <string name="open_failed">Could not open WGNI Aware.</string>
     <string name="help">Setup</string>
     <string name="role">On device A, Relay handles VPN traffic for the apps selected on B. Aware starts and stops it automatically.</string>
-    <string name="setup">Include WGNI Aware and WGNI Relay in the same external VPN. Exclude Termux. On A, stop sharing and enable Separate VPN data usage in Per-app VPN. Resume sharing and approve the VPN in Diagnostics.</string>
+    <string name="setup">Include WGNI Aware and WGNI Relay in the same external VPN. Exclude Termux. Stop sharing on A. In WGNI Aware, go to Settings → Per-app VPN → A and turn on Separate VPN data usage. Approve the VPN when you resume sharing. You can approve it again on the same settings page.</string>
     <string name="session_title">Relay status</string>
     <string name="idle">Idle</string>
     <string name="idle_hint">Waiting for a relay request from WGNI Aware.</string>

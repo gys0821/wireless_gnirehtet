@@ -35,7 +35,7 @@ class VpnReapprovalUiTest {
 
     private val approval = Approval()
     private val main get() = shadowOf(Looper.getMainLooper())
-    private val controller = Robolectric.buildActivity(DiagnosticsActivity::class.java)
+    private val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java)
     private val screen get() = controller.get()
     private val status get() = screen.findViewById<TextView>(R.id.vpn_recovery)
     private val button get() = screen.findViewById<Button>(R.id.vpn_reapprove)
@@ -170,7 +170,7 @@ class VpnReapprovalUiTest {
         Link.inspect = { routedSnapshot(false) }
         refresh()
         assertTrue(panel.isShown)
-        assertTrue(screen.findViewById<TextView>(R.id.vpn_diagnostics_title).text.contains(
+        assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains(
             screen.getString(R.string.receiver)))
         assertEquals(screen.getString(R.string.vpn_diag_receiver_blocked), note.text.toString())
         assertEquals(View.GONE, status.visibility)
@@ -216,7 +216,7 @@ class VpnReapprovalUiTest {
         assertEquals(View.VISIBLE, status.visibility)
         assertEquals(screen.getString(R.string.app_routes_wait_vpn), status.text.toString())
         assertEquals(View.GONE, button.visibility)
-        assertTrue(screen.findViewById<TextView>(R.id.live_summary).text.contains("NETWORK_LOST"))
+        assertTrue(screen.findViewById<TextView>(R.id.vpn_routes_summary).text.contains("NETWORK_LOST"))
 
         val restored = prompt(same = true)
         assertEquals(screen.getString(R.string.app_routes_restored_vpn), status.text.toString())
@@ -283,7 +283,23 @@ class VpnReapprovalUiTest {
         assertTrue(approval.calls.isEmpty())
     }
 
-    @Test fun leavingDiagnosticsDismissesTheDialogAndInvalidatesItsCallback() {
+    @Test fun switchingRoleTabsCannotReassignTheActiveProviderSession() {
+        val candidate = VpnCandidate()
+        approval.state = VpnRecoveryState(candidate, false)
+        screen.findViewById<View>(R.id.vpn_receiver_tab).performClick()
+        refresh()
+        assertTrue(screen.findViewById<View>(R.id.vpn_receiver_panel).isShown)
+        assertFalse(screen.findViewById<View>(R.id.vpn_provider_panel).isShown)
+        assertTrue(button.isShown)
+        assertTrue(approval.calls.isEmpty())
+        assertTrue(button.performClick())
+        ShadowAlertDialog.getLatestAlertDialog().click()
+        assertSame(candidate, approval.calls.single())
+        assertEquals(true, Link.provider)
+        assertTrue(screen.findViewById<View>(R.id.vpn_receiver_panel).isShown)
+    }
+
+    @Test fun leavingVpnSettingsDismissesTheDialogAndInvalidatesItsCallback() {
         val old = prompt()
         controller.pause().stop()
         stopped = true

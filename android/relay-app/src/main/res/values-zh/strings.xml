@@ -3,7 +3,7 @@
     <string name="client_name">WGNI Aware</string>
     <string name="client_version">WGNI Aware %1$s</string>
     <string name="paired">已识别 WGNI Aware，两个应用的签名一致。</string>
-    <string name="update">已识别 WGNI Aware。请更新至构建 %1$d 或更高版本，以便从主应用打开 Relay。</string>
+    <string name="update">已识别 WGNI Aware。更新至构建 %1$d 或更高版本即可使用新的 VPN 设置页面。</string>
     <string name="missing">请在此用户资料中安装同一发行版的 WGNI Aware。</string>
     <string name="untrusted">WGNI Aware 签名不一致。请安装由同一发布者签名的两个应用。</string>
     <string name="disabled">请在 Android 设置中启用 WGNI Aware。</string>
@@ -12,7 +12,7 @@
     <string name="open_failed">无法打开 WGNI Aware。</string>
     <string name="help">设置说明</string>
     <string name="role">Relay 在设备 A 上为 B 所选的应用中继 VPN 流量。WGNI Aware 会自动启动和停止中继。</string>
-    <string name="setup">请将 WGNI Aware 和 WGNI Relay 加入同一个外部 VPN，并排除 Termux。在 A 上停止共享，在按应用 VPN 中开启单独统计 VPN 流量。重新共享后，在诊断页面批准 VPN。</string>
+    <string name="setup">请将 WGNI Aware 和 WGNI Relay 加入同一个外部 VPN，并排除 Termux。在 A 上停止共享，打开 WGNI Aware 的设置 → 按应用使用 VPN → A，开启单独统计 VPN 流量。重新共享时授权 VPN。需要重新授权时，返回同一设置页面即可。</string>
     <string name="session_title">中继状态</string>
     <string name="idle">待机</string>
     <string name="idle_hint">正在等待 WGNI Aware 发出中继请求。</string>

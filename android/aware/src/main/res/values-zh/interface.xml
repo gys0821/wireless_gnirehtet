@@ -5,10 +5,19 @@
     <string name="language_system">跟随系统</string>
     <string name="device_role">本机角色</string>
     <string name="receiver_dns">接收端 DNS</string>
-    <string name="dns_idle">在 B 下次连接 VPN 时生效。</string>
     <string name="dns_locked">请先结束当前会话再更改 DNS 设置。</string>
     <string name="quick_minutes">%1$d 分钟</string>
-    <string name="about_version">版本 %1$s</string>
+    <string name="about_version">版本 %1$s · 构建 %2$d</string>
     <string name="receiver_safety">请只连接可信的提供端。B 的流量将通过 A 转发。</string>
     <string name="session_mode">%1$s  /  %2$s</string>
+    <string name="settings_network">网络</string>
+    <string name="settings_app">应用</string>
+    <string name="open_about">关于 WGNI</string>
+    <string name="settings_bluetooth">蓝牙</string>
+    <string name="settings_bluetooth_note">已保存的设备、可见性和应用联网状态</string>
+    <string name="settings_classic_code">请先在主屏幕为此角色保存固定代码，然后再设置传统蓝牙。</string>
+    <string name="review_connection_settings">连接前，请检查设置中的网络选项。</string>
+    <string name="transport_help">连接方式说明</string>
+    <string name="provider_ready_help">请在 Termux 中启动中继，然后点按“允许连接”。</string>
+    <string name="receiver_ready_help">A 允许连接后，请点按“连接”。</string>
 </resources>

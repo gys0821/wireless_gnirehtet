@@ -31,9 +31,6 @@ internal class ClassicDeviceDialogs(
     private val memory get() = ClassicMemory(activity, codes())
     private var current: AlertDialog? = null
 
-    val skipVisibility get() = options.getBoolean("classic_skip_visibility", false)
-    val useSavedClassic get() = memory.useSaved && memory.devices().isNotEmpty()
-
     init {
         picker.setOnClickListener { pick() }
         activity.findViewById<Button>(R.id.classic_device_add).setOnClickListener { edit(null) }
@@ -52,14 +49,14 @@ internal class ClassicDeviceDialogs(
             return
         }
         option.setOnClickListener {
-            if (Link.provider != null) return@setOnClickListener
-            if (host) options.edit().putBoolean("classic_skip_visibility", option.isChecked).apply()
+            if (!Link.canEditAppRoutes) return@setOnClickListener
+            if (host) options.skipClassicVisibility = option.isChecked
             else memory.useSaved = option.isChecked
         }
         if (host) {
             option.visibility = View.VISIBLE
             option.setText(R.string.bt_skip_visibility)
-            option.isChecked = skipVisibility
+            option.isChecked = options.skipClassicVisibility
             hint.setText(R.string.bt_skip_visibility_hint)
             return
         }
@@ -87,7 +84,7 @@ internal class ClassicDeviceDialogs(
     }
 
     private fun update(change: ClassicMemory.() -> Unit) {
-        if (Link.provider != null) return
+        if (!Link.canEditAppRoutes) return
         try {
             memory.change()
         } catch (_: Exception) {
@@ -99,7 +96,7 @@ internal class ClassicDeviceDialogs(
     }
 
     private fun pick() {
-        if (Link.provider != null) return
+        if (!Link.canEditAppRoutes) return
         val devices = memory.devices()
         if (devices.isEmpty()) return refresh()
         val labels = devices.map { it.label() }.toTypedArray()
@@ -122,7 +119,7 @@ internal class ClassicDeviceDialogs(
     }
 
     private fun edit(device: SavedClassicProvider?) {
-        if (Link.provider != null) return
+        if (!Link.canEditAppRoutes) return
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (20 * resources.displayMetrics.density).toInt()
@@ -161,7 +158,7 @@ internal class ClassicDeviceDialogs(
     }
 
     private fun confirmRemoval(device: SavedClassicProvider) {
-        if (Link.provider != null) return
+        if (!Link.canEditAppRoutes) return
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.bt_device_delete)
             .setMessage(activity.getString(R.string.bt_device_delete_confirm, device.label()))

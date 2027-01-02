@@ -1,6 +1,6 @@
 # WGNI Aware · Migration from 0.1.0
 
-This guide uses WGNI Aware 0.7.0 (Android version code 34). For a [local build](../README.md#build), install the same debug APK on both devices.
+This guide uses WGNI Aware 0.7.0 (Android version code 34). For a [local build](../README.md#build-from-source), install the same debug APK on both devices. Menu paths follow the current branch layout.
 
 **Upgrading from 0.2.0 or later?** Skip the 0.1.0 cleanup. Tap **Disconnect** on B and stop sharing on A. Follow [Install or update](../README.md#install-or-update) on both devices. Android requires the same package and a compatible signing certificate for an in-place update. This keeps saved fixed codes, the relay PIN and DNS settings. Local or CI test keys can differ from the installed release key. If the signatures conflict, keep the installed app until you have a compatible APK. Uninstalling deletes its private settings.
 
@@ -11,9 +11,9 @@ To enable automatic startup or save your preferred relay mode in Termux, stop an
 - For [automatic startup](../README.md#start-the-relay-automatically), install the new launcher at `~/wgni-0.7.0/relay.sh` and run `bash "$HOME/wgni-0.7.0/relay.sh" --setup-auto` once. Review the command permission before enabling it. A starts and stops the relay from WGNI even when the sharing timer is off.
 - For regular sharing, run `bash ~/wgni-0.7.0/relay.sh` and answer **n** if asked about app control. Stop this relay manually.
 - For automatic relay shutdown with or without a countdown, follow the [sharing timer instructions](../README.md#sharing-timer). The older 0.6.2 launcher still accepts `--timer` for each session.
-- On each device, tap **Settings**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
+- On each device, tap **Settings → Language**. Choose **System default**, **English**, **Simplified Chinese** or **Korean**. See [language settings](../README.md#language-settings).
 - Adjust [DNS settings](../README.md#dns-settings) on B if needed, then connect with a [fixed code](../README.md#fixed-code). After a successful connection, B [tries to reconnect automatically](../README.md#stop-and-reconnect) if the link drops while A still allows connections.
-- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose the same wireless method on both phones or use **Auto · B chooses** on A and select a starting method on B. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Tap **Per-app VPN** on the main screen to pick the apps on B before connecting. A must confirm the active VPN when starting each session. Automatic reapproval is preselected in this dialog. Clear it for one session or turn off **Automatic reapproval by default** in A’s per-app VPN settings. The external VPN client handles reconnection.
+- [Per-app VPN](../README.md#per-app-vpn) starts off. To use it, choose the same wireless method on both phones or use **Auto · B chooses** on A and select a starting method on B. Include WGNI Aware in A’s external VPN, exclude Termux and approve B’s requests. Before connecting, open **Settings → Per-app VPN → B · Receiver** to pick the apps on B. A must confirm the active VPN when starting each session. Automatic reapproval is preselected in this dialog. Clear it for one session or turn off **Automatic reapproval by default** in A’s per-app VPN settings. The external VPN client handles reconnection.
 
 **Migrating from 0.1.0?** Follow the steps below. A shares internet access with B. Both devices need Android 11 or later. This walkthrough uses Wi-Fi Aware. You can also [connect over Bluetooth](../README.md#connect-the-devices). A also needs the 64-bit ARM build of Termux. Keep Termux and its data.
 
@@ -89,13 +89,13 @@ python "$HOME/wgni-0.7.0/clean-0.1.0.py"
 ## 5. Install 0.7.0 on both devices
 
 1. Install the same verified APK on **both devices**. Use `WGNI-Aware-0.7.0-release.apk` for a release-signed build or `WGNI-Aware-0.7.0-debug.apk` for a [local test build](../README.md#build). Allow installs from the file manager only if prompted, then revoke the permission.
-2. Check that both devices show **WGNI Aware 0.7.0**. Tap **Settings** on each device to [choose a language](../README.md#language-settings). Keep Wi-Fi enabled and turn off mobile hotspots and Wi-Fi Direct. The app discovers the other device automatically. Skip manual pairing in Wi-Fi settings.
+2. Check that both devices show **WGNI Aware 0.7.0**. Tap **Settings → Language** on each device to [choose a language](../README.md#language-settings). Keep Wi-Fi enabled and turn off mobile hotspots and Wi-Fi Direct. The app discovers the other device automatically. Skip manual pairing in Wi-Fi settings.
 3. On A, use validated mobile data or an internet-capable VPN as WGNI’s default network. Wi-Fi alone is unsupported. For the first test, leave per-app VPN off. To [share A’s VPN for all forwarded traffic](../README.md#connect-the-devices), include both WGNI Aware and Termux. On B, disable mobile data and disconnect from other internet connections for the test. Keep Wi-Fi enabled on both devices.
 4. If Wi-Fi Aware is temporarily unavailable, check Wi-Fi, location services, battery saver and other wireless sharing features, then reopen the app. Devices without Wi-Fi Aware can use a supported Bluetooth method. WGNI has no hotspot fallback.
 
 ## 6. Connect with a fixed code
 
-Before connecting, open **Settings → DNS settings** on B, or tap the **DNS settings** shortcut under **B · Receiver**. Choose a server and tap **Save**. If you [enter a custom DNS server](../README.md#dns-settings) on a private network or in the CGNAT range, make sure A can reach it.
+Before connecting, open **Settings → Receiver DNS** on B. Choose a server and tap **Save**. If you [enter a custom DNS server](../README.md#dns-settings) on a private network or in the CGNAT range, make sure A can reach it.
 
 For this regular sharing test, run the launcher **once** in Termux on A. Enter **n** at `Use app-controlled relay? [Y/n]` and leave that session open. If you previously chose app control, [switch back to the regular relay](../README.md#sharing-timer) first.
 

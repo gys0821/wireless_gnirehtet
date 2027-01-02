@@ -28,6 +28,9 @@
         android:icon="@drawable/ic_link" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_rules" android:supportsRtl="true">
         <activity android:name=".ConnectionLogActivity" android:exported="false" android:label="@string/log_title"/>
         <activity android:name=".DiagnosticsActivity" android:exported="false" android:label="@string/log_diagnostics"/>
+        <activity android:name=".BluetoothSettingsActivity" android:exported="false"
+            android:label="@string/settings_bluetooth" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".LanguageSettingsActivity" android:exported="false" android:label="@string/language"/>
         <activity android:name=".SettingsActivity" android:exported="false"
             android:label="@string/settings" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">

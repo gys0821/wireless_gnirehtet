@@ -7,7 +7,7 @@
     <string name="dns_quad9">Quad9</string>
     <string name="dns_adguard">AdGuard</string>
     <string name="dns_custom">Custom</string>
-    <string name="dns_summary">DNS · %1$s\n%2$s</string>
+    <string name="dns_summary">%1$s · %2$s</string>
     <string name="dns_custom_help">Enter the IPv4 address of a DNS server reachable from A. Private or carrier-grade NAT (CGNAT) addresses require version 0.4.1 or later on both devices.</string>
     <string name="dns_primary">DNS 1</string>
     <string name="dns_secondary">DNS 2 (optional)</string>

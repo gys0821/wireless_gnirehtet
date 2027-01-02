@@ -116,7 +116,9 @@ class LinkDetailsUiTest {
     fun chineseLocaleShowsTranslatedControlsAndLinkDetails() {
         activity.findViewById<View>(R.id.receiver).performClick()
         assertEquals("连接", toggle.text)
-        assertEquals("DNS 设置", activity.findViewById<TextView>(R.id.dns_edit).text)
+        assertEquals("设置", activity.findViewById<TextView>(R.id.settings).text)
+        assertNull(activity.findViewById<View>(R.id.dns_edit))
+        assertEquals("DNS 设置", activity.getString(R.string.dns_settings))
         Link.show(R.string.active, false)
         assertEquals("断开连接", toggle.text)
         val diagnostics = openDiagnostics()

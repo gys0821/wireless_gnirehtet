@@ -26,7 +26,7 @@
     <string name="vpn_history_udp">A에서 UDP 소켓을 VPN에 바인딩하지 못했습니다.</string>
     <string name="vpn_history_relay">A의 VPN 릴레이가 예기치 않게 종료되었습니다.</string>
     <string name="vpn_history_open">A에서 VPN 릴레이를 시작하지 못했습니다.</string>
-    <string name="hint_vpn_blocked">차단이 계속되면 A에서 VPN을 확인한 뒤 진단 화면에서 ‘현재 VPN 허용’을 누르세요. VPN 경로가 준비될 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
+    <string name="hint_vpn_blocked">차단이 계속되면 A에서 VPN을 확인한 뒤 설정 → 앱별 VPN → 현재 VPN 허용을 누르세요. VPN 경로가 준비될 때까지 B에서 선택한 앱의 통신이 차단됩니다.</string>
     <string name="hint_route_per_app">A의 외부 VPN 앱에서 분할 터널링 설정을 확인하세요. 이 WGNI 앱을 VPN에 포함하고 Termux는 제외하세요. VPN 데이터 사용량 분리를 켰다면 WGNI Relay도 포함하세요.</string>
     <string name="vpn_helper_open">WGNI Relay에 연결할 수 없습니다. A에 호환되는 APK를 설치하고 같은 VPN에 두 WGNI 앱을 모두 포함하세요. Termux는 제외하세요.</string>
     <string name="vpn_helper_lost">A의 WGNI Relay 연결이 끊겼습니다. VPN 적용 여부를 확인하세요. 다시 연결될 때까지 선택 앱은 차단됩니다.</string>

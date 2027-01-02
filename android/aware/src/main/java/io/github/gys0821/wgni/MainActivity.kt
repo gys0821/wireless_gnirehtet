@@ -6,8 +6,6 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -205,13 +203,11 @@ class MainActivity : WgniActivity() {
     private val roles by lazy { findViewById<RadioGroup>(R.id.roles) }
     private val host get() = roles.checkedRadioButtonId == R.id.provider
     private val options by lazy { getSharedPreferences("choices", MODE_PRIVATE) }
-    private val dns by lazy { DnsDialog(this, options) }
     private val routes by lazy { AppRouteStore(this) }
-    private val receiverToggle by lazy { ReceiverVpnToggle(this, ::render) }
     private lateinit var codes: FixedCodes
     private lateinit var timer: TimerControls
     private val dialogs by lazy { CodeDialogs(this, codes) }
-    private val classicDialogs by lazy { ClassicDeviceDialogs(this, { codes }, ::render) }
+    private val useSavedClassic get() = ClassicMemory(this, codes).hasSavedTarget
     private val toggle by lazy { findViewById<Button>(R.id.toggle) }
     private val picker by lazy { findViewById<Button>(R.id.transport_picker) }
     private val preferenceKey get() = transportKey(host)
@@ -242,6 +238,11 @@ class MainActivity : WgniActivity() {
         codes = FixedCodes(this)
         timer = TimerControls(this, { codes }, ::render)
         picker.setOnClickListener { if (Link.provider == null) chooseTransport() }
+        findViewById<View>(R.id.transport_help).setOnClickListener {
+            val method = transport
+            showChooser(AlertDialog.Builder(this).setTitle(method.label).setMessage(method.intro)
+                .setPositiveButton(android.R.string.ok, null).create())
+        }
         findViewById<CheckBox>(R.id.receiver_auto_switch).setOnClickListener {
             if (Link.canEditAppRoutes && !host) {
                 options.edit().putBoolean(RECEIVER_AUTO_SWITCH, (it as CheckBox).isChecked).apply()
@@ -279,14 +280,6 @@ class MainActivity : WgniActivity() {
         text(R.id.reveal).setOnClickListener { dialogs.reveal(host) }
         text(R.id.edit).setOnClickListener { dialogs.edit(host) }
         text(R.id.forget).setOnClickListener { dialogs.forget(host) }
-        text(R.id.dns_edit).setOnClickListener { if (!host) dns.edit() }
-        if (BuildConfig.APP_ROUTES) {
-            findViewById<View>(R.id.app_route_controls).visibility = View.VISIBLE
-            findViewById<View>(R.id.app_route_settings).bindVpnShortcut()
-            text(R.id.app_routes_edit).setOnClickListener {
-                if (!host && Link.canEditReceiverRoutes) startActivity(Intent(this, AppRouteActivity::class.java))
-            }
-        }
         text(R.id.bt_renew).setOnClickListener {
             if (canRenew() && !Link.renewingVisibility) {
                 Link.renewingVisibility = true
@@ -484,7 +477,7 @@ class MainActivity : WgniActivity() {
 
     private fun requestReceiverVisibility(switch: SwitchRequest? = null): Boolean {
         // Receivers switching to a known device can dial it directly.
-        if (switch != null && classicDialogs.useSavedClassic) return false
+        if (switch != null && useSavedClassic) return false
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
             return false
         }
@@ -524,7 +517,7 @@ class MainActivity : WgniActivity() {
         if (!host && transport == Transport.CLASSIC) {
             if (!hasTransportPermissions(transport, false)) return rejected(transport.permissionError)
             transportError(transport, false)?.let { return rejected(it) }
-            val useSaved = classicDialogs.useSavedClassic
+            val useSaved = useSavedClassic
             if (offerVisibility && !useSaved && requestReceiverVisibility()) return
             // Only the choice crosses the service boundary. Read the encrypted
             // address locally and still authenticate the code on every socket.
@@ -551,7 +544,7 @@ class MainActivity : WgniActivity() {
         }
         val classic = transport == Transport.CLASSIC ||
             (transport == Transport.AUTO && Transport.CLASSIC in autoMethods())
-        if (host && classic && !classicDialogs.skipVisibility && !discoverable()) {
+        if (host && classic && !options.skipClassicVisibility && !discoverable()) {
             // Retain only launch choices across recreation, never the PIN or pairing code.
             pendingClassic = intent.extras
             requestVisibility(START_VISIBLE)
@@ -562,45 +555,11 @@ class MainActivity : WgniActivity() {
 
     private fun startLink(intent: Intent) {
         val method = transport
-        if (BuildConfig.APP_ROUTES && host && routes.providerAllowed()) {
-            // Confirm this exact VPN before every sharing session. A replacement
-            // Network cannot inherit consent while the dialog is on screen.
-            val cm = getSystemService(ConnectivityManager::class.java)
-            fun currentVpn() = cm?.activeNetwork?.takeIf {
-                cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            }?.networkHandle ?: 0L
-            val handle = currentVpn()
-            val prompt = AlertDialog.Builder(this).setTitle(R.string.app_routes_title)
-            val auto = if (handle == 0L) {
-                prompt.setMessage(R.string.app_routes_no_vpn)
-                null
-            } else {
-                val view = layoutInflater.inflate(R.layout.app_route_approval, null, false)
-                prompt.setView(view)
-                val hint = view.findViewById<TextView>(R.id.app_route_approval_hint)
-                view.findViewById<CheckBox>(R.id.app_route_auto_reapprove).apply {
-                    setOnCheckedChangeListener { _, checked ->
-                        hint.setText(if (checked) R.string.vpn_default_detail else R.string.vpn_manual_detail)
-                        view.findViewById<View>(R.id.app_route_approval_warning).visibility =
-                            if (checked) View.VISIBLE else View.GONE
-                    }
-                    isChecked = routes.automaticDefault()
-                }
-            }
-            showChooser(prompt.setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.allow) { source, _ ->
-                    if (chooser !== source || !resumed || !Link.canEditAppRoutes || !host ||
-                        transport != method || !routes.providerAllowed()) return@setPositiveButton
-                    if (handle != 0L && currentVpn() != handle) {
-                        Toast.makeText(this, R.string.app_routes_reapprove_failed, Toast.LENGTH_LONG).show()
-                        return@setPositiveButton
-                    }
-                    if (auto?.isChecked == true) intent.putExtra("appRouteAutoReapprove", true)
-                    dispatchLink(intent.putExtra("appRouteVpnHandle", handle))
-                }.create())
-            return
-        }
-        dispatchLink(intent)
+        if (!BuildConfig.APP_ROUTES || !host || !routes.providerAllowed()) return dispatchLink(intent)
+        // This consent belongs to a single launch. It is never a saved grant.
+        showChooser(vpnSessionConsent(routes, intent, { dialog ->
+            chooser === dialog && resumed && Link.canEditAppRoutes && host && transport == method
+        }, ::dispatchLink))
     }
 
     private fun dispatchLink(intent: Intent) {
@@ -628,10 +587,7 @@ class MainActivity : WgniActivity() {
         chooser?.dismiss()
         chooser = null
         timer.dismiss()
-        if (BuildConfig.APP_ROUTES) receiverToggle.dismiss()
         dialogs.dismiss()
-        classicDialogs.dismiss()
-        dns.dismiss()
         super.onPause()
     }
 
@@ -672,47 +628,23 @@ class MainActivity : WgniActivity() {
         val unavailable = if (running) null else transportError(transport, host)
         timer.render(host, running)
         renderCodes(running, saved)
-        val classic = !running && saved && (transport == Transport.CLASSIC ||
-            (host && transport == Transport.AUTO && Transport.CLASSIC in autoMethods(requireGrants = false)))
-        classicDialogs.render(classic, host)
-        renderStatus(running, unavailable, saved)
-        if (running || host) dns.dismiss()
-        val summary = if (host) null else dns.summary()
-        findViewById<View>(R.id.dns_controls).visibility = if (host) View.GONE else View.VISIBLE
-        text(R.id.dns_summary).text = summary ?: getString(R.string.dns_needs_edit)
-        text(R.id.dns_edit).visibility = if (running) View.GONE else View.VISIBLE
-        toggle.isEnabled = running || (unavailable == null && saved && (host || summary != null))
-        if (BuildConfig.APP_ROUTES) {
-            val editable = Link.canEditAppRoutes
-            if (!running && !editable) toggle.isEnabled = false
-            val summary = text(R.id.app_routes_summary)
-            val canEditB = !host && Link.canEditReceiverRoutes
-            text(R.id.app_routes_edit).visibility = if (canEditB) View.VISIBLE else View.GONE
-            val quick = text(R.id.receiver_vpn_toggle)
-            if (!canEditB) {
-                receiverToggle.dismiss()
-                quick.visibility = View.GONE
-            }
-            val retry = Link.retryReceiverRoutes
-            text(R.id.receiver_route_retry).apply {
-                visibility = if (canEditB && retry != null) View.VISIBLE else View.GONE
-                setOnClickListener { if (retry === Link.retryReceiverRoutes) retry?.invoke() }
-            }
-            if (host) {
-                summary.text = providerVpnSummary(routes)
-                val allowed = if (running) Link.vpnReapproval != null else routes.providerAllowed()
-                summary.setTextColor(getColor(if (allowed) R.color.focus else R.color.secondary))
-            } else {
-                val selection = routes.readForDisplay()
-                summary.showReceiverVpn(selection)
-                if (canEditB) receiverToggle.render(quick, selection)
-                if (!running && (selection == null || (selection.enabled && !transport.supportsFixedAppRoutes))) {
-                    toggle.isEnabled = false
-                }
-            }
-            text(R.id.app_routes_warning).visibility =
-                if (Link.receiverRouteLocked) View.VISIBLE else View.GONE
+        // Show setup instructions inline until the role has its own code.
+        text(R.id.transport_intro).apply {
+            visibility = if (saved) View.GONE else View.VISIBLE
+            if (!saved) setText(transport.intro)
         }
+        findViewById<View>(R.id.transport_help).visibility = if (saved) View.VISIBLE else View.GONE
+        // Keep the existing start guards when the editors are off-screen.
+        // A malformed saved policy must never fall back to direct routing.
+        val problem = when {
+            running || host -> null
+            DnsSettings.load(options).servers() == null -> R.string.dns_config_error
+            BuildConfig.APP_ROUTES && !routes.canStartReceiver(transport) -> R.string.review_connection_settings
+            else -> null
+        }
+        renderStatus(running, unavailable ?: problem, saved)
+        toggle.isEnabled = running || (unavailable == null && saved && problem == null &&
+            (!BuildConfig.APP_ROUTES || Link.canEditAppRoutes))
         toggle.isActivated = running
         toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(
             0, 0, if (running) R.drawable.ic_stop else R.drawable.ic_next, 0)
@@ -740,7 +672,6 @@ class MainActivity : WgniActivity() {
         }
         picker.isEnabled = !running
         picker.setText(transport.label)
-        text(R.id.transport_intro).setText(transport.intro)
         findViewById<CheckBox>(R.id.receiver_auto_switch).apply {
             visibility = if (host || running) View.GONE else View.VISIBLE
             isChecked = receiverAutoSwitch()
@@ -830,6 +761,8 @@ class MainActivity : WgniActivity() {
                 status == R.string.active -> R.string.active_hint
                 showResult && unavailable != null -> unavailable
                 host && timer.selected -> R.string.timer_help
+                host && saved -> R.string.provider_ready_help
+                saved -> R.string.receiver_ready_help
                 host -> R.string.fixed_provider_help
                 else -> R.string.fixed_receiver_help
             })

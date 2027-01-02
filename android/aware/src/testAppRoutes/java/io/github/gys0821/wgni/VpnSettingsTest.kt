@@ -13,7 +13,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.widget.CheckBox
-import android.widget.LinearLayout
+import android.widget.RadioGroup
 import android.widget.TextView
 import javax.crypto.KeyGenerator
 import org.junit.After
@@ -69,8 +69,7 @@ class VpnSettingsTest {
         assertFalse(store.automaticDefault())
         Link.show(R.string.active, true)
         assertFalse(auto.isEnabled)
-        screen.findViewById<View>(R.id.vpn_open_diagnostics).performClick()
-        assertEquals(DiagnosticsActivity::class.java.name, shadowOf(screen).nextStartedActivity.component?.className)
+        assertFalse(screen.findViewById<View>(R.id.vpn_diagnostics).isShown)
         Link.show(R.string.idle)
         assertTrue(auto.isEnabled)
         activity.recreate()
@@ -164,7 +163,32 @@ class VpnSettingsTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun vpnShortcutForEitherRolePreservesTheMethodAndHasNoTransportControls() {
+    private fun assertNoVpnControls(screen: WgniActivity) {
+        for (id in listOf(R.id.app_routes_allow, R.id.vpn_auto_default, R.id.vpn_separate_relay,
+            R.id.app_routes_edit, R.id.app_routes_disable, R.id.receiver_route_retry, R.id.vpn_reapprove,
+            R.id.vpn_diagnostics, R.id.vpn_routes_summary, R.id.route_performance,
+            R.id.vpn_open_relay, R.id.vpn_android_settings)) {
+            assertNull(screen.resources.getResourceEntryName(id), screen.findViewById<View>(id))
+        }
+    }
+
+    private fun assertHome(main: MainActivity) {
+        assertNoVpnControls(main)
+        assertNull(main.findViewById<View>(R.id.app_route_settings))
+        assertNull(main.findViewById<View>(R.id.app_routes_summary))
+        assertTrue(main.findViewById<View>(R.id.settings).isShown)
+    }
+
+    private fun assertTab(screen: VpnSettingsActivity, provider: Boolean) {
+        val tabs = screen.findViewById<RadioGroup>(R.id.vpn_roles)
+        assertEquals(if (provider) R.id.vpn_provider_tab else R.id.vpn_receiver_tab, tabs.checkedRadioButtonId)
+        assertEquals(provider, screen.findViewById<View>(R.id.vpn_provider_panel).isShown)
+        assertEquals(!provider, screen.findViewById<View>(R.id.vpn_receiver_panel).isShown)
+        assertEquals(provider, screen.findViewById<View>(R.id.app_routes_allow).isShown)
+        assertEquals(!provider, screen.findViewById<View>(R.id.app_routes_edit).isShown)
+    }
+
+    @Test fun settingsIsTheOnlyVpnEntryForEitherRoleAndDoesNotChangeTheTransport() {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_WIFI_AWARE, true)
         prefs.edit().putString("provider_transport", "AUTO").putString("transport", "CLASSIC").apply()
         store.setProviderAllowed(true)
@@ -173,17 +197,23 @@ class VpnSettingsTest {
         for (provider in listOf(true, false)) {
             val main = home.get()
             main.findViewById<View>(if (provider) R.id.provider else R.id.receiver).performClick()
-            assertEquals(View.GONE, main.findViewById<View>(R.id.app_routes_warning).visibility)
-            assertTrue(main.findViewById<View>(R.id.app_route_settings).performClick())
-            val target = shadowOf(main).nextStartedActivity
-            assertEquals(VpnSettingsActivity::class.java.name, target.component?.className)
+            assertHome(main)
+            assertTrue(main.findViewById<View>(R.id.settings).performClick())
+            val settingsIntent = shadowOf(main).nextStartedActivity
+            assertEquals(SettingsActivity::class.java.name, settingsIntent.component?.className)
             home.pause().stop()
+            val settings = Robolectric.buildActivity(SettingsActivity::class.java, settingsIntent).setup()
+            assertNoVpnControls(settings.get())
+            val entry = settings.get().findViewById<View>(R.id.app_route_settings)
+            assertTrue(entry.isShown && entry.isEnabled)
+            assertTrue(entry.performClick())
+            val target = shadowOf(settings.get()).nextStartedActivity
+            assertEquals(VpnSettingsActivity::class.java.name, target.component?.className)
+            settings.pause().stop()
             val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java, target).setup()
             val screen = controller.get()
-            val roles = screen.findViewById<LinearLayout>(R.id.vpn_roles)
-            assertEquals(if (provider) R.id.vpn_provider_panel else R.id.vpn_receiver_panel, roles.getChildAt(0).id)
-            assertEquals(if (provider) View.VISIBLE else View.GONE,
-                screen.findViewById<View>(R.id.vpn_android_settings).visibility)
+            assertTab(screen, provider)
+            assertEquals(provider, screen.findViewById<View>(R.id.vpn_android_settings).isShown)
             val headings = ArrayList<View>()
             screen.window.decorView.findViewsWithText(headings, screen.getString(R.string.transport_method),
                 View.FIND_VIEWS_WITH_TEXT)
@@ -193,15 +223,59 @@ class VpnSettingsTest {
             assertNull(screen.findViewById<View>(R.id.receiver_auto_help))
             val method = if (provider) Transport.AUTO else Transport.CLASSIC
             assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains(screen.getString(method.label)))
+            val other = if (provider) R.id.vpn_receiver_tab else R.id.vpn_provider_tab
+            screen.findViewById<View>(other).performClick()
+            assertTab(screen, !provider)
+            assertFalse(screen.findViewById<View>(R.id.vpn_android_settings).isShown)
+            Link.listener?.invoke()
+            assertTab(screen, !provider)
+            controller.recreate()
+            assertTab(controller.get(), !provider)
+            assertEquals(provider, prefs.getBoolean("host", true))
             assertEquals(Transport.AUTO, prefs.selectedTransport(true))
             assertEquals(Transport.CLASSIC, prefs.selectedTransport(false))
             assertTrue(store.providerAllowed())
             assertTrue(store.read().enabled)
+            assertNull(shadowOf(app).nextStartedService)
+            controller.get().findViewById<View>(R.id.back).performClick()
+            assertTrue(controller.get().isFinishing)
             controller.pause().stop().destroy()
+            settings.restart().start().resume()
+            assertTrue(settings.get().findViewById<View>(R.id.app_route_settings).isShown)
+            settings.pause().stop().destroy()
             home.restart().start().resume()
-            assertEquals(View.GONE, main.findViewById<View>(R.id.app_routes_warning).visibility)
+            assertHome(main)
         }
         home.pause().stop().destroy()
+    }
+
+    @Test fun liveVpnActionsStayOffHomeAndGeneralDiagnosticsForBothRoles() {
+        store.setProviderAllowed(true)
+        for (provider in listOf(true, false)) {
+            prefs.edit().putBoolean("host", !provider).apply()
+            Link.show(R.string.active, provider)
+            if (!provider) {
+                Link.receiverRoutes = { error("Viewing a tab must not apply a policy") }
+                Link.retryReceiverRoutes = { fail("Viewing a tab must not retry") }
+                Link.updateAppVpn(false)
+            }
+            val home = Robolectric.buildActivity(MainActivity::class.java).setup()
+            assertHome(home.get())
+            assertTrue(home.get().findViewById<View>(R.id.toggle).isEnabled)
+            home.pause().stop().destroy()
+            val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+            assertNoVpnControls(diagnostics.get())
+            assertNotNull(diagnostics.get().findViewById<View>(R.id.live_state))
+            diagnostics.pause().stop().destroy()
+            val vpn = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+            assertTab(vpn.get(), provider)
+            assertFalse(vpn.get().findViewById<View>(R.id.app_routes_allow).isEnabled)
+            assertEquals(!provider, vpn.get().findViewById<View>(R.id.receiver_route_retry).isShown)
+            if (!provider) assertTrue(vpn.get().findViewById<View>(R.id.vpn_diagnostics).isShown)
+            vpn.pause().stop().destroy()
+            assertEquals(provider, Link.provider)
+            Link.show(R.string.idle)
+        }
     }
 
     @Test fun unsupportedSavedMethodIsReadOnlyAndLiveEditingRequiresPeerSupport() {
@@ -290,9 +364,15 @@ class VpnSettingsTest {
             val home = panel.get()
             assertTrue(home.findViewById<View>(R.id.toggle).isEnabled)
             assertTrue(home.findViewById<CheckBox>(R.id.receiver_auto_switch).isChecked)
-            assertEquals(View.GONE, home.findViewById<View>(R.id.app_routes_warning).visibility)
-            assertEquals(View.VISIBLE, home.findViewById<View>(R.id.receiver_vpn_toggle).visibility)
+            assertHome(home)
             assertEquals(selection, store.read())
+            // Removing the shortcuts must not let a corrupt policy silently
+            // fall back to direct traffic when B starts a new connection.
+            panel.pause().stop()
+            prefs.edit().putString("receiver_app_routes_v2", "{}").apply()
+            panel.restart().start().resume()
+            assertFalse(home.findViewById<View>(R.id.toggle).isEnabled)
+            assertHome(home)
         } finally {
             panel.pause().stop().destroy()
         }

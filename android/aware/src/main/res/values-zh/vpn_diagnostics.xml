@@ -1,5 +1,5 @@
 <resources>
-    <string name="vpn_diag_title">%1$s · %2$s</string>
+    <string name="vpn_diag_title">本机 · %1$s · %2$s</string>
     <string name="vpn_diag_path">%1$s\n%2$s</string>
     <string name="vpn_diag_waiting">等待中</string>
     <string name="vpn_diag_manual">VPN 重新连接后，请在此处手动批准，所选应用才能恢复联网。</string>
