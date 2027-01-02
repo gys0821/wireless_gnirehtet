@@ -1,0 +1,56 @@
+name: Android layout checks
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/layout.yml'
+      - 'tests/host/layout_smoke.py'
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Build isolated apps
+        run: ./gradlew -PwgniPreview=windowcheck :aware:assembleDebug :relay-app:assembleDebug
+      - name: Check phone, tablet and resized windows on Android 15
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "$image" emulator > sdk.log 2>&1 || { tail -c 1500 sdk.log; exit 1; }
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name layout --package "$image" --device pixel_5 --force
+          adb start-server
+          emulator -avd layout -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            -accel on -cores 2 -memory 2048 > emulator.log 2>&1 &
+          trap 'timeout 10 adb emu kill || true' EXIT
+          timeout 240 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done' \
+            || { tail -c 2000 emulator.log; exit 1; }
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install android/aware/build/outputs/apk/debug/aware-debug.apk
+          adb install android/relay-app/build/outputs/apk/debug/relay-app-debug.apk
+          python3 tests/host/layout_smoke.py || { adb logcat -b crash -d -t 100; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-layouts
+          path: screenshots/*.png
+          retention-days: 7
