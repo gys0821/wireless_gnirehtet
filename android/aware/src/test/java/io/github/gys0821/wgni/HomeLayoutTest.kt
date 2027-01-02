@@ -79,6 +79,8 @@ class HomeLayoutTest {
     }
 
     @Test fun bannerFreesSpaceForWarningsAndKeepsNavigationReachable() {
+        // Select a short status independently of the radios exposed by the test device.
+        Link.show(R.string.connecting, false)
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val home = controller.get().findViewById<HomeLayout>(R.id.root)
         val inlineArt = home.findViewById<View>(R.id.devices)

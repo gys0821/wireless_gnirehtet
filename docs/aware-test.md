@@ -148,8 +148,9 @@ Test on Android 11 or 12 and on Android 13 or later if available. Record the scr
 
 ### Resizable windows
 
-Run **Android layout checks** on a branch with the workflow to capture fresh Android 15 screenshots of the isolated preview. Check both apps in split screen on a tablet as well.
+Run **Android layout checks** on a branch with the workflow to capture fresh Android 15 screenshots of the isolated preview. Check both apps in split screen on a tablet as well. The workflow also opens the code editor, log and diagnostics and checks the size of the three main navigation buttons.
 
+- [ ] Check the connection banner in both themes, first with no code, then while waiting, connected and reporting an error. Make sure that the countdown, elapsed time and any warning are legible. On a phone, confirm that long messages have room to wrap and that the start or stop button stays within reach.
 - [ ] At normal font size, resize the usable window through 720 dp in both directions. Confirm that the connection controls and setup form sit side by side when wide. Expand the relay settings and scroll the form without moving the connection action. Check both roles and verify that large text brings back the stacked layout sooner.
 - [ ] While connected, compare the wide screen’s transfer totals with **Diagnostics**. Rotate the tablet and check that the session continues. In WGNI Relay, scroll the history independently of the status.
 - [ ] In **Per-app VPN** on B, open the app picker. Enter a search term, change the window width and check that the query and selection survive. With the keyboard open, verify that you can reach the list and save or cancel.
