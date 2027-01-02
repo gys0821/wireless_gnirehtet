@@ -11,7 +11,11 @@ OUTPUT = Path("screenshots")
 
 
 def adb(*args):
-    return subprocess.check_output(["adb", *map(str, args)], timeout=30)
+    try:
+        return subprocess.check_output(["adb", *map(str, args)], timeout=45)
+    except subprocess.CalledProcessError as error:
+        print(error.output.decode(errors="replace")[-1500:])
+        raise
 
 
 def shell(*args):
@@ -53,8 +57,8 @@ def resize(width, height, font="1.0"):
 
 
 def launch(package):
-    shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
-          "-c", "android.intent.category.LAUNCHER", "-p", package)
+    activity = "MainActivity" if package == APP else "helper.StatusActivity"
+    print(shell("am", "start", "-W", "-n", f"{package}/io.github.gys0821.wgni.{activity}"))
 
 
 def main():
