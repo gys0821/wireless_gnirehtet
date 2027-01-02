@@ -9,19 +9,23 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.graphics.Insets
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Looper
 import android.os.Process
 import android.view.View
+import android.view.WindowInsets
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import io.github.gys0821.wgni.RelayContract
 import io.github.gys0821.wgni.RelayFailure
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +69,88 @@ class StatusActivityTest {
 
     private fun StatusActivity.label(id: Int) = findViewById<TextView>(id).text.toString()
     private fun StatusActivity.button(id: Int) = findViewById<View>(id)
+
+    private fun StatusLayout.px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
+
+    private fun StatusLayout.resize(width: Int, height: Int = 220) {
+        measure(View.MeasureSpec.makeMeasureSpec(px(width), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(px(height), View.MeasureSpec.EXACTLY))
+        layout(0, 0, measuredWidth, measuredHeight)
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun availableWindowWidthAndFontSizeDetermineTheLayout() {
+        val controller = Robolectric.buildActivity(StatusActivity::class.java).setup()
+        val panel = controller.get().findViewById<StatusLayout>(R.id.status_layout)
+        val scroll = panel.findViewById<ScrollView>(R.id.overview_scroll)
+        val config = panel.resources.configuration
+        val fontScale = config.fontScale
+        try {
+            val bars = Insets.of(panel.px(40), panel.px(10), 0, panel.px(12))
+            panel.dispatchApplyWindowInsets(WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.systemBars(), bars).build())
+            panel.resize(759)
+            assertEquals(View.GONE, scroll.visibility)
+            assertSame(panel.header, panel.overview.parent)
+            assertEquals(panel.px(640), panel.list.width)
+            panel.resize(760)
+            assertSame(scroll, panel.overview.parent)
+            assertEquals(View.VISIBLE, scroll.visibility)
+            assertEquals(bars.top, scroll.top)
+            assertEquals(bars.bottom, panel.height - panel.list.bottom)
+            assertEquals(panel.px(20), panel.list.left - scroll.right)
+            assertTrue(scroll.left >= bars.left)
+            assertEquals(panel.list.width, scroll.width)
+
+            panel.dispatchApplyWindowInsets(WindowInsets.Builder().build())
+            config.fontScale = 2f
+            panel.resize(1079)
+            assertSame(panel.header, panel.overview.parent)
+            assertEquals(panel.px(960), panel.list.width)
+            panel.resize(1080)
+            assertSame(scroll, panel.overview.parent)
+            panel.resize(1600)
+            assertEquals(panel.px(1200), panel.list.right - scroll.left)
+        } finally {
+            config.fontScale = fontScale
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun resizingPreservesHistoryAndLetsBothColumnsScrollIndependently() {
+        pair()
+        repeat(10) { app.journal.start().fail(RelayFailure.BIND_UDP) }
+        main.idle()
+        val controller = Robolectric.buildActivity(StatusActivity::class.java).setup()
+        try {
+            val panel = controller.get().findViewById<StatusLayout>(R.id.status_layout)
+            val scroll = panel.findViewById<ScrollView>(R.id.overview_scroll)
+            val adapter = panel.list.adapter
+            panel.dispatchApplyWindowInsets(WindowInsets.Builder().build())
+            panel.resize(360)
+            panel.list.scrollListBy(24)
+            assertEquals(-24, panel.header.top)
+            panel.resize(800)
+            assertEquals(24, scroll.scrollY)
+            assertEquals(0, panel.header.top)
+            panel.list.scrollListBy(12)
+            assertEquals(24, scroll.scrollY)
+            scroll.scrollTo(0, 32)
+            assertEquals(-12, panel.header.top)
+            panel.list.scrollListBy(-12)
+            panel.resize(360)
+            assertEquals(-32, panel.header.top)
+            assertSame(adapter, panel.list.adapter)
+            assertEquals(21, adapter.count)
+            controller.recreate()
+            val restored = controller.get().findViewById<StatusLayout>(R.id.status_layout)
+            restored.resize(360)
+            assertEquals(-32, restored.header.top)
+            assertEquals(21, restored.list.adapter.count)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
 
     @Test @Config(sdk = [30, 35])
     fun oldClientCanLaunchButAReplacedPackageMustPassVerificationAgain() {

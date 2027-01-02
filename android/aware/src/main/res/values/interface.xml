@@ -22,4 +22,6 @@
     <string name="review_connection_settings">Check Settings → Per-app VPN.</string>
     <string name="transport_help">Connection requirements</string>
     <string name="provider_ready_help">Start the relay in Termux before sharing.</string>
+    <string name="peer_sent">Sent to peer</string>
+    <string name="peer_received">Received from peer</string>
 </resources>

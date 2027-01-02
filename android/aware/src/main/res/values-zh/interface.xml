@@ -18,4 +18,6 @@
     <string name="review_connection_settings">请检查设置 → 按应用使用 VPN。</string>
     <string name="transport_help">连接条件</string>
     <string name="provider_ready_help">共享前请在 Termux 中启动中继。</string>
+    <string name="peer_sent">发送至对端</string>
+    <string name="peer_received">从对端接收</string>
 </resources>

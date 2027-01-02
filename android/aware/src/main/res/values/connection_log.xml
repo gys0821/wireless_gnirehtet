@@ -3,6 +3,7 @@
     <string name="log_title">Connection log</string>
     <string name="log_info">Last %1$d entries on this device</string>
     <string name="log_metadata">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="log_selected">Selected</string>
     <string name="log_empty">No connection history</string>
     <string name="log_clear">Clear</string>
     <string name="log_clear_title">Clear all connection logs on this device?</string>

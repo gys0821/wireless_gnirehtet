@@ -7,54 +7,60 @@
     </LinearLayout>
     <ScrollView android:id="@+id/settings_scroll" android:clipToPadding="false"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingBottom="24dp"
+        <io.github.gys0821.wgni.AdaptiveColumns android:paddingHorizontal="@dimen/screen_margin" android:paddingBottom="24dp"
             android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView style="@style/SettingsSection" android:text="@string/settings_network" android:layout_marginTop="6dp"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <LinearLayout android:id="@+id/app_route_settings" style="@style/SettingsRow" android:visibility="gone">
-                    <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_shield"/>
-                    <LinearLayout style="@style/SettingsLabels">
-                        <TextView style="@style/SettingsName" android:text="@string/app_routes_title"/>
-                        <TextView android:id="@+id/app_routes_summary" style="@style/SettingsNote" android:accessibilityLiveRegion="polite"/>
+            <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+                <TextView style="@style/SettingsSection" android:text="@string/settings_network" android:layout_marginTop="6dp"/>
+                <LinearLayout style="@style/SettingsGroup">
+                    <LinearLayout android:id="@+id/app_route_settings" style="@style/SettingsRow" android:visibility="gone">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_shield"/>
+                        <LinearLayout style="@style/SettingsLabels">
+                            <TextView style="@style/SettingsName" android:text="@string/app_routes_title"/>
+                            <TextView android:id="@+id/app_routes_summary" style="@style/SettingsNote" android:accessibilityLiveRegion="polite"/>
+                        </LinearLayout>
+                        <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
-                    <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
-                </LinearLayout>
-                <LinearLayout android:id="@+id/dns_edit" style="@style/SettingsRow">
-                    <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_dns"/>
-                    <LinearLayout style="@style/SettingsLabels">
-                        <TextView style="@style/SettingsName" android:text="@string/receiver_dns"/>
-                        <TextView android:id="@+id/dns_summary" style="@style/SettingsNote"/>
-                        <TextView android:id="@+id/dns_note" style="@style/SettingsNote" android:text="@string/dns_locked"
-                            android:textColor="@color/status_warn" android:visibility="gone"/>
+                    <LinearLayout android:id="@+id/dns_edit" style="@style/SettingsRow">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_dns"/>
+                        <LinearLayout style="@style/SettingsLabels">
+                            <TextView style="@style/SettingsName" android:text="@string/receiver_dns"/>
+                            <TextView android:id="@+id/dns_summary" style="@style/SettingsNote"/>
+                            <TextView android:id="@+id/dns_note" style="@style/SettingsNote" android:text="@string/dns_locked"
+                                android:textColor="@color/status_warn" android:visibility="gone"/>
+                        </LinearLayout>
+                        <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
-                    <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
-                </LinearLayout>
-                <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow" android:minHeight="64dp">
-                    <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_bluetooth"/>
-                    <TextView style="@style/SettingsName" android:text="@string/settings_bluetooth"
-                        android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
-                    <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
+                    <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow" android:minHeight="64dp">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_bluetooth"/>
+                        <TextView style="@style/SettingsName" android:text="@string/settings_bluetooth"
+                            android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
+                        <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
-            <TextView style="@style/SettingsSection" android:text="@string/settings_app"/>
-            <LinearLayout style="@style/SettingsGroup">
-                <LinearLayout android:id="@+id/open_language" style="@style/SettingsRow">
-                    <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_globe"/>
-                    <LinearLayout style="@style/SettingsLabels">
-                        <TextView style="@style/SettingsName" android:text="@string/language"/>
-                        <TextView android:id="@+id/current_language" style="@style/SettingsNote"/>
+            <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="14dp">
+                <TextView style="@style/SettingsSection" android:text="@string/settings_app" android:layout_marginTop="6dp"/>
+                <LinearLayout style="@style/SettingsGroup">
+                    <LinearLayout android:id="@+id/open_language" style="@style/SettingsRow">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_globe"/>
+                        <LinearLayout style="@style/SettingsLabels">
+                            <TextView style="@style/SettingsName" android:text="@string/language"/>
+                            <TextView android:id="@+id/current_language" style="@style/SettingsNote"/>
+                        </LinearLayout>
+                        <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
-                    <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
-                </LinearLayout>
-                <LinearLayout android:id="@+id/open_about" style="@style/SettingsRow">
-                    <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_info"/>
-                    <LinearLayout style="@style/SettingsLabels">
-                        <TextView style="@style/SettingsName" android:text="@string/open_about"/>
-                        <TextView android:id="@+id/version" style="@style/SettingsNote"/>
+                    <LinearLayout android:id="@+id/open_about" style="@style/SettingsRow">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_info"/>
+                        <LinearLayout style="@style/SettingsLabels">
+                            <TextView style="@style/SettingsName" android:text="@string/open_about"/>
+                            <TextView android:id="@+id/version" style="@style/SettingsNote"/>
+                        </LinearLayout>
+                        <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
-                    <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </io.github.gys0821.wgni.AdaptiveColumns>
     </ScrollView>
 </LinearLayout>

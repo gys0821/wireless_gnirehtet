@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.format.DateUtils
+import android.text.format.Formatter
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.View
@@ -214,6 +215,8 @@ class MainActivity : WgniActivity() {
     private val transport get() = if (Link.provider != null) Link.transport else options.selectedTransport(host)
     private var chooser: AlertDialog? = null
     private fun text(id: Int) = findViewById<TextView>(id)
+    private val home by lazy { findViewById<HomeLayout>(R.id.root) }
+    private val trafficRefresh = Runnable { renderTraffic() }
     private val timing by lazy { text(R.id.link_timing) }
     private val tick = Runnable { renderTiming() }
     private var resumed = false
@@ -255,21 +258,7 @@ class MainActivity : WgniActivity() {
         text(R.id.cancel_switch).setOnClickListener {
             if (Link.provider == false) Link.cancelSwitch?.invoke()
         }
-        val config = resources.configuration
-        if (config.screenWidthDp < 340 || config.fontScale > 1.3f) hideIcons(R.id.home_title)
-        // Keep Log, Diagnostics and Settings in one row even with a large font.
-        val toolbar = findViewById<LinearLayout>(R.id.home_toolbar)
-        val available = (config.screenWidthDp.coerceAtMost(600) - 40) * resources.displayMetrics.density
-        toolbar.measure(0, 0)
-        if (config.screenWidthDp < 420 || config.fontScale > 1.05f || toolbar.measuredWidth > available) {
-            hideIcons(R.id.open_log, R.id.open_diagnostics, R.id.settings)
-            toolbar.measure(0, 0)
-            if (toolbar.measuredWidth > available) {
-                toolbar.orientation = LinearLayout.VERTICAL
-                val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
-                text(R.id.home_title).layoutParams = LinearLayout.LayoutParams(wrap, wrap)
-            }
-        }
+        home.onWideChanged = { home.post(trafficRefresh) }
         roles.check(if (options.getBoolean("host", true)) R.id.provider else R.id.receiver)
         roles.setOnCheckedChangeListener { _, _ ->
             if (Link.provider == null) {
@@ -292,10 +281,6 @@ class MainActivity : WgniActivity() {
                 startService(Intent(this, LinkService::class.java).setAction(LinkService.STOP))
             } else if (pending.prompt == null && !requestAccess(transport, START_PERMISSIONS)) begin()
         }
-    }
-
-    private fun hideIcons(vararg buttons: Int) {
-        for (id in buttons) text(id).setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
     }
 
     private fun requestAccess(method: Transport, requestCode: Int, switch: SwitchRequest? = null): Boolean {
@@ -583,12 +568,32 @@ class MainActivity : WgniActivity() {
     override fun onPause() {
         if (Link.listener == ::render) Link.listener = null
         resumed = false
+        home.removeCallbacks(trafficRefresh)
         timing.removeCallbacks(tick)
         chooser?.dismiss()
         chooser = null
         timer.dismiss()
         dialogs.dismiss()
         super.onPause()
+    }
+
+    // Reuse the diagnostic counters. Compact screens and background activities do no sampling.
+    private fun renderTraffic() {
+        home.removeCallbacks(trafficRefresh)
+        val panel = findViewById<View>(R.id.home_traffic)
+        val active = resumed && home.isWide && Link.provider != null && Link.activeSince != null
+        val sample = if (active) Link.inspect?.invoke() else null
+        val traffic = sample?.traffic
+        panel.visibility = if (traffic == null) View.GONE else View.VISIBLE
+        if (traffic != null) {
+            fun size(bytes: Long) = Formatter.formatShortFileSize(this, bytes)
+            text(R.id.traffic_sent).text = size(traffic.sent)
+            text(R.id.traffic_received).text = size(traffic.received)
+            text(R.id.traffic_rate).showText(sample.rate?.let {
+                getString(R.string.diag_rate, size(it.sent), size(it.received))
+            })
+        }
+        if (active) home.postDelayed(trafficRefresh, 5000L)
     }
 
     private fun renderTiming() {
@@ -628,6 +633,7 @@ class MainActivity : WgniActivity() {
         val unavailable = if (running) null else transportError(transport, host)
         timer.render(host, running)
         renderCodes(running, saved)
+        renderTraffic()
         // Keep the existing start guards when the editors are off-screen.
         // A malformed saved policy must never fall back to direct routing.
         val problem = when {
@@ -653,6 +659,7 @@ class MainActivity : WgniActivity() {
     private fun renderSelectors(running: Boolean) {
         if (running != wasRunning) {
             findViewById<ScrollView>(R.id.options_scroll).scrollTo(0, 0)
+            findViewById<ScrollView>(R.id.status_scroll).scrollTo(0, 0)
             wasRunning = running
         }
         findViewById<View>(R.id.selectors).visibility = if (running) View.GONE else View.VISIBLE
@@ -698,8 +705,7 @@ class MainActivity : WgniActivity() {
             compoundDrawableTintList = getColorStateList(accent)
         }
         val brief = ready || status == R.string.waiting || status == R.string.fixed_waiting || status == R.string.connecting
-        val room = resources.configuration.run { fontScale <= 1.15f && screenWidthDp >= 360 }
-        findViewById<View>(R.id.devices).visibility = if (brief && room) View.VISIBLE else View.GONE
+        home.briefStatus = brief
         text(R.id.state).apply {
             if (status == R.string.direct_switching && Link.diagnostic != null) text = Link.diagnostic
             else setText(status)

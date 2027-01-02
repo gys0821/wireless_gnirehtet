@@ -1,9 +1,10 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root" android:orientation="vertical"
     android:layout_width="match_parent" android:layout_height="match_parent">
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
         android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginHorizontal="20dp" android:layout_marginTop="16dp"
+        android:layout_marginHorizontal="@dimen/screen_margin" android:layout_marginTop="16dp"
         android:layout_marginBottom="12dp">
         <ImageButton android:id="@+id/back" android:src="@drawable/ic_back"
             android:background="@drawable/choice" android:contentDescription="@string/back"
@@ -12,31 +13,46 @@
             android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
         <Button android:id="@+id/export_log" style="@style/ToolbarButton" android:text="@string/log_export"/>
     </LinearLayout>
-    <RelativeLayout android:id="@+id/log_history"
-        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <ListView android:id="@+id/log_entries" android:layout_width="match_parent"
-            android:layout_height="match_parent" android:layout_above="@+id/log_actions" android:paddingHorizontal="20dp"
-            android:paddingBottom="16dp" android:clipToPadding="false" android:scrollbarStyle="outsideOverlay"
-            android:divider="@android:color/transparent" android:dividerHeight="10dp"/>
-        <ScrollView android:id="@+id/log_empty" android:layout_width="match_parent"
-            android:layout_height="match_parent" android:layout_above="@id/log_actions" android:fillViewport="true"
-            android:visibility="gone">
-            <LinearLayout android:orientation="vertical" android:gravity="center" android:padding="28dp"
+    <io.github.gys0821.wgni.AdaptiveColumns android:id="@+id/log_columns"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:layout_marginHorizontal="@dimen/screen_margin" app:firstPaneFraction="0.42">
+        <RelativeLayout android:id="@+id/log_history"
+            android:layout_width="match_parent" android:layout_height="match_parent">
+            <ListView android:id="@+id/log_entries" android:layout_width="match_parent"
+                android:layout_height="match_parent" android:layout_above="@+id/log_actions"
+                android:paddingBottom="16dp" android:clipToPadding="false" android:scrollbarStyle="outsideOverlay"
+                android:divider="@android:color/transparent" android:dividerHeight="10dp"/>
+            <ScrollView android:id="@+id/log_empty" android:layout_width="match_parent"
+                android:layout_height="match_parent" android:layout_above="@id/log_actions" android:fillViewport="true"
+                android:visibility="gone">
+                <LinearLayout android:orientation="vertical" android:gravity="center" android:padding="28dp"
+                    android:layout_width="match_parent" android:layout_height="wrap_content">
+                    <ImageView android:src="@drawable/ic_log" android:importantForAccessibility="no"
+                        android:layout_width="40dp" android:layout_height="40dp"/>
+                    <TextView style="@style/Label" android:textSize="18sp" android:gravity="center"
+                        android:text="@string/log_empty" android:layout_marginTop="16dp"/>
+                </LinearLayout>
+            </ScrollView>
+            <LinearLayout android:id="@id/log_actions" android:layout_alignParentBottom="true"
+                android:orientation="horizontal" android:gravity="center_vertical"
+                android:paddingVertical="8dp"
                 android:layout_width="match_parent" android:layout_height="wrap_content">
-                <ImageView android:src="@drawable/ic_log" android:importantForAccessibility="no"
-                    android:layout_width="40dp" android:layout_height="40dp"/>
-                <TextView style="@style/Label" android:textSize="18sp" android:gravity="center"
-                    android:text="@string/log_empty" android:layout_marginTop="16dp"/>
+                <TextView android:id="@+id/log_info" style="@style/Body" android:layout_width="0dp"
+                    android:layout_weight="1" android:textSize="13sp" android:textColor="@color/muted"/>
+                <Button android:id="@+id/clear_log" style="@style/ToolbarButton" android:text="@string/log_clear"
+                    android:layout_marginStart="10dp" android:textColor="@color/danger"/>
+            </LinearLayout>
+        </RelativeLayout>
+        <ScrollView android:id="@+id/log_detail_scroll" android:visibility="gone"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:paddingBottom="16dp" android:clipToPadding="false">
+            <LinearLayout style="@style/Panel" android:layout_marginTop="0dp">
+                <TextView android:id="@+id/log_detail_title" style="@style/Section"
+                    android:textSize="19sp" android:layout_marginTop="0dp"
+                    android:accessibilityLiveRegion="polite" android:saveEnabled="false"/>
+                <TextView android:id="@+id/log_detail_body" style="@style/Body"
+                    android:lineSpacingExtra="4dp" android:fontFeatureSettings="tnum" android:saveEnabled="false"/>
             </LinearLayout>
         </ScrollView>
-        <LinearLayout android:id="@id/log_actions" android:layout_alignParentBottom="true"
-            android:orientation="horizontal" android:gravity="center_vertical"
-            android:layout_marginHorizontal="20dp" android:paddingVertical="8dp"
-            android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView android:id="@+id/log_info" style="@style/Body" android:layout_width="0dp"
-                android:layout_weight="1" android:textSize="13sp" android:textColor="@color/muted"/>
-            <Button android:id="@+id/clear_log" style="@style/ToolbarButton" android:text="@string/log_clear"
-                android:layout_marginStart="10dp" android:textColor="@color/danger"/>
-        </LinearLayout>
-    </RelativeLayout>
+    </io.github.gys0821.wgni.AdaptiveColumns>
 </LinearLayout>

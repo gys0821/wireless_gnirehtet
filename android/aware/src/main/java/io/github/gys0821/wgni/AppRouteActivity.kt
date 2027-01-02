@@ -106,14 +106,7 @@ class AppRouteActivity : WgniActivity() {
         enable.isChecked = previous?.enableAfterSave ?: (original.saved?.enabled != false ||
             original.saved?.rules.isNullOrEmpty())
         enable.setOnCheckedChangeListener { _, _ -> refresh() }
-        val heading = findViewById<View>(R.id.app_route_heading)
-        findViewById<View>(R.id.root).addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            // Make room for the list in landscape and above the keyboard.
-            val height = view.height - view.paddingTop - view.paddingBottom
-            val dp = height / resources.displayMetrics.density
-            heading.visibility = if (dp < 380) View.GONE else View.VISIBLE
-            enable.visibility = if (dp >= 320 && original.saved?.enabled == false) View.VISIBLE else View.GONE
-        }
+        enable.visibility = if (original.saved?.enabled == false) View.VISIBLE else View.GONE
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<View>(R.id.app_route_cancel).setOnClickListener { finish() }
         save.setOnClickListener { confirm() }

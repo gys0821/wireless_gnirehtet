@@ -3,6 +3,7 @@
     <string name="log_title">连接日志</string>
     <string name="log_info">本机保留最近 %1$d 条</string>
     <string name="log_metadata">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="log_selected">已选择</string>
     <string name="log_empty">暂无连接记录</string>
     <string name="log_clear">清空</string>
     <string name="log_clear_title">清除此设备上的所有连接记录？</string>

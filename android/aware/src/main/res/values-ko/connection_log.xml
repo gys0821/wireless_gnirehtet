@@ -3,6 +3,7 @@
     <string name="log_title">연결 로그</string>
     <string name="log_info">이 기기에 최근 %1$d건 보관</string>
     <string name="log_metadata">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="log_selected">선택됨</string>
     <string name="log_empty">연결 기록 없음</string>
     <string name="log_clear">지우기</string>
     <string name="log_clear_title">이 기기의 연결 로그를 모두 지울까요?</string>

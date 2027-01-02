@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/home_traffic" style="@style/Panel" android:layout_marginTop="0dp"
+    android:visibility="gone">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:baselineAligned="false">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+            android:orientation="vertical" android:layout_height="wrap_content" android:screenReaderFocusable="true">
+            <TextView style="@style/Body" android:text="@string/peer_sent"/>
+            <TextView android:id="@+id/traffic_sent" style="@style/TransferTotal"/>
+        </LinearLayout>
+        <View android:background="@color/line" android:layout_marginHorizontal="12dp"
+            android:layout_width="1dp" android:layout_height="match_parent"/>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+            android:orientation="vertical" android:layout_height="wrap_content" android:screenReaderFocusable="true">
+            <TextView style="@style/Body" android:text="@string/peer_received"/>
+            <TextView android:id="@+id/traffic_received" style="@style/TransferTotal"/>
+        </LinearLayout>
+    </LinearLayout>
+    <TextView android:id="@+id/traffic_rate" style="@style/Body" android:layout_marginTop="12dp"
+        android:fontFeatureSettings="tnum" android:saveEnabled="false" android:visibility="gone"/>
+</LinearLayout>

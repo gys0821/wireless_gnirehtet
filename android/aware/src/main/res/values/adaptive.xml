@@ -1,0 +1,8 @@
+<resources>
+    <dimen name="screen_margin">20dp</dimen>
+    <dimen name="column_gap">20dp</dimen>
+    <dimen name="wide_content_max">1200dp</dimen>
+    <declare-styleable name="AdaptiveColumns">
+        <attr name="firstPaneFraction" format="float"/>
+    </declare-styleable>
+</resources>

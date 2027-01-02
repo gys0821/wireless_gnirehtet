@@ -1,6 +1,6 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
-    android:paddingHorizontal="20dp" android:paddingBottom="12dp" android:screenReaderFocusable="true">
+    android:paddingBottom="12dp" android:screenReaderFocusable="true">
     <View android:layout_width="match_parent" android:layout_height="1dp"
         android:background="@color/line" android:layout_marginBottom="12dp"/>
     <TextView android:id="@+id/event" style="@style/Label" android:drawableStart="@drawable/indicator"

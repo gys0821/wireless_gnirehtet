@@ -134,4 +134,10 @@
         <item name="android:singleLine">true</item>
         <item name="android:background">@drawable/field</item>
     </style>
+    <style name="TransferTotal" parent="Heading">
+        <item name="android:textColor">@color/focus</item>
+        <item name="android:layout_marginTop">5dp</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
 </resources>

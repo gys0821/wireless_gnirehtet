@@ -1,9 +1,10 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root" android:orientation="vertical"
     android:layout_width="match_parent" android:layout_height="match_parent">
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
         android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginHorizontal="20dp" android:layout_marginTop="16dp"
+        android:layout_marginHorizontal="@dimen/screen_margin" android:layout_marginTop="16dp"
         android:layout_marginBottom="12dp">
         <ImageButton android:id="@+id/back" android:src="@drawable/ic_back"
             android:background="@drawable/choice" android:contentDescription="@string/back"
@@ -12,32 +13,36 @@
             android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
     </LinearLayout>
     <ScrollView android:id="@+id/log_diagnostics" android:clipToPadding="false"
+        android:paddingHorizontal="@dimen/screen_margin" android:paddingBottom="24dp"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout android:orientation="vertical" android:paddingHorizontal="20dp"
-            android:paddingBottom="24dp" android:layout_width="match_parent" android:layout_height="wrap_content">
-            <LinearLayout style="@style/Panel" android:layout_marginTop="0dp">
-                <TextView style="@style/Section" android:text="@string/log_now"
-                    android:textColor="@color/focus" android:layout_marginTop="0dp"/>
-                <TextView android:id="@+id/live_state" style="@style/Label" android:textSize="17sp"/>
-                <TextView android:id="@+id/live_summary" style="@style/Body" android:layout_marginTop="8dp"
-                    android:lineSpacingExtra="5dp" android:fontFeatureSettings="tnum" android:saveEnabled="false"/>
-                <Button android:id="@+id/check_internet" style="@style/Control" android:layout_marginTop="12dp"
-                    android:text="@string/check_internet" android:textColor="@color/focus"/>
-                <TextView android:id="@+id/probe_result" style="@style/Label" android:layout_marginTop="8dp"
-                    android:accessibilityLiveRegion="polite" android:visibility="gone"/>
-            </LinearLayout>
-            <LinearLayout android:id="@+id/recent_issue" style="@style/Panel">
-                <TextView style="@style/Section" android:text="@string/log_recent" android:layout_marginTop="0dp"/>
-                <TextView android:id="@+id/issue_title" style="@style/Label" android:textSize="17sp"/>
-                <TextView android:id="@+id/issue_details" style="@style/Body" android:layout_marginTop="8dp"/>
-                <Button android:id="@+id/show_issue" style="@style/Control" android:text="@string/log_view_details"
-                    android:drawableEnd="@drawable/ic_next" android:layout_marginTop="12dp"/>
+        <io.github.gys0821.wgni.AdaptiveColumns android:id="@+id/diagnostics_columns"
+            android:layout_width="match_parent" android:layout_height="wrap_content" app:firstPaneFraction="0.42">
+            <LinearLayout android:id="@+id/diagnostics_overview" android:orientation="vertical"
+                android:layout_width="match_parent" android:layout_height="wrap_content">
+                <LinearLayout style="@style/Panel" android:layout_marginTop="0dp">
+                    <TextView style="@style/Section" android:text="@string/log_now"
+                        android:textColor="@color/focus" android:layout_marginTop="0dp"/>
+                    <TextView android:id="@+id/live_state" style="@style/Label" android:textSize="17sp"/>
+                    <TextView android:id="@+id/live_summary" style="@style/Body" android:layout_marginTop="8dp"
+                        android:lineSpacingExtra="5dp" android:fontFeatureSettings="tnum" android:saveEnabled="false"/>
+                    <Button android:id="@+id/check_internet" style="@style/Control" android:layout_marginTop="12dp"
+                        android:text="@string/check_internet" android:textColor="@color/focus"/>
+                    <TextView android:id="@+id/probe_result" style="@style/Label" android:layout_marginTop="8dp"
+                        android:accessibilityLiveRegion="polite" android:visibility="gone"/>
+                </LinearLayout>
+                <LinearLayout android:id="@+id/recent_issue" style="@style/Panel">
+                    <TextView style="@style/Section" android:text="@string/log_recent" android:layout_marginTop="0dp"/>
+                    <TextView android:id="@+id/issue_title" style="@style/Label" android:textSize="17sp"/>
+                    <TextView android:id="@+id/issue_details" style="@style/Body" android:layout_marginTop="8dp"/>
+                    <Button android:id="@+id/show_issue" style="@style/Control" android:text="@string/log_view_details"
+                        android:drawableEnd="@drawable/ic_next" android:layout_marginTop="12dp"/>
+                </LinearLayout>
             </LinearLayout>
             <LinearLayout android:id="@+id/live_details" style="@style/Panel">
                 <TextView style="@style/Section" android:text="@string/log_technical" android:layout_marginTop="0dp"/>
                 <TextView android:id="@+id/live_readings" style="@style/Body" android:lineSpacingExtra="5dp"
                     android:fontFeatureSettings="tnum" android:saveEnabled="false"/>
             </LinearLayout>
-        </LinearLayout>
+        </io.github.gys0821.wgni.AdaptiveColumns>
     </ScrollView>
 </LinearLayout>

@@ -13,12 +13,17 @@ import kotlin.concurrent.thread
 class ConnectionLogActivity : WgniActivity() {
     private val history by lazy { ConnectionLog(this) }
     private val format by lazy { LogText(this) }
+    private val columns by lazy { findViewById<AdaptiveColumns>(R.id.log_columns) }
+    private val details by lazy { findViewById<ScrollView>(R.id.log_detail_scroll) }
     private val list by lazy { findViewById<ListView>(R.id.log_entries) }
     private val clear by lazy { findViewById<Button>(R.id.clear_log) }
     private val export by lazy { findViewById<Button>(R.id.export_log) }
     private val rows by lazy { LogAdapter() }
     private var subscription: AutoCloseable? = null
-    private var dialog: AlertDialog? = null
+    private var clearDialog: AlertDialog? = null
+    private var entryDialog: AlertDialog? = null
+    private var selectedId = 0L
+    private var displayed: ConnectionLog.Entry? = null
     private fun text(id: Int) = findViewById<TextView>(id)
 
     override fun onCreate(state: Bundle?) {
@@ -32,15 +37,27 @@ class ConnectionLogActivity : WgniActivity() {
         } else text(R.id.log_info).text = getString(R.string.log_info, ConnectionLog.LIMIT)
         list.emptyView = findViewById(R.id.log_empty)
         list.adapter = rows
-        list.setOnItemClickListener { _, _, position, _ -> dialog = showLogDetails(format, rows.getItem(position)) }
+        selectedId = state?.getLong(SELECTED_ID) ?: 0L
+        columns.onWideChanged = ::renderSelection
+        list.setOnItemClickListener { _, _, position, _ ->
+            val entry = rows.getItem(position)
+            selectedId = entry.id
+            if (columns.isWide) renderSelection(true)
+            else entryDialog = showLogDetails(format, entry)
+        }
         export.setOnClickListener { exportLog() }
         clear.setOnClickListener {
-            dialog = AlertDialog.Builder(this)
+            clearDialog = AlertDialog.Builder(this)
                 .setTitle(R.string.log_clear_title)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.log_clear) { _, _ -> history.clear() }
                 .show()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putLong(SELECTED_ID, selectedId)
+        super.onSaveInstanceState(outState)
     }
 
     private fun exportLog() {
@@ -82,20 +99,51 @@ class ConnectionLogActivity : WgniActivity() {
     override fun onStop() {
         subscription?.close()
         subscription = null
-        dialog?.dismiss()
-        dialog = null
+        entryDialog?.dismiss()
+        entryDialog = null
+        clearDialog?.dismiss()
+        clearDialog = null
         super.onStop()
     }
 
     private fun refresh() {
         val atTop = !list.canScrollVertically(-1)
         rows.items = history.entries()
-        rows.notifyDataSetChanged()
+        renderSelection(columns.isWide)
         if (atTop && rows.count > 0) list.setSelection(0)
         findViewById<View>(R.id.log_actions).visibility = if (rows.count == 0) View.GONE else View.VISIBLE
         clear.isEnabled = rows.count > 0
         clear.visibility = if (clear.isEnabled) View.VISIBLE else View.GONE
         export.visibility = clear.visibility
+    }
+
+    private fun renderSelection(wide: Boolean) {
+        // New events are prepended. Only replace a selection after eviction or a clear.
+        if (wide || rows.items.isEmpty()) {
+            entryDialog?.dismiss()
+            entryDialog = null
+        }
+        if (rows.items.isEmpty()) selectedId = 0L
+        val entry = if (wide) {
+            rows.items.firstOrNull { it.id == selectedId } ?: rows.items.firstOrNull()
+        } else null
+        details.visibility = if (entry == null) View.GONE else View.VISIBLE
+        if (entry != displayed) {
+            displayed = entry
+            if (entry != null) {
+                selectedId = entry.id
+                text(R.id.log_detail_title).apply {
+                    text = format.title(entry)
+                    setTextColor(getColor(entry.event.color))
+                }
+                text(R.id.log_detail_body).text = format.details(entry)
+            } else {
+                text(R.id.log_detail_title).text = null
+                text(R.id.log_detail_body).text = null
+            }
+            details.scrollTo(0, 0)
+        }
+        rows.notifyDataSetChanged()
     }
 
     private inner class LogAdapter : BaseAdapter() {
@@ -108,6 +156,8 @@ class ConnectionLogActivity : WgniActivity() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: layoutInflater.inflate(R.layout.log_entry, parent, false)
             val entry = getItem(position)
+            view.isActivated = entry.id == displayed?.id
+            view.stateDescription = if (view.isActivated) getString(R.string.log_selected) else null
             view.findViewById<TextView>(R.id.log_event).apply {
                 text = format.title(entry)
                 compoundDrawableTintList = getColorStateList(entry.event.color)
@@ -120,7 +170,10 @@ class ConnectionLogActivity : WgniActivity() {
         }
     }
 
-    private companion object { const val SAVE = 1 }
+    private companion object {
+        const val SAVE = 1
+        const val SELECTED_ID = "selectedLogId"
+    }
 }
 
 internal fun Activity.showLogDetails(format: LogText, entry: ConnectionLog.Entry): AlertDialog =

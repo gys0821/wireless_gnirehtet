@@ -7,8 +7,6 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.LocaleList
-import android.view.View
-import android.view.WindowInsets
 import java.util.Locale
 
 // Android 13+ shares its language selection with system settings.
@@ -73,19 +71,10 @@ abstract class WgniActivity : Activity() {
     }
 
     protected fun showScreen(layout: Int) {
-        setContentView(layout)
-        val root = findViewById<View>(R.id.root)
-        val maxWidth = (600 * resources.displayMetrics.density).toInt()
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            val edges = insets.getInsets(WindowInsets.Type.systemBars() or
-                WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            val margin = ((view.width - edges.left - edges.right - maxWidth) / 2).coerceAtLeast(0)
-            view.setPadding(edges.left + margin, edges.top, edges.right + margin, edges.bottom)
-            insets
-        }
-        root.addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
-            if (right - left != oldRight - oldLeft) view.requestApplyInsets()
-        }
+        val singleColumn = layout == R.layout.settings_bluetooth || layout == R.layout.settings_language
+        val frame = ScreenFrame(this, singleColumn)
+        layoutInflater.inflate(layout, frame, true)
+        setContentView(frame)
     }
 
     override fun onResume() {

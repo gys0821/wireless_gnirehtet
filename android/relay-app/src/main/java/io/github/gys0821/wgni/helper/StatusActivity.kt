@@ -13,9 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.WindowInsets
 import android.widget.Chronometer
-import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import io.github.gys0821.wgni.RelayContract
@@ -27,12 +25,12 @@ class StatusActivity : Activity() {
     private val journal by lazy { (application as RelayApplication).journal }
     private val cm by lazy { requireNotNull(getSystemService(ConnectivityManager::class.java)) }
     private val history by lazy { RelayEntries(this) }
-    private lateinit var header: View
-    private val timer by lazy { header.findViewById<Chronometer>(R.id.elapsed) }
+    private lateinit var panel: StatusLayout
+    private val timer by lazy { panel.overview.findViewById<Chronometer>(R.id.elapsed) }
     private var monitor: ConnectivityManager.NetworkCallback? = null
     private var subscription: Closeable? = null
     private var dialog: AlertDialog? = null
-    private fun text(id: Int) = header.findViewById<TextView>(id)
+    private fun text(id: Int) = panel.overview.findViewById<TextView>(id)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -41,18 +39,9 @@ class StatusActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
         }
         setContentView(R.layout.status)
-        val list = findViewById<ListView>(R.id.root)
-        list.setOnApplyWindowInsetsListener { view, insets ->
-            val edges = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val margin = ((view.width - edges.left - edges.right - 560 * resources.displayMetrics.density) / 2)
-                .toInt().coerceAtLeast(0)
-            view.setPadding(edges.left + margin, edges.top, edges.right + margin, edges.bottom)
-            insets
-        }
-        header = layoutInflater.inflate(R.layout.status_header, list, false)
-        list.itemsCanFocus = true
-        list.addHeaderView(header, null, false)
-        list.adapter = history
+        panel = findViewById(R.id.status_layout)
+        panel.list.adapter = history
+        if (state != null) panel.restoreScroll(state)
         text(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         text(R.id.help).setOnClickListener {
             dialog = AlertDialog.Builder(this).setTitle(R.string.help)
@@ -60,12 +49,17 @@ class StatusActivity : Activity() {
                 .setPositiveButton(android.R.string.ok, null).show()
         }
         text(R.id.open).setOnClickListener { openClient() }
-        text(R.id.export_log).setOnClickListener { saveLog() }
-        text(R.id.clear_log).setOnClickListener {
+        panel.header.findViewById<View>(R.id.export_log).setOnClickListener { saveLog() }
+        panel.header.findViewById<View>(R.id.clear_log).setOnClickListener {
             dialog = AlertDialog.Builder(this).setTitle(R.string.clear_title).setMessage(R.string.clear_message)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.clear) { _, _ -> journal.clear() }.show()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        panel.saveScroll(outState)
     }
 
     // Match the paired package, signing identity and permission used for this
@@ -202,9 +196,9 @@ class StatusActivity : Activity() {
             timer.visibility = View.GONE
         }
         val empty = state.entries.isEmpty()
-        text(R.id.log_empty).visibility = if (empty) View.VISIBLE else View.GONE
-        text(R.id.clear_log).visibility = if (empty) View.GONE else View.VISIBLE
-        text(R.id.export_log).visibility = if (empty) View.GONE else View.VISIBLE
+        panel.header.findViewById<View>(R.id.log_empty).visibility = if (empty) View.VISIBLE else View.GONE
+        panel.header.findViewById<View>(R.id.clear_log).visibility = if (empty) View.GONE else View.VISIBLE
+        panel.header.findViewById<View>(R.id.export_log).visibility = if (empty) View.GONE else View.VISIBLE
         history.replace(state.entries)
     }
 

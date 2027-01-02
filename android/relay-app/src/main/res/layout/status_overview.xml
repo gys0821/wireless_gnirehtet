@@ -1,0 +1,34 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:id="@+id/overview" android:paddingTop="20dp" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="48dp" android:layout_height="48dp" android:src="@drawable/ic_relay"
+            android:importantForAccessibility="no"/>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:orientation="vertical" android:layout_marginStart="12dp">
+            <TextView style="@style/Heading" android:text="@string/app_name"/>
+            <TextView android:id="@+id/version" style="@style/Body"/>
+        </LinearLayout>
+        <Button android:id="@+id/help" style="@style/Control" android:text="@string/help"/>
+    </LinearLayout>
+    <LinearLayout style="@style/Section" android:background="@drawable/hero">
+        <TextView android:id="@+id/connection" style="@style/Heading" android:drawableStart="@drawable/indicator"
+            android:drawablePadding="9dp" android:gravity="center_vertical" android:accessibilityLiveRegion="polite"/>
+        <Chronometer android:id="@+id/elapsed" style="@style/Body" android:layout_marginTop="4dp"
+            android:fontFeatureSettings="tnum" android:visibility="gone" android:saveEnabled="false"/>
+        <View android:layout_width="match_parent" android:layout_height="1dp"
+            android:layout_marginVertical="12dp" android:background="@color/line"/>
+        <TextView android:id="@+id/vpn" style="@style/Label" android:accessibilityLiveRegion="polite"/>
+    </LinearLayout>
+    <LinearLayout style="@style/Section">
+        <TextView android:id="@+id/client" style="@style/Label" android:accessibilityHeading="true"/>
+        <TextView android:id="@+id/status" style="@style/Body" android:layout_marginTop="5dp"
+            android:accessibilityLiveRegion="polite"/>
+        <Button android:id="@+id/open" style="@style/Control" android:layout_width="match_parent"
+            android:layout_marginTop="14dp" android:text="@string/open" android:background="@drawable/action"
+            android:textColor="@color/action_label" android:drawableEnd="@drawable/ic_next"
+            android:drawableTint="@color/action_label" android:stateListAnimator="@null"
+            android:gravity="start|center_vertical" android:drawablePadding="8dp"/>
+    </LinearLayout>
+</LinearLayout>
