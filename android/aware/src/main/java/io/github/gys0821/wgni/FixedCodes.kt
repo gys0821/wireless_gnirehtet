@@ -17,6 +17,8 @@ internal class FixedCodes(
     context: Context,
     private val key: () -> SecretKey = ::deviceKey
 ) {
+    companion object { const val PIN_LENGTH = 8 }
+
     private val dir = context.noBackupFilesDir
     private fun file(host: Boolean) = AtomicFile(File(dir, if (host) "provider.code" else "receiver.code"))
     private fun contextBytes(host: Boolean) = if (host) byteArrayOf(1, 1) else byteArrayOf(1, 0)
@@ -26,13 +28,13 @@ internal class FixedCodes(
     private val pin = AtomicFile(File(dir, "relay.pin"))
     private val pinContext = byteArrayOf(1, 2)
 
-    fun validPin(input: String) = input.length == 8 && input.all { it in '0'..'9' }
+    fun validPin(input: String) = input.length == PIN_LENGTH && input.all { it in '0'..'9' }
     fun hasPin() = pin.baseFile.isFile
     fun savePin(input: String) {
         require(validPin(input))
         encrypt(pin, pinContext, input)
     }
-    fun readPin() = decrypt(pin, pinContext, 8..8).also { check(validPin(it)) }
+    fun readPin() = decrypt(pin, pinContext, PIN_LENGTH..PIN_LENGTH).also { check(validPin(it)) }
     fun forgetPin() {
         pin.delete()
         check(!hasPin())
@@ -47,7 +49,7 @@ internal class FixedCodes(
     }
 
     fun read(host: Boolean) =
-        requireNotNull(PairCode.parseFixed(decrypt(file(host), contextBytes(host), 16..16)))
+        requireNotNull(PairCode.parseFixed(decrypt(file(host), contextBytes(host), PairCode.LENGTH..PairCode.LENGTH)))
 
     internal fun encrypt(target: AtomicFile, aad: ByteArray, value: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

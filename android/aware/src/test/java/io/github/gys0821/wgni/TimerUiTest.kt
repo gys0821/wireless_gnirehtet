@@ -437,6 +437,35 @@ class TimerUiTest {
         assertFalse(intent.hasExtra("relayPin"))
     }
 
+    @Test @Config(sdk = [30, 35])
+    fun relayPinLimitsTypingAndPasteWithoutLosingLeadingZeros() {
+        tap(R.id.timer_setup_toggle)
+        val counter = activity.findViewById<TextView>(R.id.timer_pin_count)
+        assertTrue(counter.isShown)
+        assertEquals("0/8", counter.text)
+        pin.text.append("001")
+        pin.text.append("x")
+        assertEquals("3/8", counter.text)
+        pin.text.append("234567")
+        assertEquals("001", pin.text.toString())
+        pin.text.append("23456")
+        pin.text.append("7")
+        assertEquals("00123456", pin.text.toString())
+        assertEquals("8/8", counter.text)
+        assertNotNull(counter.compoundDrawablesRelative[0])
+        pin.text.replace(2, 4, "789")
+        assertEquals("00123456", pin.text.toString())
+        pin.text.delete(2, 4)
+        assertEquals("6/8", counter.text)
+        assertNull(counter.compoundDrawablesRelative[0])
+        pin.text.insert(2, "78")
+        assertEquals("00783456", pin.text.toString())
+        assertEquals("8/8", counter.text)
+        timer.clearPin()
+        assertEquals("0/8", counter.text)
+        assertFalse(codes.hasPin())
+    }
+
     @Test fun invalidDurationOrPinNeverStartsSharing() {
         enabled.performClick()
         assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.timer_fields).visibility)

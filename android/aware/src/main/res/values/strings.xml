@@ -7,6 +7,8 @@
     <string name="start_receiver">Connect</string>
     <string name="stop">Disconnect</string>
     <string name="enter_key">16-character code</string>
+    <string name="input_count" translatable="false">%1$d/%2$d</string>
+    <string name="input_progress">%1$d of %2$d characters entered</string>
     <string name="invalid_key">Check the 16 letters and digits on both devices.</string>
     <string name="idle">Ready to connect</string>
     <string name="permission">Allow access to nearby devices. On Android 11 and 12, grant precise location access and turn on Location.</string>

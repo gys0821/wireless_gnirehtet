@@ -61,7 +61,8 @@ internal class CodeDialogs(private val activity: Activity, private val codes: Fi
         view.findViewById<Button>(R.id.generate).apply {
             visibility = if (host) View.VISIBLE else View.GONE
             setOnClickListener {
-                input.setText(PairCode.generate().chunked(4).joinToString(" "))
+                input.setText(PairCode.generate())
+                input.setSelection(input.length())
                 visible.isChecked = true
             }
         }
@@ -70,7 +71,10 @@ internal class CodeDialogs(private val activity: Activity, private val codes: Fi
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.save, null).create()
         show(dialog)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        input.limitCode(view.findViewById(R.id.fixed_count), PairCode.LENGTH, R.string.fixed_invalid,
+            allowLetters = true) { complete -> save.isEnabled = complete }
+        save.setOnClickListener {
             if (Link.provider != null) return@setOnClickListener
             val code = PairCode.parseFixed(input.text.toString())
             if (code == null) {

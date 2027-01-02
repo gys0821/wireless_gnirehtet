@@ -68,13 +68,9 @@ internal class TimerControls(
                 for ((button, duration) in presets) button.isSelected = value == duration
             }
         })
-        pin.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (setup.isShown) renderMode(codes().hasPin())
-            }
-        })
+        pin.limitCode(activity.findViewById(R.id.timer_pin_count), FixedCodes.PIN_LENGTH, R.string.timer_pin_invalid) {
+            if (setup.isShown) renderMode(codes().hasPin())
+        }
         restoreDuration()
         setupToggle.setOnClickListener {
             expanded = !expanded

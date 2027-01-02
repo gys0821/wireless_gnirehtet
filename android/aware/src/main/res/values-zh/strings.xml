@@ -7,6 +7,7 @@
     <string name="start_receiver">连接</string>
     <string name="stop">断开连接</string>
     <string name="enter_key">16 位代码</string>
+    <string name="input_progress">已输入 %1$d 位，共 %2$d 位</string>
     <string name="invalid_key">请核对两台设备上的 16 位字母和数字。</string>
     <string name="idle">可以连接</string>
     <string name="permission">请授予“附近的设备”权限。Android 11 和 12 需要精确位置权限，并且要开启定位服务。</string>

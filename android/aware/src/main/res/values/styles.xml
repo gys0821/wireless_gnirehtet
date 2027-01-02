@@ -111,6 +111,16 @@
         <item name="android:minHeight">56dp</item>
         <item name="android:paddingHorizontal">20dp</item>
     </style>
+    <style name="InputCount" parent="Label">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_gravity">end</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:drawablePadding">4dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minHeight">20dp</item>
+        <item name="android:accessibilityLiveRegion">polite</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
     <style name="Input" parent="android:style/Widget.Material.EditText">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

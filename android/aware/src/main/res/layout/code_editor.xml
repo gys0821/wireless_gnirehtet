@@ -5,9 +5,10 @@
         android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
         <TextView style="@style/Body" android:text="@string/fixed_rules"/>
         <EditText android:id="@+id/fixed_input" style="@style/Input" android:layout_marginTop="10dp"
-            android:saveEnabled="false" android:importantForAutofill="no" android:maxLength="32"
+            android:saveEnabled="false" android:importantForAutofill="no"
             android:fontFamily="monospace" android:hint="@string/enter_key"
             android:inputType="textPassword|textCapCharacters|textNoSuggestions"/>
+        <TextView android:id="@+id/fixed_count" style="@style/InputCount"/>
         <CheckBox android:id="@+id/show_input" style="@style/Option" android:text="@string/show_input"
             android:layout_marginTop="10dp" android:drawableStart="@drawable/ic_eye"/>
         <Button android:id="@+id/generate" style="@style/Control" android:text="@string/generate"

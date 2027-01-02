@@ -1620,6 +1620,42 @@ class AwareTest {
         controller.destroy()
     }
 
+    @Test fun fixedCodeEntryCountsOnlyAcceptedCharactersForBothRoles() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val dialogs = CodeDialogs(controller.get(), codes)
+        for (host in listOf(true, false)) {
+            dialogs.edit(host)
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val input = dialog.findViewById<EditText>(R.id.fixed_input)
+            val counter = dialog.findViewById<TextView>(R.id.fixed_count)
+            val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            assertEquals("0/16", counter.text)
+            assertFalse(save.isEnabled)
+            assertFalse(input.isSaveEnabled)
+            input.text.append("ab12 ")
+            input.text.append("!")
+            assertEquals("ab12", input.text.toString())
+            assertEquals("4/16", counter.text)
+            input.text.append("3456 7890 abcd e")
+            assertEquals("ab12", input.text.toString())
+            input.text.replace(0, 4, "ab12 3456 7890 cDeF")
+            input.text.append("Z")
+            assertEquals("ab1234567890cDeF", input.text.toString())
+            assertEquals("16/16", counter.text)
+            assertNotNull(counter.compoundDrawablesRelative[0])
+            assertTrue(save.isEnabled)
+            input.text.delete(4, 5)
+            assertEquals("15/16", counter.text)
+            assertNull(counter.compoundDrawablesRelative[0])
+            assertFalse(save.isEnabled)
+            input.text.insert(4, "x")
+            assertTrue(save.isEnabled)
+            save.performClick()
+            assertEquals("AB12X4567890CDEF", codes.read(host))
+        }
+        controller.pause().stop().destroy()
+    }
+
     @Test fun fixedCodeUiSavesRevealsAndForgetsOnlyForTheSelectedRole() {
         enableAware()
         app.getSharedPreferences("choices", 0).edit().putString("provider_transport", "AWARE").apply()
@@ -1635,6 +1671,8 @@ class AwareTest {
         assertTrue(editor.isShowing)
         assertFalse(codes.exists(true))
         editor.findViewById<Button>(R.id.generate).performClick()
+        assertEquals("16/16", editor.findViewById<TextView>(R.id.fixed_count).text)
+        assertTrue(editor.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
         val generated = PairCode.parseFixed(editor.findViewById<EditText>(R.id.fixed_input).text.toString())
         editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         main.idle()

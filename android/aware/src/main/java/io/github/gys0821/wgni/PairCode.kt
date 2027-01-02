@@ -4,13 +4,16 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 internal object PairCode {
+    const val LENGTH = 16
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     private val random = SecureRandom()
-    fun generate() = buildString { repeat(16) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
+    fun generate() = buildString { repeat(LENGTH) { append(ALPHABET[random.nextInt(ALPHABET.length)]) } }
+
+    fun isCodeChar(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9'
 
     fun parseFixed(input: String): String? {
         val compact = input.replace(" ", "")
-        if (compact.length != 16 || !compact.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }) return null
+        if (compact.length != LENGTH || !compact.all(::isCodeChar)) return null
         return compact.uppercase()
     }
 
