@@ -66,7 +66,7 @@ Save [SHA256SUMS-0.7.1](https://github.com/gys0821/wireless_gnirehtet/releases/d
 | [Manual, with app control](#start-the-relay-manually) | Python and an 8-digit relay PIN. No command permission needed. | Run the script, then tap **Allow connections**. | Tap **Stop allowing** or let the timer expire. |
 | [Automatic, with app control](#start-the-relay-automatically) | Python, relay PIN and Termux command permission. | Just tap **Allow connections**. | Tap **Stop allowing** or let the timer expire. |
 
-Both app-controlled modes work with the [sharing timer](#sharing-timer) on **or off**. Only A needs the relay PIN. Enter it at the private Termux prompt and in WGNI on A. The **Relay PIN** field in WGNI accepts up to eight digits and shows the count as you type, from `0/8` to `8/8`. Keep it out of shell commands, screenshots and B’s fixed-code field.
+Both app-controlled modes work with the [sharing timer](#sharing-timer) on **or off**. Only A needs the relay PIN. Enter it at the private Termux prompt and in WGNI on A. The **Relay PIN** field in WGNI accepts up to eight digits and shows the count as you type, from `0/8` to `8/8`. If a paste exceeds the limit, re-enter the PIN. Keep it out of shell commands, screenshots and B’s fixed-code field.
 
 ### Prepare Termux
 
@@ -306,7 +306,7 @@ B keeps the VPN, DNS settings and sharing deadline. During discovery the current
 
 WGNI 0.7.1 accepts fixed codes only. If an older build offers a choice, select **Fixed code** there. If both devices already have the same code saved for their roles, start at step 3.
 
-1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter exactly 16 letters or digits (A–Z, 0–9). The counter runs from `0/16` to `16/16`. The field ignores spaces and letter case and accepts no more than 16 characters.
+1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter exactly 16 letters or digits (A–Z, 0–9). The counter runs from `0/16` to `16/16`. The field ignores spaces and letter case and accepts no more than 16 characters. A check mark appears when the code is complete. If a paste exceeds the limit, re-enter the code.
 2. On B, tap **Set code**. Enter the same code and tap **Save**. Android Keystore protects the key used to encrypt each role’s code with AES-GCM.
 3. On A, [start your chosen relay](#relay-commands) and tap **Allow connections**. With automatic startup, tapping **Allow connections** starts the relay for you. By default A waits indefinitely and accepts one receiver at a time.
 4. Tap **Connect** on B, approve the VPN if prompted and open a new HTTPS page. The first connection attempt has a two-minute timeout. WGNI filters ICMP, loopback traffic and fragmented IPv4 packets, so `ping` cannot verify the connection.

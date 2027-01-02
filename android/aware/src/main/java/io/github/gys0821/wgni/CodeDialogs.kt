@@ -73,9 +73,9 @@ internal class CodeDialogs(private val activity: Activity, private val codes: Fi
         show(dialog)
         val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         input.limitCode(view.findViewById(R.id.fixed_count), PairCode.LENGTH, R.string.fixed_invalid,
-            allowLetters = true) { complete -> save.isEnabled = complete }
+            allowLetters = true) { save.isEnabled = it == CodeState.COMPLETE }
         save.setOnClickListener {
-            if (Link.provider != null) return@setOnClickListener
+            if (!save.isEnabled || Link.provider != null) return@setOnClickListener
             val code = PairCode.parseFixed(input.text.toString())
             if (code == null) {
                 input.error = activity.getString(R.string.fixed_invalid)

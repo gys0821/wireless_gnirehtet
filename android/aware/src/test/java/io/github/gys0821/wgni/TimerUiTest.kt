@@ -3,6 +3,8 @@ package io.github.gys0821.wgni
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.Manifest.permission.NEARBY_WIFI_DEVICES
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
@@ -464,6 +466,42 @@ class TimerUiTest {
         timer.clearPin()
         assertEquals("0/8", counter.text)
         assertFalse(codes.hasPin())
+    }
+
+    @Test @Config(sdk = [30, 35])
+    fun rejectedPinPasteCannotStartRegularSharingOrFallBackToOldCredentials() {
+        tap(R.id.timer_setup_toggle)
+        val clipboard = requireNotNull(activity.getSystemService(ClipboardManager::class.java))
+        fun paste(value: String) {
+            pin.requestFocus()
+            pin.selectAll()
+            clipboard.setPrimaryClip(ClipData.newPlainText("PIN", value))
+            assertTrue(pin.onTextContextMenuItem(android.R.id.paste))
+        }
+        fun reject() {
+            paste("001234567")
+            assertTrue(timer.selected)
+            tap(R.id.toggle)
+            assertNull(shadowOf(app).nextStartedService)
+            assertNotNull(pin.error)
+        }
+        reject()
+        assertTrue(pin.text.isEmpty())
+        tap(R.id.timer_mode)
+        assertFalse(timer.selected)
+        codes.savePin("12345678")
+        RelaySettings(app).confirmed(0)
+        tap(R.id.timer_setup_toggle)
+        reject()
+        assertEquals("12345678", codes.readPin())
+        paste("00001234")
+        reject()
+        assertEquals("00001234", pin.text.toString())
+        assertEquals("12345678", codes.readPin())
+        paste("00005678")
+        tap(R.id.toggle)
+        assertNotNull(shadowOf(app).nextStartedService)
+        assertEquals("00005678", codes.readPin())
     }
 
     @Test fun invalidDurationOrPinNeverStartsSharing() {

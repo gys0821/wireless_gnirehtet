@@ -49,7 +49,8 @@ internal class TimerControls(
     private val presets = mapOf(R.id.quick_15 to 15, R.id.quick_30 to 30, R.id.quick_60 to 60)
         .mapKeys { activity.findViewById<Button>(it.key) }
     private var dialog: AlertDialog? = null
-    val selected get() = enabled.isChecked || settings.requested || settings.autoStart || pin.length() != 0
+    private var rejectedPin = false
+    val selected get() = enabled.isChecked || settings.requested || settings.autoStart || pin.length() != 0 || rejectedPin
 
     init {
         for ((button, value) in presets) {
@@ -69,6 +70,7 @@ internal class TimerControls(
             }
         })
         pin.limitCode(activity.findViewById(R.id.timer_pin_count), FixedCodes.PIN_LENGTH, R.string.timer_pin_invalid) {
+            rejectedPin = it == CodeState.REJECTED
             if (setup.isShown) renderMode(codes().hasPin())
         }
         restoreDuration()
@@ -149,7 +151,7 @@ internal class TimerControls(
     private fun renderMode(saved: Boolean) {
         setupToggle.setText(when {
             !selected -> R.string.timer_regular_status
-            !settings.verified || !saved || pin.length() > 0 || recovering() -> R.string.timer_setup_status
+            !settings.verified || !saved || rejectedPin || pin.length() > 0 || recovering() -> R.string.timer_setup_status
             settings.autoStart -> R.string.timer_auto_status
             else -> R.string.timer_controlled_status
         })
@@ -212,6 +214,7 @@ internal class TimerControls(
     }
 
     fun clearPin() {
+        rejectedPin = false
         pin.text.clear()
         pin.error = null
     }
@@ -235,7 +238,7 @@ internal class TimerControls(
         val value = if (enabled.isChecked) readMinutes() ?: return false else 0
         val digits = pin.text.toString()
         val useSaved = digits.isEmpty() && codes().hasPin()
-        if (!useSaved && !codes().validPin(digits)) {
+        if (rejectedPin || (!useSaved && !codes().validPin(digits))) {
             expanded = true
             refresh()
             pin.requestFocus()

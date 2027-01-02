@@ -4,6 +4,8 @@ import android.app.AlarmManager
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1644,6 +1646,14 @@ class AwareTest {
             assertEquals("16/16", counter.text)
             assertNotNull(counter.compoundDrawablesRelative[0])
             assertTrue(save.isEnabled)
+            val clipboard = requireNotNull(controller.get().getSystemService(ClipboardManager::class.java))
+            input.requestFocus()
+            input.selectAll()
+            clipboard.setPrimaryClip(ClipData.newPlainText("Code", "ABCDEFGHIJKLMNOPQ"))
+            assertTrue(input.onTextContextMenuItem(android.R.id.paste))
+            assertFalse(save.isEnabled)
+            assertNull(counter.compoundDrawablesRelative[0])
+            assertEquals("ab1234567890cDeF", input.text.toString())
             input.text.delete(4, 5)
             assertEquals("15/16", counter.text)
             assertNull(counter.compoundDrawablesRelative[0])
