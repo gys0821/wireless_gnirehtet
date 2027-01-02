@@ -16,12 +16,12 @@
     <string name="diag_classic_reverse_scans">Classic searches started by A at the request of B · %1$d</string>
     <string name="diag_classic_reverse">Selected the RFCOMM connection from A to B</string>
     <string name="diag_classic_remembered">Tried connecting directly to a saved Classic device</string>
-    <string name="hint_classic_no_start">Android did not report a search start. Check Bluetooth and nearby device permissions on B.</string>
-    <string name="hint_classic_no_results">Android reported a search start but no device results yet.</string>
-    <string name="hint_classic_empty">Android finished searching without reporting any devices. Make A discoverable again and move the devices closer.</string>
-    <string name="hint_classic_busy">Bluetooth discovery was already in progress. Close other Bluetooth searches on B and try again.</string>
-    <string name="hint_classic_le_only">Android only reported LE devices. Check that A is discoverable over Bluetooth Classic.</string>
-    <string name="hint_classic_filtered">Android reported devices but none qualified for a Classic service query. Check that A is discoverable.</string>
+    <string name="hint_classic_no_start">Check B’s Bluetooth and nearby device permissions.</string>
+    <string name="hint_classic_no_results">No devices found yet.</string>
+    <string name="hint_classic_empty">No devices found. Make A visible again.</string>
+    <string name="hint_classic_busy">Stop other Bluetooth scans on B.</string>
+    <string name="hint_classic_le_only">Only LE devices found. Check Classic visibility on A.</string>
+    <string name="hint_classic_filtered">No Classic candidates. Check A’s visibility.</string>
     <string name="log_switch_cancelled">Switch to %1$s cancelled</string>
     <string name="log_classic_search">Bluetooth Classic search summary</string>
     <string name="log_classic_visible">A is discoverable over Bluetooth Classic</string>
@@ -37,7 +37,7 @@
     <string name="diag_classic_unmatched">No matching Classic service found yet</string>
     <string name="diag_classic_late">Found a matching Classic service in a delayed SDP response</string>
     <string name="diag_classic_reused">Used a previously known Classic device</string>
-    <string name="hint_classic_hidden">Visibility may have expired. If B cannot find A, make A visible again.</string>
+    <string name="hint_classic_hidden">If B cannot find A, make A visible again.</string>
     <string name="log_bt_wait">Waiting for Bluetooth</string>
     <string name="log_bt_setup">Bluetooth setup issue</string>
     <string name="log_bt_scan">Bluetooth scan failed</string>
@@ -55,8 +55,8 @@
     <string name="stage_bt_transfer">Code verification, link encryption, relay and VPN setup</string>
     <string name="diag_bt_channel">Bluetooth channel · %1$s</string>
     <string name="diag_coded_phy">LE Coded PHY confirmed at setup for both sending and receiving</string>
-    <string name="hint_bt_write">Move the devices closer and pause large transfers. Check battery saver on both devices.</string>
-    <string name="hint_rfcomm">Check that A offers Bluetooth Classic and both devices use the same code. If B cannot find A, make A visible again.</string>
-    <string name="hint_coded">Keep the devices nearby. Check that A offers Long Range and is sharing before connecting on B.</string>
+    <string name="hint_bt_write">Pause large transfers and check battery settings.</string>
+    <string name="hint_rfcomm">Check A’s Classic visibility and the code on both devices.</string>
+    <string name="hint_coded">Move closer and check Long Range on A.</string>
     <string name="hint_bt_transfer">Check the code on both devices, the Termux relay on A and VPN permission on B.</string>
 </resources>

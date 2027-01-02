@@ -48,17 +48,15 @@ class DiagnosticsActivity : WgniActivity() {
         if (subscription == null) return
         val items = history.entries()
         val issue = items.firstOrNull(format::isIssue)
-        text(R.id.issue_title).apply {
-            text = issue?.let(format::issueTitle) ?: getString(R.string.log_no_issue)
-            setTextColor(getColor(issue?.event?.color ?: R.color.secondary))
-        }
-        text(R.id.issue_details).showText(issue?.let {
-            listOfNotNull("${format.time(it)}  ·  ${format.metadata(it)}", format.code(it),
-                format.reason(it), format.hint(it)).joinToString("\n")
-        })
-        findViewById<Button>(R.id.show_issue).apply {
-            visibility = if (issue == null) View.GONE else View.VISIBLE
-            setOnClickListener { issue?.let { dialog = showLogDetails(format, it) } }
+        val recent = findViewById<View>(R.id.recent_issue)
+        recent.visibility = if (issue == null) View.GONE else View.VISIBLE
+        if (issue != null) {
+            text(R.id.issue_title).apply {
+                text = format.issueTitle(issue)
+                setTextColor(getColor(issue.event.color))
+            }
+            text(R.id.issue_details).text = "${format.time(issue)}  ·  ${format.metadata(issue)}"
+            findViewById<Button>(R.id.show_issue).setOnClickListener { dialog = showLogDetails(format, issue) }
         }
         // A result from a previous connection does not describe the current one.
         val probe = items.asSequence().takeWhile {

@@ -1628,6 +1628,8 @@ class AwareTest {
         for (host in listOf(true, false)) {
             dialogs.edit(host)
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val notice = dialog.findViewById<TextView>(R.id.code_notice)
+            assertEquals(app.getString(if (host) R.string.fixed_notice else R.string.receiver_safety), notice.text)
             val input = dialog.findViewById<EditText>(R.id.fixed_input)
             val counter = dialog.findViewById<TextView>(R.id.fixed_count)
             val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)

@@ -12,7 +12,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 
 internal class ClassicDeviceDialogs(
@@ -22,7 +21,7 @@ internal class ClassicDeviceDialogs(
 ) {
     private val panel = activity.findViewById<View>(R.id.classic_reconnect_controls)
     private val option = activity.findViewById<CheckBox>(R.id.classic_saved)
-    private val hint = activity.findViewById<TextView>(R.id.classic_saved_hint)
+    private val empty = activity.findViewById<View>(R.id.classic_empty)
     private val row = activity.findViewById<View>(R.id.classic_device_row)
     private val picker = activity.findViewById<Button>(R.id.classic_device_pick)
     private val rename = activity.findViewById<Button>(R.id.classic_device_alias)
@@ -57,14 +56,13 @@ internal class ClassicDeviceDialogs(
             option.visibility = View.VISIBLE
             option.setText(R.string.bt_skip_visibility)
             option.isChecked = options.skipClassicVisibility
-            hint.setText(R.string.bt_skip_visibility_hint)
             return
         }
         val selected = memory.devices().firstOrNull()
         row.visibility = View.VISIBLE
         option.setText(R.string.bt_saved_connect)
         option.isChecked = memory.useSaved
-        hint.setText(if (selected == null) R.string.bt_saved_empty else R.string.bt_saved_connect_hint)
+        empty.visibility = if (selected == null) View.VISIBLE else View.GONE
         picker.text = selected?.label().orEmpty()
         for (view in listOf(option, picker, rename, remove)) {
             view.visibility = if (selected == null) View.GONE else View.VISIBLE

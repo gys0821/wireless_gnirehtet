@@ -6,7 +6,6 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.view.View
 import android.widget.CheckBox
 import android.widget.TextView
 import android.widget.Toast
@@ -35,9 +34,8 @@ internal fun Activity.vpnSessionConsent(
         val hint = view.findViewById<TextView>(R.id.app_route_approval_hint)
         view.findViewById<CheckBox>(R.id.app_route_auto_reapprove).apply {
             setOnCheckedChangeListener { _, checked ->
-                hint.setText(if (checked) R.string.vpn_default_detail else R.string.vpn_manual_detail)
-                view.findViewById<View>(R.id.app_route_approval_warning).visibility =
-                    if (checked) View.VISIBLE else View.GONE
+                hint.setText(if (checked) R.string.app_routes_auto_warning else R.string.vpn_manual_detail)
+                hint.setTextColor(getColor(if (checked) R.color.status_warn else R.color.secondary))
             }
             isChecked = routes.automaticDefault()
         }

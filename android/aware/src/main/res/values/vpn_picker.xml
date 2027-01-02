@@ -1,5 +1,5 @@
 <resources>
     <string name="vpn_picker_all">All apps</string>
     <string name="vpn_picker_clear">Clear search</string>
-    <string name="vpn_picker_no_selection">No apps selected. Choose apps from All apps.</string>
+    <string name="vpn_picker_no_selection">No apps selected</string>
 </resources>

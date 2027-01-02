@@ -1,9 +1,9 @@
 <resources>
     <string name="receiver_route_changing">正在更新 VPN 路径</string>
-    <string name="receiver_route_denied">A 未授予 VPN 路径，传输已暂停。请在同一共享会话中重试或关闭分应用 VPN。如果 A 已重启共享，请重新连接 B。</string>
+    <string name="receiver_route_denied">A 未授权 VPN，传输已暂停。请重试或关闭按应用使用 VPN。若共享已重启，请重新连接 B。</string>
     <string name="receiver_route_retry">重新请求 VPN 路径</string>
-    <string name="receiver_route_policy">所选应用发生变化，传输已暂停。请检查应用列表后重试。</string>
+    <string name="receiver_route_policy">传输已暂停。请检查变更的应用后重试。</string>
     <string name="receiver_route_owner">无法验证套接字所有者，传输已暂停。请检查 VPN 权限后重试。</string>
-    <string name="receiver_route_timeout">VPN 路由设置多次失败。请检查 A 的版本和共享状态后重试，或关闭分应用 VPN。</string>
-    <string name="receiver_route_window_changed">其他共享会话已响应，流量已暂停。要加入新会话，请在 B 上断开后重新连接。重试只会连接原来的会话。</string>
+    <string name="receiver_route_timeout">VPN 路径设置多次失败。请检查 A 的版本和共享状态后重试。</string>
+    <string name="receiver_route_window_changed">其他共享会话已响应，传输已暂停。原会话可重试。加入新会话请重新连接 B。</string>
 </resources>

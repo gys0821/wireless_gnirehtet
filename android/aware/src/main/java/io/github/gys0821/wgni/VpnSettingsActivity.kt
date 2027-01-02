@@ -271,22 +271,11 @@ class VpnSettingsActivity : WgniActivity() {
             method == Transport.AWARE && !aware -> R.string.unsupported
             method == Transport.CLASSIC && !classic -> R.string.bt_unsupported
             method == Transport.CODED && !coded -> R.string.coded_unsupported
-            else -> R.string.vpn_how
+            else -> null
         }
         text(R.id.vpn_mode_note).apply {
             showText(message?.let { getString(it) })
             setTextColor(getColor(if (Link.receiverRouteLocked || retry != null) R.color.status_warn else R.color.secondary))
-        }
-        text(R.id.vpn_transport_note).apply {
-            val note = when {
-                Link.provider == false && receiverEditable && retry == null &&
-                    Link.switchOptions.any { it != method } -> R.string.vpn_switch_help
-                editable && method == Transport.AUTO -> R.string.vpn_auto_help
-                editable && method == Transport.CODED && coded -> R.string.vpn_coded_help
-                else -> null
-            }
-            visibility = if (note == null) View.GONE else View.VISIBLE
-            if (note != null) setText(note)
         }
         // The external client belongs on A. Opening Android VPN settings on B
         // could lead the user to replace WGNI's receiver VPN.
@@ -300,7 +289,6 @@ class VpnSettingsActivity : WgniActivity() {
         findViewById<CheckBox>(R.id.vpn_auto_default).apply {
             isChecked = store.automaticDefault()
             isEnabled = editable && allowed
-            text(R.id.vpn_default_note).setText(if (isChecked) R.string.vpn_default_on else R.string.vpn_default_off)
         }
         val separate = allowed && store.separateRelay()
         val relayAvailable = relay != null
@@ -309,12 +297,13 @@ class VpnSettingsActivity : WgniActivity() {
             isEnabled = editable && allowed && (relayAvailable || separate)
         }
         text(R.id.vpn_relay_status).apply {
-            setText(when {
+            val note = when {
                 !relayAvailable && separate -> R.string.vpn_relay_unavailable
                 !relayAvailable -> R.string.vpn_relay_install
                 separate -> R.string.vpn_relay_selected
-                else -> R.string.vpn_relay_installed
-            })
+                else -> null
+            }
+            showText(note?.let { getString(it) })
             setTextColor(getColor(if (separate && !relayAvailable) R.color.status_warn else R.color.secondary))
         }
         renderRelay(relay, allowed)

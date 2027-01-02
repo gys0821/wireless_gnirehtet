@@ -22,5 +22,5 @@
     <string name="perf_relay">현재 VPN 릴레이 · TCP %1$d · UDP %2$d</string>
     <string name="perf_retry">최대 입력 대기 %1$d개 · 재전송 %2$d회</string>
     <string name="perf_relay_loss">폐기 · 연결 한도 %1$d · 입력 포화 %2$d · 조기 제한 %3$d · UDP %4$d</string>
-    <string name="perf_note">현재 연결 기준입니다. p95와 p99는 각각 전체 처리 중 95퍼센트와 99퍼센트가 끝난 시간의 추정 상한입니다. 릴레이 수치는 VPN 복구 시 초기화됩니다.</string>
+    <string name="perf_note">현재 연결 기준 · VPN 복구 시 릴레이 수치 초기화</string>
 </resources>

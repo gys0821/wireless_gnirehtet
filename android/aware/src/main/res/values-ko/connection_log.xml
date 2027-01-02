@@ -1,13 +1,11 @@
 <resources>
     <string name="log_short">로그</string>
     <string name="log_title">연결 로그</string>
-    <string name="log_info">기기에 최근 %1$d건을 보관합니다. 코드, PIN, 주소, 통신 내용은 저장하지 않습니다.</string>
+    <string name="log_info">이 기기에 최근 %1$d건 보관</string>
     <string name="log_metadata">%1$s  ·  %2$s  ·  %3$s</string>
-    <string name="log_empty">아직 연결 기록이 없습니다</string>
-    <string name="log_empty_hint">공유를 시작하거나 다른 기기에 연결하면 여기에 기록이 표시됩니다.</string>
+    <string name="log_empty">연결 기록 없음</string>
     <string name="log_clear">지우기</string>
-    <string name="log_clear_title">연결 로그를 지울까요?</string>
-    <string name="log_clear_hint">이 기기의 기록을 모두 삭제합니다. 현재 연결과 타이머는 그대로 유지됩니다.</string>
+    <string name="log_clear_title">이 기기의 연결 로그를 모두 지울까요?</string>
     <string name="log_start">연결 준비 시작</string>
     <string name="log_standby">수신 기기 연결 대기 중</string>
     <string name="log_standby_fast">집중 대기 모드</string>
@@ -29,7 +27,7 @@
     <string name="log_dns_slow">DNS 응답 지연</string>
     <string name="log_dns_ok">DNS 응답 정상화</string>
     <string name="log_timer_set">공유 종료 시각 설정 · %1$s</string>
-    <string name="log_timer_off">타이머 꺼짐 · 시간 제한 없음</string>
+    <string name="log_timer_off">타이머 꺼짐</string>
     <string name="log_expired">타이머 만료로 공유 종료</string>
     <string name="log_failed">연결 실패</string>
     <string name="log_lost">연결 끊김</string>

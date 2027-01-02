@@ -29,9 +29,11 @@ class SettingsActivity : WgniActivity() {
         view(R.id.open_language).setOnClickListener {
             startActivity(Intent(this, LanguageSettingsActivity::class.java))
         }
-        text(R.id.version).text = getString(R.string.about_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        val version = getString(R.string.about_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        text(R.id.version).text = version
         view(R.id.open_about).setOnClickListener {
-            about = AlertDialog.Builder(this).setTitle(R.string.title).setMessage(R.string.intro)
+            about = AlertDialog.Builder(this).setTitle(R.string.app_name)
+                .setMessage(getString(R.string.intro) + "\n\n" + version)
                 .setPositiveButton(android.R.string.ok, null).show()
         }
     }

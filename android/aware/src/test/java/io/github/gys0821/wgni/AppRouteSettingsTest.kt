@@ -236,8 +236,10 @@ class AppRouteSettingsTest {
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             val auto = requireNotNull(dialog.findViewById<CheckBox>(R.id.app_route_auto_reapprove))
             assertEquals(expected, auto.isChecked)
-            assertEquals(if (expected) View.VISIBLE else View.GONE,
-                dialog.findViewById<View>(R.id.app_route_approval_warning).visibility)
+            val hint = dialog.findViewById<TextView>(R.id.app_route_approval_hint)
+            assertEquals(View.VISIBLE, hint.visibility)
+            assertEquals(app.getString(if (expected) R.string.app_routes_auto_warning else R.string.vpn_manual_detail),
+                hint.text)
             assertFalse(auto.isSaveEnabled)
             return auto
         }
@@ -248,7 +250,6 @@ class AppRouteSettingsTest {
 
         prompt().performClick()
         val manualPrompt = ShadowAlertDialog.getLatestAlertDialog()
-        assertEquals(View.GONE, manualPrompt.findViewById<View>(R.id.app_route_approval_warning).visibility)
         assertEquals(app.getString(R.string.vpn_manual_detail),
             manualPrompt.findViewById<TextView>(R.id.app_route_approval_hint).text)
         chooseDialogButton(AlertDialog.BUTTON_POSITIVE)

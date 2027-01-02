@@ -1,8 +1,8 @@
 <resources>
     <string name="check_internet">检测互联网连接</string>
-    <string name="probe_mobile">A 上 WGNI 的默认网络（移动数据或 VPN，可能与 Termux 不同）</string>
+    <string name="probe_mobile">A 的默认网络（可能与 Termux 不同）</string>
     <string name="probe_vpn">B 的 WGNI VPN</string>
-    <string name="probe_confirm">通过%1$s 向 connectivitycheck.gstatic.com 发送一次 HTTPS 请求吗？Google 会看到公网 IP 地址。此操作可能产生流量费用。检测失败可能仅表示该网站无法访问。</string>
+    <string name="probe_confirm">通过%1$s向 connectivitycheck.gstatic.com 发送一次 HTTPS 请求？Google 将看到公网 IP，可能产生流量费用。</string>
     <string name="probe_start">开始检测</string>
     <string name="probe_running">正在检测…</string>
     <string name="probe_ok">已连接到检测网站</string>

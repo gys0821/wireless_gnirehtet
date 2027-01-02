@@ -139,15 +139,14 @@ class VpnReapprovalUiTest {
     @Test fun providerPanelSeparatesTheLiveGrantFromTheTransferSample() {
         val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
         val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
-        val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
         assertTrue(vpn.text.contains(screen.getString(R.string.vpn_diag_waiting)))
-        assertEquals(screen.getString(R.string.vpn_diag_manual), note.text.toString())
+        assertEquals(screen.getString(R.string.vpn_session_manual), status.text.toString())
         Link.inspect = { routedSnapshot(true) }
         approval.automatic = true
         refresh()
         assertTrue(vpn.text.contains(screen.getString(R.string.diag_app_ready)))
         assertEquals(screen.getColor(R.color.focus), vpn.currentTextColor)
-        assertEquals(View.GONE, note.visibility)
+        assertEquals(screen.getString(R.string.vpn_session_auto), status.text.toString())
 
         // The route table may lag one refresh behind a live revocation.
         approval.state = VpnRecoveryState(null, false, autoPending = true)
@@ -162,7 +161,6 @@ class VpnReapprovalUiTest {
     @Test @Config(qualifiers = "ko-rKR-w320dp-h640dp")
     fun receiverSeesSeparateRoutesWithoutProviderControlsAndOrdinaryConnectionsHideThePanel() {
         val panel = screen.findViewById<View>(R.id.vpn_diagnostics)
-        val note = screen.findViewById<TextView>(R.id.vpn_diagnostics_note)
         Link.show(R.string.active, false)
         Link.inspect = { Snapshot(stage = Stage.ACTIVE) }
         refresh()
@@ -172,8 +170,8 @@ class VpnReapprovalUiTest {
         assertTrue(panel.isShown)
         assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains(
             screen.getString(R.string.receiver)))
-        assertEquals(screen.getString(R.string.vpn_diag_receiver_blocked), note.text.toString())
-        assertEquals(View.GONE, status.visibility)
+        assertEquals(screen.getString(R.string.vpn_diag_receiver_blocked), status.text.toString())
+        assertTrue(status.isShown)
         assertEquals(View.GONE, button.visibility)
         val direct = screen.findViewById<TextView>(R.id.vpn_diagnostics_direct)
         val vpn = screen.findViewById<TextView>(R.id.vpn_diagnostics_vpn)
@@ -183,11 +181,11 @@ class VpnReapprovalUiTest {
         Link.inspect = { routedSnapshot(true) }
         refresh()
         assertTrue(vpn.text.contains(screen.getString(R.string.diag_app_ready)))
-        assertEquals(View.GONE, note.visibility)
+        assertEquals(View.GONE, status.visibility)
         Link.updateAppVpn(false)
         refresh()
         assertTrue(vpn.text.contains(screen.getString(R.string.app_routes_blocked)))
-        assertTrue(note.isShown)
+        assertTrue(status.isShown)
         Link.show(R.string.idle)
         refresh()
         assertEquals(View.GONE, panel.visibility)
@@ -201,7 +199,7 @@ class VpnReapprovalUiTest {
             assertEquals(screen.getString(label), status.text.toString())
             assertEquals(if (visible) View.VISIBLE else View.GONE, button.visibility)
         }
-        checkState(null, R.string.vpn_auto_active)
+        checkState(null, R.string.vpn_session_auto)
         checkState(VpnRecoveryState(null, false), R.string.vpn_auto_waiting)
         checkState(VpnRecoveryState(null, false, autoPending = true), R.string.vpn_auto_pending)
         checkState(VpnRecoveryState(VpnCandidate(), true), R.string.vpn_auto_manual, visible = true)
@@ -209,7 +207,7 @@ class VpnReapprovalUiTest {
     }
 
     @Test fun onlyAnExplicitApprovalUnblocksTheCurrentCandidate() {
-        assertEquals(View.GONE, status.visibility)
+        assertEquals(screen.getString(R.string.vpn_session_manual), status.text.toString())
         assertEquals(View.GONE, button.visibility)
         approval.state = VpnRecoveryState(null, false)
         refresh()
@@ -232,7 +230,7 @@ class VpnReapprovalUiTest {
         assertEquals(screen.getString(R.string.app_routes_new_vpn), status.text.toString())
         changed.click()
         assertSame(candidate, approval.calls.single())
-        assertEquals(View.GONE, status.visibility)
+        assertEquals(screen.getString(R.string.vpn_session_manual), status.text.toString())
         assertEquals(View.GONE, button.visibility)
     }
 

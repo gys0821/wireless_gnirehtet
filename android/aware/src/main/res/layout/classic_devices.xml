@@ -4,12 +4,12 @@
     <CheckBox android:id="@+id/classic_saved" style="@style/Label"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:minHeight="48dp" android:saveEnabled="false"/>
-    <TextView android:id="@+id/classic_saved_hint" style="@style/Body"
-        android:layout_marginTop="6dp" android:textColor="@color/secondary"/>
     <LinearLayout android:id="@+id/classic_device_row" android:orientation="vertical"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_marginTop="10dp" android:visibility="gone"
         android:accessibilityPaneTitle="@string/bt_saved_devices">
+        <TextView android:id="@+id/classic_empty" style="@style/Body"
+            android:text="@string/bt_saved_empty" android:textColor="@color/secondary"/>
         <Button android:id="@+id/classic_device_pick" style="@style/Control"
             android:saveEnabled="false" android:drawableEnd="@drawable/ic_next"
             android:gravity="start|center_vertical"/>

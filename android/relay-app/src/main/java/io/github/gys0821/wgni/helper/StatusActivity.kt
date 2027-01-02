@@ -56,7 +56,7 @@ class StatusActivity : Activity() {
         text(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         text(R.id.help).setOnClickListener {
             dialog = AlertDialog.Builder(this).setTitle(R.string.help)
-                .setMessage(getString(R.string.role) + "\n\n" + getString(R.string.setup))
+                .setMessage(R.string.setup)
                 .setPositiveButton(android.R.string.ok, null).show()
         }
         text(R.id.open).setOnClickListener { openClient() }
@@ -180,22 +180,17 @@ class StatusActivity : Activity() {
         val active = state.active > 0
         val preparing = state.preparing > 0
         text(R.id.connection).apply {
-            setText(when {
-                active -> R.string.active
-                preparing -> R.string.starting
-                else -> R.string.idle
-            })
+            text = when {
+                state.active + state.preparing > 1 -> getString(R.string.sessions, state.active, state.preparing)
+                active -> getString(R.string.active)
+                preparing -> getString(R.string.starting)
+                else -> getString(R.string.idle)
+            }
             compoundDrawableTintList = getColorStateList(when {
                 active -> R.color.focus
                 preparing -> R.color.status_warn
                 else -> R.color.secondary
             })
-        }
-        text(R.id.session_hint).text = when {
-            state.active + state.preparing > 1 -> getString(R.string.sessions, state.active, state.preparing)
-            active -> getString(R.string.active_hint)
-            preparing -> getString(R.string.starting_hint)
-            else -> getString(R.string.idle_hint)
         }
         if (state.since != null) {
             timer.format = getString(R.string.elapsed)
@@ -207,8 +202,7 @@ class StatusActivity : Activity() {
             timer.visibility = View.GONE
         }
         val empty = state.entries.isEmpty()
-        text(R.id.log_note).text = if (empty) getString(R.string.log_empty)
-            else getString(R.string.log_note, RelayJournal.LIMIT)
+        text(R.id.log_empty).visibility = if (empty) View.VISIBLE else View.GONE
         text(R.id.clear_log).visibility = if (empty) View.GONE else View.VISIBLE
         text(R.id.export_log).visibility = if (empty) View.GONE else View.VISIBLE
         history.replace(state.entries)

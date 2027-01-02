@@ -72,6 +72,22 @@ class ConnectionLogTest {
         assertEquals(listOf(LogEvent.UNFINISHED, LogEvent.START), history.entries().map { it.event })
     }
 
+    @Test fun diagnosticsShowAnIssueOnlyWhenThereIsOne() {
+        val diagnostics = Robolectric.buildActivity(DiagnosticsActivity::class.java).setup()
+        val screen = diagnostics.get()
+        val recent = screen.findViewById<View>(R.id.recent_issue)
+        assertFalse(recent.isShown)
+        history.record(false, LogEvent.VPN_DROP)
+        main.idle()
+        assertTrue(recent.isShown)
+        assertEquals(app.getString(R.string.log_drop), screen.findViewById<TextView>(R.id.issue_title).text)
+        assertFalse(screen.findViewById<TextView>(R.id.issue_details).text.contains(app.getString(R.string.hint_drop)))
+        history.clear()
+        main.idle()
+        assertFalse(recent.isShown)
+        diagnostics.pause().stop().destroy()
+    }
+
     @Test fun mainOpensLogAndDiagnosticsSeparatelyWithoutLoggingNavigation() {
         val mainScreen = Robolectric.buildActivity(MainActivity::class.java).setup()
         val home = mainScreen.get()
@@ -98,11 +114,13 @@ class ConnectionLogTest {
         val list = screen.findViewById<ListView>(R.id.log_entries)
         val clear = screen.findViewById<Button>(R.id.clear_log)
         assertFalse(clear.isEnabled)
+        assertFalse(screen.findViewById<View>(R.id.log_actions).isShown)
         assertEquals(View.VISIBLE, list.emptyView.visibility)
         history.record(true, LogEvent.CONNECTED)
         history.record(true, LogEvent.RETURN, fault = Fault.HEARTBEAT, value = 1)
         main.idle()
         assertEquals(2, list.count)
+        assertTrue(screen.findViewById<View>(R.id.log_actions).isShown)
         val first = list.adapter.getView(0, null, list)
         assertEquals("HEARTBEAT", first.findViewById<TextView>(R.id.log_fault).text)
         assertTrue(first.findViewById<TextView>(R.id.log_time).text.matches(Regex("[0-9]{2}:[0-9]{2}:[0-9]{2}")))

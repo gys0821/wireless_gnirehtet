@@ -26,7 +26,7 @@
                 <TextView android:id="@+id/probe_result" style="@style/Label" android:layout_marginTop="8dp"
                     android:accessibilityLiveRegion="polite" android:visibility="gone"/>
             </LinearLayout>
-            <LinearLayout style="@style/Panel">
+            <LinearLayout android:id="@+id/recent_issue" style="@style/Panel">
                 <TextView style="@style/Section" android:text="@string/log_recent" android:layout_marginTop="0dp"/>
                 <TextView android:id="@+id/issue_title" style="@style/Label" android:textSize="17sp"/>
                 <TextView android:id="@+id/issue_details" style="@style/Body" android:layout_marginTop="8dp"/>
@@ -38,8 +38,6 @@
                 <TextView android:id="@+id/live_readings" style="@style/Body" android:lineSpacingExtra="5dp"
                     android:fontFeatureSettings="tnum" android:saveEnabled="false"/>
             </LinearLayout>
-            <TextView style="@style/Body" android:layout_marginTop="14dp" android:text="@string/log_limits"/>
-            <TextView style="@style/Body" android:layout_marginTop="8dp" android:text="@string/log_hint"/>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

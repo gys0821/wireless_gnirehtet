@@ -154,8 +154,7 @@ class ReceiverVpnUiTest {
         val panel = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
         try {
             val screen = panel.get()
-            val note = screen.findViewById<TextView>(R.id.vpn_transport_note)
-            assertEquals(screen.getString(R.string.vpn_switch_help), note.text)
+            assertTrue(screen.findViewById<TextView>(R.id.vpn_mode).text.contains(screen.getString(Transport.CODED.label)))
             val toggle = screen.findViewById<Button>(R.id.app_routes_disable)
             toggle.performClick()
             val old = ShadowAlertDialog.getLatestAlertDialog()

@@ -6,11 +6,13 @@
     <LinearLayout android:id="@+id/timer_fields" style="@style/Panel" android:visibility="gone"
         android:layout_marginTop="8dp" android:importantForAutofill="noExcludeDescendants">
         <TextView android:id="@+id/timer_status" style="@style/Body" android:visibility="gone"
+            android:text="@string/timer_updating"
             android:drawableStart="@drawable/ic_clock" android:drawablePadding="8dp"
             android:layout_marginBottom="12dp" android:accessibilityLiveRegion="polite"/>
         <LinearLayout android:id="@+id/timer_duration_fields" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content">
-            <TextView style="@style/Label" android:text="@string/timer_duration"/>
+            <TextView android:id="@+id/timer_duration_label" style="@style/Label"
+                android:text="@string/timer_duration" android:labelFor="@id/timer_minutes"/>
             <LinearLayout android:orientation="horizontal" android:layout_marginTop="8dp"
                 android:layout_width="match_parent" android:layout_height="wrap_content">
                 <Button android:id="@+id/quick_15" style="@style/CodeButton"/>
@@ -38,14 +40,16 @@
         <CheckBox android:id="@+id/timer_auto_start" style="@style/Option"
             android:text="@string/timer_auto_start" android:saveEnabled="false"
             android:layout_marginBottom="8dp" android:visibility="gone"/>
-        <TextView android:id="@+id/timer_instructions" style="@style/Body" android:text="@string/timer_setup"/>
+        <TextView android:id="@+id/timer_command_title" style="@style/Label" android:text="@string/timer_before_sharing"/>
+        <TextView android:id="@+id/timer_python" style="@style/Body" android:layout_marginTop="4dp"
+            android:text="@string/timer_python" android:visibility="gone"/>
         <TextView android:id="@+id/timer_setup_command" style="@style/Label"
             android:text="@string/timer_command" android:layout_marginTop="8dp"
             android:textSize="13sp" android:background="@drawable/field" android:padding="10dp"
             android:fontFamily="monospace" android:textIsSelectable="true"/>
         <TextView android:id="@+id/timer_auto_warning" style="@style/Body" android:layout_marginTop="8dp"
             android:text="@string/timer_auto_warning" android:visibility="gone"/>
-        <TextView style="@style/Label" android:text="@string/timer_pin_label"
+        <TextView style="@style/Label" android:text="@string/timer_pin_label" android:labelFor="@id/timer_pin"
             android:layout_marginTop="14dp"/>
         <EditText android:id="@+id/timer_pin" style="@style/Input"
             android:inputType="numberPassword" android:saveEnabled="false" android:importantForAutofill="no"
@@ -53,8 +57,6 @@
         <TextView android:id="@+id/timer_pin_count" style="@style/InputCount"/>
         <Button android:id="@+id/timer_forget" style="@style/Control" android:layout_marginTop="8dp"
             android:text="@string/timer_forget" android:textColor="@color/danger" android:visibility="gone"/>
-        <TextView android:id="@+id/timer_modes" style="@style/Body"
-            android:layout_marginTop="8dp" android:text="@string/timer_modes"/>
         <Button android:id="@+id/timer_mode" style="@style/Control" android:layout_marginTop="8dp"
             android:text="@string/timer_regular" android:visibility="gone"/>
     </LinearLayout>

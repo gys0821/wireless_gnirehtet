@@ -1,13 +1,11 @@
 <resources>
     <string name="log_short">日志</string>
     <string name="log_title">连接日志</string>
-    <string name="log_info">本机保留最近 %1$d 条记录，不保存连接码、PIN、地址或数据包内容。</string>
+    <string name="log_info">本机保留最近 %1$d 条</string>
     <string name="log_metadata">%1$s  ·  %2$s  ·  %3$s</string>
     <string name="log_empty">暂无连接记录</string>
-    <string name="log_empty_hint">开始共享或连接其他设备后，连接状态的变化会显示在这里。</string>
     <string name="log_clear">清空</string>
-    <string name="log_clear_title">清空连接日志？</string>
-    <string name="log_clear_hint">将删除本机上的所有记录。当前连接和计时器将继续运行。</string>
+    <string name="log_clear_title">清除此设备上的所有连接记录？</string>
     <string name="log_start">正在准备连接</string>
     <string name="log_standby">等待接收端连接</string>
     <string name="log_standby_fast">高频待机</string>
@@ -29,7 +27,7 @@
     <string name="log_dns_slow">DNS 响应延迟</string>
     <string name="log_dns_ok">DNS 响应已恢复</string>
     <string name="log_timer_set">共享结束时间已设为 %1$s</string>
-    <string name="log_timer_off">计时器已关闭 · 不限时</string>
+    <string name="log_timer_off">计时器已关闭</string>
     <string name="log_expired">计时结束，共享已停止</string>
     <string name="log_failed">连接失败</string>
     <string name="log_lost">连接中断</string>

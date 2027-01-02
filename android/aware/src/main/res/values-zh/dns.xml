@@ -1,6 +1,5 @@
 <resources>
     <string name="dns_settings">DNS 设置</string>
-    <string name="dns_help">请选择此设备要使用的 DNS 服务器。设置将在下次连接 VPN 时生效。</string>
     <string name="dns_default">默认</string>
     <string name="dns_google">Google</string>
     <string name="dns_cloudflare">Cloudflare</string>
@@ -8,7 +7,7 @@
     <string name="dns_adguard">AdGuard</string>
     <string name="dns_custom">自定义</string>
     <string name="dns_summary">%1$s · %2$s</string>
-    <string name="dns_custom_help">请输入 A 可以访问的 DNS 服务器的 IPv4 地址。如需使用私有地址或运营商级 NAT（CGNAT）共享地址，请将两台设备上的应用都更新至 0.4.1 或更高版本。</string>
+    <string name="dns_custom_help">请输入 A 可访问的 IPv4 地址。</string>
     <string name="dns_primary">DNS 1</string>
     <string name="dns_secondary">DNS 2（可选）</string>
     <string name="dns_address_error">请输入有效的 IPv4 地址。不能使用 127.x.x.x 或 10.0.2.2。</string>

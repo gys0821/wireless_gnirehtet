@@ -5,5 +5,5 @@
     <string name="diag_app_vpn">默认网络为 WGNI VPN · %1$s</string>
     <string name="diag_app_caps">VPN 具备互联网访问能力 · %1$s · 已通过 Android 验证 · %2$s</string>
     <string name="diag_app_legacy">旧版 Android 接口显示已连接 · %1$s</string>
-    <string name="hint_app_network_offline">HTTPS 检查成功，但旧版 Android 接口报告未连接。使用该接口判断连接状态的应用可能显示离线。</string>
+    <string name="hint_app_network_offline">HTTPS 正常，但使用旧版 Android API 的应用可能显示离线。</string>
 </resources>

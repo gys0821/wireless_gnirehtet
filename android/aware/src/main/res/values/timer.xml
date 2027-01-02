@@ -2,44 +2,44 @@
     <string name="relay_expanded">Expanded</string>
     <string name="relay_collapsed">Collapsed</string>
     <string name="timer_regular_status">Relay settings · Manual stop</string>
-    <string name="timer_setup_status">Relay settings · Check PIN and launcher</string>
+    <string name="timer_setup_status">Relay settings · Check PIN</string>
     <string name="timer_controlled_status">Relay settings · Stops with sharing</string>
     <string name="timer_auto_start">Start relay automatically</string>
-    <string name="timer_auto_status">Relay settings · Automatic start and stop</string>
-    <string name="timer_auto_setup">Install the matching relay in Termux (com.termux) on A. Run <tt>pkg install python</tt> and the command below once. Enter the same PIN here or leave it blank to use your saved PIN. Tap Allow connections and grant WGNI command access when prompted.</string>
-    <string name="timer_auto_warning">With <tt>allow-external-apps=true</tt>, apps granted command access can run any command in Termux. Grant access only to trusted apps. Turning off automatic start does not revoke access.</string>
+    <string name="timer_auto_status">Relay settings · Auto start and stop</string>
+    <string name="timer_setup_once">Termux · One-time setup</string>
+    <string name="timer_before_sharing">Termux · Before each session</string>
+    <string name="timer_python">First use · <tt>pkg install python</tt></string>
+    <string name="timer_auto_warning"><tt>allow-external-apps=true</tt> lets authorized apps run any Termux command. Grant access only to trusted apps. Turning off auto start does not revoke it.</string>
     <string name="timer_auto_command" translatable="false" tools:ignore="TypographyDashes">bash ~/wgni-0.7.0/relay.sh --setup-auto</string>
     <string name="timer_regular">Use regular relay</string>
     <string name="timer_use_saved">Use saved PIN</string>
-    <string name="timer_modes" tools:ignore="TypographyDashes">To switch modes, stop the relay and add --managed for app control or --regular for manual stop. Match the mode here.</string>
     <string name="timer_label">Sharing timer</string>
-    <string name="timer_help">Count from now, including standby. Change or turn off the timer while sharing.</string>
-    <string name="timer_duration">Duration (minutes)</string>
+    <string name="timer_duration">Minutes including standby</string>
+    <string name="timer_duration_live">Minutes from now</string>
     <string name="timer_range">1–1440 minutes</string>
-    <string name="timer_setup">Install Python once with <tt>pkg install python</tt> in Termux on A. Run the command below before each session. The first time, press Enter to allow app control, set a PIN, then enter it here and tap Allow connections. The relay stops when sharing ends, even without a timer.</string>
     <string name="timer_command" translatable="false">bash ~/wgni-0.7.0/relay.sh</string>
+    <string name="timer_regular_command" translatable="false" tools:ignore="TypographyDashes">bash ~/wgni-0.7.0/relay.sh --regular</string>
+    <string name="timer_managed_command" translatable="false" tools:ignore="TypographyDashes">bash ~/wgni-0.7.0/relay.sh --managed</string>
     <string name="timer_pin_label">Relay PIN</string>
     <string name="timer_pin_hint">8 digits set in Termux</string>
     <string name="timer_pin_saved">Leave blank to use saved PIN</string>
     <string name="timer_forget">Forget PIN in app</string>
-    <string name="timer_pin_error">Could not access the saved relay PIN. Enter it again.</string>
-    <string name="timer_duration_invalid">Enter a whole number of minutes from 1 to 1440.</string>
-    <string name="timer_pin_invalid">Enter the 8-digit relay PIN you set in Termux on A.</string>
-    <string name="timer_alarm_reason">To stop sharing on time while the screen is off, allow alarms and reminders for WGNI in Android settings. Then return and try again.</string>
+    <string name="timer_pin_error">Cannot access the relay PIN. Enter it again.</string>
+    <string name="timer_duration_invalid">Enter 1–1440 whole minutes.</string>
+    <string name="timer_pin_invalid">Enter the 8-digit PIN set in Termux.</string>
+    <string name="timer_alarm_reason">Allow alarms and reminders for WGNI to stop sharing on time, then retry.</string>
     <string name="timer_alarm_settings">Open settings</string>
-    <string name="timer_alarm_unavailable">Open Android settings and allow alarms and reminders for WGNI before starting the timer.</string>
+    <string name="timer_alarm_unavailable">Allow alarms and reminders for WGNI in Android settings.</string>
     <string name="timer_remaining">Sharing ends in %1$s</string>
-    <string name="timer_edit_hint">The new duration starts now. Turn off the timer to keep sharing indefinitely.</string>
-    <string name="timer_off">Timer off. Sharing has no time limit. You can start a timer at any time.</string>
-    <string name="timer_updating">Waiting for Termux to confirm the change…</string>
+    <string name="timer_updating">Updating timer…</string>
     <string name="timer_start">Start timer</string>
     <string name="timer_apply">Apply new time</string>
     <string name="timer_disable">Turn off timer</string>
-    <string name="timer_starting">Connecting to the relay in Termux…</string>
-    <string name="timer_notification">Timed sharing · The relay will stop when sharing ends.</string>
+    <string name="timer_starting">Connecting to Termux relay…</string>
+    <string name="timer_notification">Timer on · Relay stops with sharing</string>
     <string name="timer_invalid">Check the relay PIN and timer settings.</string>
-    <string name="timer_alarm_error">Could not schedule the timer. Allow alarms and reminders for WGNI Aware and try again.</string>
-    <string name="timer_relay_error" tools:ignore="TypographyDashes">Check the relay PIN on A. If automatic start is off, run relay.sh --managed in Termux before you retry.</string>
-    <string name="timer_relay_lost">Lost contact with the relay. If automatic start is off, restart the relay in Termux on A. Tap Allow connections again.</string>
-    <string name="timer_expired">Time is up. Sharing has ended.</string>
+    <string name="timer_alarm_error">Timer failed. Allow alarms and reminders for WGNI.</string>
+    <string name="timer_relay_error">Check the PIN and relay mode in Termux.</string>
+    <string name="timer_relay_lost">Relay disconnected. Restart it if needed and retry.</string>
+    <string name="timer_expired">Timer expired. Sharing stopped.</string>
 </resources>

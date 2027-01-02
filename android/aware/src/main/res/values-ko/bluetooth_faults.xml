@@ -1,9 +1,9 @@
 <resources>
-    <string name="bt_listen_error">A에서 블루투스 채널을 열 수 없습니다. 블루투스를 확인하고 다시 시도하세요.</string>
-    <string name="bt_connect_error">블루투스 연결에 실패했습니다. 두 기기의 통신 방식과 고정 코드가 같은지 확인하세요.</string>
-    <string name="bt_advertise_error">A에서 LE Coded PHY로 신호를 보낼 수 없습니다. 확장 광고 지원 여부를 확인하세요.</string>
-    <string name="bt_scan_error">블루투스 기기 검색에 실패했습니다. B에서 앱 권한을 확인하고 30초 후 다시 시도하세요.</string>
-    <string name="bt_phy_error">양방향 LE Coded PHY를 확인하지 못했습니다. 두 기기를 가까이 두거나 양쪽에서 블루투스 클래식을 선택하세요.</string>
-    <string name="bt_auth_error">암호화된 블루투스 연결을 설정하지 못했습니다. 두 기기의 WGNI 버전과 고정 코드를 확인하세요.</string>
-    <string name="bt_lost">블루투스 연결이 끊겼습니다. 기기 사이의 거리와 양쪽의 블루투스 상태를 확인하세요.</string>
+    <string name="bt_listen_error">A에서 블루투스 채널을 열 수 없습니다.</string>
+    <string name="bt_connect_error">블루투스 연결 실패. 통신 방식과 코드를 확인하세요.</string>
+    <string name="bt_advertise_error">A에서 LE Coded PHY 광고를 시작할 수 없습니다.</string>
+    <string name="bt_scan_error">B의 블루투스 권한을 확인하고 30초 후 다시 시도하세요.</string>
+    <string name="bt_phy_error">LE Coded PHY 확인 실패. 가까이 이동하거나 클래식을 사용하세요.</string>
+    <string name="bt_auth_error">블루투스 인증 실패. 코드와 앱 버전을 확인하세요.</string>
+    <string name="bt_lost">블루투스 연결 끊김</string>
 </resources>

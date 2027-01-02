@@ -33,16 +33,17 @@ internal class TimerControls(
     private val fields = activity.findViewById<View>(R.id.timer_fields)
     private val setup = activity.findViewById<View>(R.id.timer_setup_fields)
     private val auto = activity.findViewById<CheckBox>(R.id.timer_auto_start)
-    private val instructions = activity.findViewById<TextView>(R.id.timer_instructions)
+    private val commandTitle = activity.findViewById<TextView>(R.id.timer_command_title)
+    private val python = activity.findViewById<View>(R.id.timer_python)
     private val command = activity.findViewById<TextView>(R.id.timer_setup_command)
     private val autoWarning = activity.findViewById<View>(R.id.timer_auto_warning)
-    private val modes = activity.findViewById<View>(R.id.timer_modes)
     private val pin = activity.findViewById<EditText>(R.id.timer_pin)
     private val forget = activity.findViewById<Button>(R.id.timer_forget)
     private val enabled = activity.findViewById<CheckBox>(R.id.timer_enabled)
     private val duration = activity.findViewById<View>(R.id.timer_duration_fields)
     private val minutes = activity.findViewById<EditText>(R.id.timer_minutes)
-    private val status = activity.findViewById<TextView>(R.id.timer_status)
+    private val durationLabel = activity.findViewById<TextView>(R.id.timer_duration_label)
+    private val status = activity.findViewById<View>(R.id.timer_status)
     private val actions = activity.findViewById<View>(R.id.timer_actions)
     private val apply = activity.findViewById<Button>(R.id.timer_apply)
     private val disable = activity.findViewById<Button>(R.id.timer_disable)
@@ -50,7 +51,8 @@ internal class TimerControls(
         .mapKeys { activity.findViewById<Button>(it.key) }
     private var dialog: AlertDialog? = null
     private var rejectedPin = false
-    val selected get() = enabled.isChecked || settings.requested || settings.autoStart || pin.length() != 0 || rejectedPin
+    val autoStart get() = settings.autoStart
+    val selected get() = enabled.isChecked || settings.requested || autoStart || pin.length() != 0 || rejectedPin
 
     init {
         for ((button, value) in presets) {
@@ -144,19 +146,33 @@ internal class TimerControls(
     private fun recovering() = when (Link.message) {
         R.string.timer_relay_error, R.string.timer_pin_error, R.string.timer_relay_lost -> settings.requested
         R.string.termux_permission, R.string.termux_unavailable,
-        R.string.termux_launch_failed, R.string.termux_timeout, R.string.termux_busy -> settings.autoStart
+        R.string.termux_launch_failed, R.string.termux_timeout, R.string.termux_busy -> autoStart
         else -> false
     }
 
     private fun renderMode(saved: Boolean) {
+        val managed = selected
+        val automatic = autoStart
         setupToggle.setText(when {
-            !selected -> R.string.timer_regular_status
+            !managed -> R.string.timer_regular_status
             !settings.verified || !saved || rejectedPin || pin.length() > 0 || recovering() -> R.string.timer_setup_status
-            settings.autoStart -> R.string.timer_auto_status
+            automatic -> R.string.timer_auto_status
             else -> R.string.timer_controlled_status
         })
-        mode.show(selected || saved)
-        mode.setText(if (selected) R.string.timer_regular else R.string.timer_use_saved)
+        mode.show(managed || saved)
+        mode.setText(if (managed) R.string.timer_regular else R.string.timer_use_saved)
+        // Keep the interactive launcher for first use. Explicit mode flags
+        // also update the saved manual mode in Termux.
+        commandTitle.setText(if (automatic) R.string.timer_setup_once else R.string.timer_before_sharing)
+        val script = activity.getString(when {
+            automatic -> R.string.timer_auto_command
+            managed -> R.string.timer_managed_command
+            saved -> R.string.timer_regular_command
+            else -> R.string.timer_command
+        })
+        if (command.text.toString() != script) command.text = script
+        python.show(managed && (!saved || !settings.verified || Link.message == R.string.termux_timeout))
+        autoWarning.show(automatic)
     }
 
     fun render(available: Boolean, running: Boolean) {
@@ -172,18 +188,13 @@ internal class TimerControls(
         setupToggle.show(idle)
         if (idle) {
             val saved = codes().hasPin()
-            // Opening the timer alone should not unfold the relay instructions.
+            // Opening the timer alone should not unfold the relay settings.
             // prepare() still opens and focuses a missing PIN before sharing.
-            val required = recovering() || ((settings.requested || settings.autoStart) && !saved)
+            val required = recovering() || ((settings.requested || autoStart) && !saved)
             if (required && !needsSetup) expanded = true
             needsSetup = required
             renderMode(saved)
-            val automatic = settings.autoStart
-            auto.isChecked = automatic
-            instructions.setText(if (automatic) R.string.timer_auto_setup else R.string.timer_setup)
-            command.setText(if (automatic) R.string.timer_auto_command else R.string.timer_command)
-            autoWarning.show(automatic)
-            modes.show(!automatic)
+            auto.isChecked = autoStart
             pin.setHint(if (saved) R.string.timer_pin_saved else R.string.timer_pin_hint)
             forget.show(saved)
             setupToggle.isSelected = expanded
@@ -199,15 +210,10 @@ internal class TimerControls(
         fields.show(showTimer)
         duration.show(showTimer)
         setup.show(idle && expanded)
-        status.show(live)
+        durationLabel.setText(if (live) R.string.timer_duration_live else R.string.timer_duration)
+        status.show(live && Link.timerPending)
         actions.show(live)
         val timed = Link.deadlineMs != null
-
-        status.setText(when {
-            Link.timerPending -> R.string.timer_updating
-            timed -> R.string.timer_edit_hint
-            else -> R.string.timer_off
-        })
         apply.setText(if (timed) R.string.timer_apply else R.string.timer_start)
         disable.show(timed)
         for (view in listOf(minutes, apply, disable) + presets.keys) view.isEnabled = !Link.timerPending

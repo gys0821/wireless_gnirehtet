@@ -3,11 +3,10 @@
     android:importantForAutofill="noExcludeDescendants">
     <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
-        <TextView style="@style/Body" android:text="@string/dns_help"/>
         <RadioGroup android:id="@+id/dns_preset" android:orientation="vertical"
-            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginVertical="8dp">
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="8dp">
             <RadioButton android:id="@+id/preset_default" style="@style/Option" android:text="@string/dns_default"
-                android:minHeight="48dp" android:layout_marginTop="6dp"/>
+                android:minHeight="48dp"/>
             <RadioButton android:id="@+id/preset_google" style="@style/Option" android:text="@string/dns_google"
                 android:minHeight="48dp" android:layout_marginTop="6dp"/>
             <RadioButton android:id="@+id/preset_cloudflare" style="@style/Option" android:text="@string/dns_cloudflare"

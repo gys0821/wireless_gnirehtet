@@ -29,12 +29,10 @@
                     </LinearLayout>
                     <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                 </LinearLayout>
-                <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow">
+                <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow" android:minHeight="64dp">
                     <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_bluetooth"/>
-                    <LinearLayout style="@style/SettingsLabels">
-                        <TextView style="@style/SettingsName" android:text="@string/settings_bluetooth"/>
-                        <TextView style="@style/SettingsNote" android:text="@string/settings_bluetooth_note"/>
-                    </LinearLayout>
+                    <TextView style="@style/SettingsName" android:text="@string/settings_bluetooth"
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
                     <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                 </LinearLayout>
             </LinearLayout>

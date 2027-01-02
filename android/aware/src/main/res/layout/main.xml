@@ -28,10 +28,10 @@
                     android:layout_width="match_parent" android:layout_height="wrap_content">
                     <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_weight="1"
                         android:layout_height="wrap_content">
-                        <TextView android:id="@+id/transport" style="@style/Label" android:text="@string/transport_name"
+                        <TextView android:id="@+id/transport" style="@style/Label" android:visibility="gone" android:layout_marginBottom="5dp"
                             android:textColor="@color/focus" android:drawableStart="@drawable/status_dot"
                             android:drawablePadding="7dp" android:gravity="center_vertical" android:letterSpacing="0.03"/>
-                        <TextView style="@style/Heading" android:id="@+id/state" android:layout_marginTop="5dp"
+                        <TextView style="@style/Heading" android:id="@+id/state"
                             android:textColor="@color/ink" android:accessibilityLiveRegion="polite"/>
                     </LinearLayout>
                     <ImageView android:id="@+id/devices" android:src="@drawable/ic_devices" android:layout_marginStart="6dp"
@@ -54,8 +54,7 @@
                     android:visibility="gone" android:layout_marginTop="10dp"/>
             </LinearLayout>
             <LinearLayout android:id="@+id/selectors" style="@style/Panel">
-                <TextView style="@style/Section" android:text="@string/device_role" android:layout_marginTop="0dp"/>
-                <RadioGroup android:id="@+id/roles" android:orientation="horizontal"
+                <RadioGroup android:id="@+id/roles" android:orientation="horizontal" android:accessibilityPaneTitle="@string/device_role"
                     android:layout_width="match_parent" android:layout_height="wrap_content">
                     <RadioButton android:id="@+id/provider" style="@style/Role" android:text="@string/provider"
                         android:checked="true" android:drawableTop="@drawable/ic_provide" android:layout_marginEnd="5dp"/>
@@ -70,10 +69,8 @@
                         android:gravity="start|center_vertical"/>
                     <ImageButton android:id="@+id/transport_help" android:src="@drawable/ic_info"
                         android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp"
-                        android:contentDescription="@string/transport_help" android:background="@drawable/choice"
-                        android:visibility="gone"/>
+                        android:contentDescription="@string/transport_help" android:background="@drawable/choice"/>
                 </LinearLayout>
-                <TextView android:id="@+id/transport_intro" style="@style/Body" android:layout_marginTop="8dp"/>
                 <CheckBox android:id="@+id/receiver_auto_switch" style="@style/Option"
                     android:text="@string/receiver_auto_switch" android:layout_marginTop="10dp"
                     android:visibility="gone" android:saveEnabled="false"/>
@@ -83,22 +80,21 @@
             <LinearLayout android:id="@+id/fixed_controls" style="@style/Panel">
                 <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
                     android:layout_width="match_parent" android:layout_height="wrap_content">
-                    <TextView style="@style/Label" android:id="@+id/saved_status"
+                    <TextView style="@style/Label" android:id="@+id/saved_status" android:text="@string/fixed"
                         android:drawableStart="@drawable/ic_lock" android:drawablePadding="8dp"
                         android:gravity="center_vertical" android:layout_width="0dp" android:layout_weight="1"/>
                     <Button android:id="@+id/reveal" style="@style/Control" android:text="@string/reveal"
                         android:layout_width="wrap_content" android:layout_marginStart="8dp"
                         android:drawableStart="@drawable/ic_eye" android:textColor="@color/focus"/>
                 </LinearLayout>
+                <Space android:id="@+id/code_gap" android:layout_width="match_parent"
+                    android:layout_height="10dp" android:visibility="gone"/>
                 <LinearLayout android:orientation="horizontal"
                     android:layout_width="match_parent" android:layout_height="wrap_content">
-                    <Button android:id="@+id/edit" style="@style/CodeButton" android:text="@string/set_code"
-                        android:layout_marginTop="10dp"/>
+                    <Button android:id="@+id/edit" style="@style/CodeButton" android:text="@string/set_code"/>
                     <Button android:id="@+id/forget" style="@style/CodeButton" android:text="@string/forget"
-                        android:layout_marginTop="10dp" android:layout_marginStart="8dp" android:textColor="@color/danger"/>
+                        android:layout_marginStart="8dp" android:textColor="@color/danger"/>
                 </LinearLayout>
-                <TextView android:id="@+id/safety" style="@style/Body" android:text="@string/fixed_notice"
-                    android:textColor="@color/muted" android:layout_marginTop="12dp"/>
             </LinearLayout>
             <include layout="@layout/timer_controls"/>
         </LinearLayout>

@@ -134,6 +134,50 @@ class TransportUiTest {
         controller.restart().start().resume()
     }
 
+    @Test fun setupGuidanceOnlyAppearsWhenNeeded() {
+        val help = activity.findViewById<TextView>(R.id.help)
+        assertTrue(help.isShown)
+        assertEquals(app.getString(R.string.provider_ready_help), help.text)
+        if (BuildConfig.APP_ROUTES) {
+            RelaySettings(app).autoStart = true
+            Link.show(R.string.idle)
+            assertFalse(help.isShown)
+            RelaySettings(app).useRegular()
+        }
+        codes.forget(true)
+        Link.show(R.string.idle)
+        assertFalse(help.isShown)
+        assertFalse(activity.findViewById<View>(R.id.saved_status).isShown)
+        assertTrue(activity.findViewById<View>(R.id.transport_help).isShown)
+        activity.findViewById<View>(R.id.transport_help).performClick()
+        val info = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals(app.getString(Transport.AUTO.intro), shadowOf(info).message.toString())
+        info.dismiss()
+        enableAware()
+        activity.findViewById<View>(R.id.receiver).performClick()
+        assertFalse(help.isShown)
+        Link.show(R.string.active, false)
+        assertFalse(help.isShown)
+        Link.show(R.string.active, false, diagnostic = app.getString(R.string.switch_failed))
+        assertTrue(help.isShown)
+        assertEquals(app.getString(R.string.switch_failed), help.text)
+    }
+
+    @Test fun onlyDeletingAReceiverCodeWithSavedDevicesShowsTheExtraWarning() {
+        val dialogs = CodeDialogs(activity, codes)
+        fun notice(host: Boolean): String {
+            dialogs.forget(host)
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val message = shadowOf(dialog).message?.toString().orEmpty()
+            dialog.dismiss()
+            return message
+        }
+        assertEquals("", notice(false))
+        ClassicMemory(activity, codes).add("12:34:56:78:9A:BC", "Desk")
+        assertEquals("", notice(true))
+        assertEquals(app.getString(R.string.forget_help), notice(false))
+    }
+
     @Test fun autoIsOnlyForProvidersAndChoicesSurviveChangingRoles() {
         assertEquals(app.getString(Transport.AUTO.label), selector.text)
         val names = listOf(Transport.AWARE, Transport.CLASSIC, Transport.CODED)
@@ -206,7 +250,7 @@ class TransportUiTest {
         option.performClick()
         assertTrue(app.receiverAutoSwitch())
         assertTrue(help.isShown)
-        assertTrue(help.text.contains(app.getString(Transport.CLASSIC.label)))
+        assertEquals(app.getString(R.string.receiver_auto_help), help.text)
         assertEquals(setOf(NEARBY_WIFI_DEVICES, BLUETOOTH_CONNECT, BLUETOOTH_SCAN),
             app.setupPermissions(Transport.AWARE, false))
         assertEquals(setOf(NEARBY_WIFI_DEVICES),
@@ -891,10 +935,10 @@ class TransportUiTest {
     }
 
     @Test @Config(qualifiers = "ko-rKR")
-    fun longRangeSessionShowsKoreanTransportRoleAndFixedCode() {
+    fun longRangeSessionShowsKoreanTransportAndRoleOnce() {
         select(Transport.CODED)
         assertEquals("장거리 블루투스 LE", selector.text)
-        assertFalse(activity.findViewById<View>(R.id.transport_intro).isShown)
+        assertFalse(activity.findViewById<View>(R.id.transport).isShown)
         val info = activity.findViewById<View>(R.id.transport_help)
         assertTrue(info.isShown)
         info.performClick()
@@ -906,7 +950,9 @@ class TransportUiTest {
         val header = activity.findViewById<TextView>(R.id.transport).text
         assertTrue(header.contains("장거리 블루투스 LE"))
         assertTrue(header.contains("수신 기기"))
-        assertTrue(header.contains("고정 코드"))
+        assertFalse(header.contains("고정 코드"))
+        assertEquals("고정 코드", activity.findViewById<TextView>(R.id.saved_status).text)
+        assertFalse(activity.findViewById<View>(R.id.help).isShown)
         assertFalse(selector.isShown)
     }
 

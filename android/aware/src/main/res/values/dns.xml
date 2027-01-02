@@ -1,6 +1,5 @@
 <resources>
     <string name="dns_settings">DNS settings</string>
-    <string name="dns_help">Choose which DNS servers to use on this device starting with the next VPN connection.</string>
     <string name="dns_default">Default</string>
     <string name="dns_google">Google</string>
     <string name="dns_cloudflare">Cloudflare</string>
@@ -8,7 +7,7 @@
     <string name="dns_adguard">AdGuard</string>
     <string name="dns_custom">Custom</string>
     <string name="dns_summary">%1$s · %2$s</string>
-    <string name="dns_custom_help">Enter the IPv4 address of a DNS server reachable from A. Private or carrier-grade NAT (CGNAT) addresses require version 0.4.1 or later on both devices.</string>
+    <string name="dns_custom_help">Use an IPv4 address reachable from A.</string>
     <string name="dns_primary">DNS 1</string>
     <string name="dns_secondary">DNS 2 (optional)</string>
     <string name="dns_address_error">Enter a valid IPv4 address. You cannot use 127.x.x.x or 10.0.2.2.</string>

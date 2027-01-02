@@ -36,5 +36,5 @@
     <string name="diag_coded_dns_parts">이 기기의 대기 및 송신 %1$d ms · 송신 후 VPN 전달까지 %2$d ms</string>
     <string name="diag_coded_dns_times">DNS 응답(최근 최대 %1$d건) · P50 %2$d ms · P95 %3$d ms · 최대 %4$d ms</string>
     <string name="diag_coded_dns_tun">DNS 응답의 VPN 전달 · 복구 %1$d건 · 드롭 %2$d건</string>
-    <string name="hint_coded_dns">DNS 응답을 8초 이상 기다렸습니다. 블루투스 전송 대기 중에 질의나 응답이 늦어질 수 있습니다. 무선 연결 상태와 A의 인터넷 연결, B의 DNS 설정을 확인하세요.</string>
+    <string name="hint_coded_dns">DNS 지연 8초 이상. 블루투스, A의 인터넷과 B의 DNS를 확인하세요.</string>
 </resources>

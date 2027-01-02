@@ -1,9 +1,9 @@
 <resources>
     <string name="receiver_route_changing">Updating VPN routing</string>
-    <string name="receiver_route_denied">Traffic paused. A did not grant the VPN route. Retry in this session or turn off per-app VPN. If A restarted sharing, reconnect B.</string>
+    <string name="receiver_route_denied">Paused. A denied VPN access. Retry or turn off per-app VPN. Reconnect B if A restarted sharing.</string>
     <string name="receiver_route_retry">Retry VPN request</string>
-    <string name="receiver_route_policy">Traffic paused. Check the selected apps after an update or removal, then retry.</string>
-    <string name="receiver_route_owner">Traffic paused. Android could not verify socket owners. Check VPN access and retry.</string>
-    <string name="receiver_route_timeout">VPN setup failed repeatedly. Check the version and sharing status on A. Retry or turn off per-app VPN.</string>
-    <string name="receiver_route_window_changed">Traffic paused. A different sharing session answered. To join it, disconnect B and start a new connection. Retry only for the original session.</string>
+    <string name="receiver_route_policy">Paused. Review changed apps and retry.</string>
+    <string name="receiver_route_owner">Paused. Cannot verify socket owners. Check VPN permission and retry.</string>
+    <string name="receiver_route_timeout">VPN setup failed repeatedly. Check A’s version and sharing status, then retry.</string>
+    <string name="receiver_route_window_changed">Paused. Retry the original session or reconnect B to join the new one.</string>
 </resources>

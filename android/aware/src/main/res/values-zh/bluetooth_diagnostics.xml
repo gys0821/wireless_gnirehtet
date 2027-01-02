@@ -16,12 +16,12 @@
     <string name="diag_classic_reverse_scans">A 应 B 的请求启动的经典蓝牙搜索 · %1$d 次</string>
     <string name="diag_classic_reverse">已选择从 A 到 B 的 RFCOMM 连接</string>
     <string name="diag_classic_remembered">已尝试直接连接保存的经典蓝牙设备</string>
-    <string name="hint_classic_no_start">未收到 Android 的搜索开始通知。请检查 B 的蓝牙设置和附近设备权限。</string>
-    <string name="hint_classic_no_results">Android 已报告搜索开始，尚未返回设备结果。</string>
-    <string name="hint_classic_empty">Android 搜索结束，未返回任何设备。请让 A 再次可见并将两台设备靠近。</string>
-    <string name="hint_classic_busy">已有蓝牙搜索在进行中。请在 B 上关闭其他蓝牙搜索后重试。</string>
-    <string name="hint_classic_le_only">Android 仅发现只支持 LE 的设备。请检查 A 是否可通过经典蓝牙发现。</string>
-    <string name="hint_classic_filtered">Android 发现了设备，但均不符合经典蓝牙服务查询条件。请检查 A 是否可被发现。</string>
+    <string name="hint_classic_no_start">请检查 B 的蓝牙和附近设备权限。</string>
+    <string name="hint_classic_no_results">尚未发现设备</string>
+    <string name="hint_classic_empty">未发现设备，请重新允许 A 被发现。</string>
+    <string name="hint_classic_busy">请停止 B 上的其他蓝牙搜索。</string>
+    <string name="hint_classic_le_only">仅发现 LE 设备，请检查 A 的经典蓝牙可见性。</string>
+    <string name="hint_classic_filtered">未找到经典蓝牙设备，请检查 A 的可见性。</string>
     <string name="log_switch_cancelled">已取消切换到%1$s</string>
     <string name="log_classic_search">经典蓝牙搜索摘要</string>
     <string name="log_classic_visible">可通过经典蓝牙发现 A</string>
@@ -37,7 +37,7 @@
     <string name="diag_classic_unmatched">尚未找到匹配的经典蓝牙服务</string>
     <string name="diag_classic_late">在延迟的 SDP 响应中找到匹配的经典蓝牙服务</string>
     <string name="diag_classic_reused">使用先前已知的经典蓝牙设备</string>
-    <string name="hint_classic_hidden">可见时间可能已到期。如果 B 找不到 A，请让 A 再次可见。</string>
+    <string name="hint_classic_hidden">如果 B 找不到 A，请重新允许 A 被发现。</string>
     <string name="log_bt_wait">等待开启蓝牙</string>
     <string name="log_bt_setup">蓝牙连接设置异常</string>
     <string name="log_bt_scan">蓝牙扫描失败</string>
@@ -55,8 +55,8 @@
     <string name="stage_bt_transfer">正在验证连接码、加密连接并设置中继和 VPN</string>
     <string name="diag_bt_channel">蓝牙通道 · %1$s</string>
     <string name="diag_coded_phy">建立连接时已确认发送和接收均使用 LE Coded PHY</string>
-    <string name="hint_bt_write">请将两台设备靠近并暂停大文件传输。检查两端的省电设置。</string>
-    <string name="hint_rfcomm">请确认 A 支持通过经典蓝牙共享，且两端的连接码相同。如果 B 找不到 A，请让 A 再次可见。</string>
-    <string name="hint_coded">请将两台设备靠近。确认 A 已开启长距离蓝牙共享，然后在 B 上连接。</string>
+    <string name="hint_bt_write">请暂停大流量传输并检查省电设置。</string>
+    <string name="hint_rfcomm">请检查 A 的经典蓝牙可见性和两端代码。</string>
+    <string name="hint_coded">请靠近设备并检查 A 的长距离模式。</string>
     <string name="hint_bt_transfer">请检查两端的连接码、A 的 Termux 中继和 B 的 VPN 权限。</string>
 </resources>

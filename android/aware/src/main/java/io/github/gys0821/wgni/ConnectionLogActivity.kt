@@ -37,7 +37,6 @@ class ConnectionLogActivity : WgniActivity() {
         clear.setOnClickListener {
             dialog = AlertDialog.Builder(this)
                 .setTitle(R.string.log_clear_title)
-                .setMessage(R.string.log_clear_hint)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.log_clear) { _, _ -> history.clear() }
                 .show()
@@ -93,6 +92,7 @@ class ConnectionLogActivity : WgniActivity() {
         rows.items = history.entries()
         rows.notifyDataSetChanged()
         if (atTop && rows.count > 0) list.setSelection(0)
+        findViewById<View>(R.id.log_actions).visibility = if (rows.count == 0) View.GONE else View.VISIBLE
         clear.isEnabled = rows.count > 0
         clear.visibility = if (clear.isEnabled) View.VISIBLE else View.GONE
         export.visibility = clear.visibility

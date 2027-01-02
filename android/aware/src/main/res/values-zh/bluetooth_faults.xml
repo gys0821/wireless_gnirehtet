@@ -1,9 +1,9 @@
 <resources>
-    <string name="bt_listen_error">A 无法打开蓝牙通道。请检查蓝牙后重试。</string>
-    <string name="bt_connect_error">蓝牙连接失败。请确认两台设备的连接方式和固定代码一致。</string>
-    <string name="bt_advertise_error">A 无法通过 LE Coded PHY 发送广播。请检查设备是否支持扩展广播。</string>
-    <string name="bt_scan_error">蓝牙扫描失败。请检查 B 上的应用权限，等待 30 秒后重试。</string>
-    <string name="bt_phy_error">无法确认双向使用 LE Coded PHY。请靠近对端或在两端选择经典蓝牙。</string>
-    <string name="bt_auth_error">无法建立加密的蓝牙连接。请检查两台设备的 WGNI 版本和固定代码。</string>
-    <string name="bt_lost">蓝牙连接已断开。请检查距离和两端的蓝牙状态。</string>
+    <string name="bt_listen_error">A 无法打开蓝牙通道。</string>
+    <string name="bt_connect_error">蓝牙连接失败，请检查两端的连接方式和代码。</string>
+    <string name="bt_advertise_error">A 无法使用 LE Coded PHY 广播。</string>
+    <string name="bt_scan_error">请检查 B 的蓝牙权限，30 秒后重试。</string>
+    <string name="bt_phy_error">无法确认 LE Coded PHY，请靠近或使用经典蓝牙。</string>
+    <string name="bt_auth_error">蓝牙验证失败，请检查代码和应用版本。</string>
+    <string name="bt_lost">蓝牙已断开</string>
 </resources>

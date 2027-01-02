@@ -100,14 +100,11 @@ internal class VpnStatusPanel(private val screen: VpnSettingsActivity) {
             updateLabel(R.id.vpn_routes_summary, summary?.ifEmpty { null })
             renderPath(R.id.vpn_diagnostics_direct, R.string.diag_app_direct, paths[APP_DIRECT_KEY]?.ready)
             renderPath(R.id.vpn_diagnostics_vpn, R.string.route_vpn, vpn)
-            updateLabel(R.id.vpn_diagnostics_note, when {
-                host == false && vpn == false -> screen.getString(R.string.vpn_diag_receiver_blocked)
-                owner != null && !automatic && state == null -> screen.getString(R.string.vpn_diag_manual)
-                else -> null
-            })
         }
         val message = when {
-            state == null && automatic -> screen.getString(R.string.vpn_auto_active)
+            host == false && vpn == false -> screen.getString(R.string.vpn_diag_receiver_blocked)
+            state == null && owner != null ->
+                screen.getString(if (automatic) R.string.vpn_session_auto else R.string.vpn_session_manual)
             state == null -> null
             state.autoPending -> screen.getString(R.string.vpn_auto_pending)
             automatic && state.candidate == null -> screen.getString(R.string.vpn_auto_waiting)

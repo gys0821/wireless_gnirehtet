@@ -12,15 +12,11 @@
         </LinearLayout>
         <Button android:id="@+id/help" style="@style/Control" android:text="@string/help"/>
     </LinearLayout>
-    <LinearLayout style="@style/Section" android:background="@drawable/hero" android:layout_marginTop="20dp">
-        <TextView style="@style/Label" android:text="@string/session_title" android:textColor="@color/focus"
-            android:accessibilityHeading="true"/>
+    <LinearLayout style="@style/Section" android:background="@drawable/hero">
         <TextView android:id="@+id/connection" style="@style/Heading" android:drawableStart="@drawable/indicator"
-            android:layout_marginTop="6dp" android:drawablePadding="9dp" android:gravity="center_vertical"
-            android:accessibilityHeading="false" android:accessibilityLiveRegion="polite"/>
+            android:drawablePadding="9dp" android:gravity="center_vertical" android:accessibilityLiveRegion="polite"/>
         <Chronometer android:id="@+id/elapsed" style="@style/Body" android:layout_marginTop="4dp"
             android:fontFeatureSettings="tnum" android:visibility="gone" android:saveEnabled="false"/>
-        <TextView android:id="@+id/session_hint" style="@style/Body" android:layout_marginTop="4dp"/>
         <View android:layout_width="match_parent" android:layout_height="1dp"
             android:layout_marginVertical="12dp" android:background="@color/line"/>
         <TextView android:id="@+id/vpn" style="@style/Label" android:accessibilityLiveRegion="polite"/>
@@ -43,5 +39,6 @@
         <Button android:id="@+id/clear_log" style="@style/Control" android:text="@string/clear"
             android:textColor="@color/danger"/>
     </LinearLayout>
-    <TextView android:id="@+id/log_note" style="@style/Body" android:paddingBottom="10dp"/>
+    <TextView android:id="@+id/log_empty" style="@style/Body" android:text="@string/log_empty"
+        android:paddingBottom="10dp"/>
 </LinearLayout>

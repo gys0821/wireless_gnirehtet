@@ -5,10 +5,10 @@
     <string name="language_system">System default</string>
     <string name="device_role">This device</string>
     <string name="receiver_dns">Receiver DNS</string>
-    <string name="dns_locked">Stop the current session to edit DNS settings.</string>
+    <string name="dns_locked">End the session to edit DNS.</string>
     <string name="quick_minutes">%1$d min</string>
     <string name="about_version">Version %1$s · Build %2$d</string>
-    <string name="receiver_safety">Connect only to a provider you trust. Traffic from B passes through A.</string>
+    <string name="receiver_safety">Traffic goes through A. Connect only to a trusted device.</string>
     <string name="language_english" translatable="false">English</string>
     <string name="language_chinese" translatable="false">简体中文</string>
     <string name="language_korean" translatable="false">한국어</string>
@@ -18,10 +18,8 @@
     <string name="settings_app">App</string>
     <string name="open_about">About WGNI</string>
     <string name="settings_bluetooth">Bluetooth</string>
-    <string name="settings_bluetooth_note">Saved devices and visibility</string>
-    <string name="settings_classic_code">Save a fixed code for this role on the main screen to set up Bluetooth Classic.</string>
-    <string name="review_connection_settings">Check your connection settings before connecting.</string>
-    <string name="transport_help">About this connection method</string>
-    <string name="provider_ready_help">Start the relay in Termux, then allow connections.</string>
-    <string name="receiver_ready_help">Tap Connect once A is accepting connections.</string>
+    <string name="settings_classic_code">Save a fixed code for this role on the main screen first.</string>
+    <string name="review_connection_settings">Check Settings → Per-app VPN.</string>
+    <string name="transport_help">Connection requirements</string>
+    <string name="provider_ready_help">Start the relay in Termux before sharing.</string>
 </resources>

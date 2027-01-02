@@ -1,7 +1,7 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="termux_permission">자동 실행에는 A의 Termux 명령 실행 권한이 필요합니다. Android 설정에서 WGNI에 권한을 허용하거나 릴레이 설정에서 자동 실행을 끄세요.</string>
-    <string name="termux_unavailable">A에서 Termux(com.termux)를 열고 RUN_COMMAND 지원 여부를 확인하세요. 자동 실행을 끄고 직접 릴레이를 실행할 수도 있습니다.</string>
-    <string name="termux_launch_failed">Android에서 Termux를 시작하지 못했습니다. A에서 Termux를 연 다음 WGNI 화면으로 돌아와 다시 시도하세요.</string>
-    <string name="termux_timeout" tools:ignore="TypographyDashes">릴레이가 응답하지 않습니다. A에서 설치 폴더와 Python, Termux 알림을 확인하고 relay.sh --setup-auto를 다시 실행하세요.</string>
-    <string name="termux_busy">A에서 릴레이 포트를 사용할 수 없습니다. 기존 릴레이를 종료하세요. 대기 중인 앱 제어 릴레이를 사용하려면 자동 실행을 끄세요.</string>
+<resources>
+    <string name="termux_permission">Android 설정에서 WGNI에 Termux 명령 실행 권한을 허용하거나 자동 실행을 끄세요.</string>
+    <string name="termux_unavailable">자동 실행에는 RUN_COMMAND를 지원하는 Termux(com.termux)가 필요합니다.</string>
+    <string name="termux_launch_failed">Termux 실행 실패. Termux를 연 뒤 WGNI에서 다시 시도하세요.</string>
+    <string name="termux_timeout">릴레이 응답이 없습니다. Python 설치를 확인하고 자동 실행을 다시 설정하세요.</string>
+    <string name="termux_busy">릴레이 포트가 사용 중입니다. 기존 릴레이를 종료하거나 자동 실행을 끄세요.</string>
 </resources>

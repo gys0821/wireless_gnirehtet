@@ -15,9 +15,8 @@
                     android:drawableTint="@color/focus" android:drawablePadding="8dp" android:textSize="16sp"
                     android:accessibilityHeading="true"/>
                 <include layout="@layout/vpn_status"/>
-                <TextView android:id="@+id/vpn_mode_note" style="@style/Body" android:layout_marginTop="8dp"/>
-                <TextView android:id="@+id/vpn_transport_note" style="@style/Body"
-                    android:layout_marginTop="6dp" android:visibility="gone"/>
+                <TextView android:id="@+id/vpn_mode_note" style="@style/Body" android:layout_marginTop="8dp"
+                    android:accessibilityLiveRegion="polite" android:visibility="gone"/>
             </LinearLayout>
             <RadioGroup android:id="@+id/vpn_roles" android:orientation="horizontal"
                 android:layout_marginTop="16dp" android:saveEnabled="false"
@@ -40,7 +39,6 @@
                         android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
                         <CheckBox android:id="@+id/vpn_auto_default" style="@style/Option" android:layout_marginTop="12dp"
                             android:text="@string/vpn_auto_default" android:saveEnabled="false"/>
-                        <TextView android:id="@+id/vpn_default_note" style="@style/Body" android:layout_marginTop="8dp"/>
                     </LinearLayout>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/vpn_relay_panel" style="@style/Panel" android:visibility="gone">

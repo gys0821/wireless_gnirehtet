@@ -5,5 +5,5 @@
     <string name="diag_app_vpn">WGNI VPN is the default network · %1$s</string>
     <string name="diag_app_caps">VPN internet capability · %1$s · Android validation · %2$s</string>
     <string name="diag_app_legacy">Legacy Android API reports a connection · %1$s</string>
-    <string name="hint_app_network_offline">The HTTPS check succeeded, but the legacy Android API reported no connection. Apps using that check may show offline.</string>
+    <string name="hint_app_network_offline">HTTPS works, but apps using the legacy Android API may appear offline.</string>
 </resources>

@@ -1,8 +1,8 @@
 <resources>
     <string name="check_internet">Check internet</string>
-    <string name="probe_mobile">WGNI’s default network on A (mobile data or VPN, which can differ for Termux)</string>
+    <string name="probe_mobile">A’s default network (may differ from Termux)</string>
     <string name="probe_vpn">B’s WGNI VPN</string>
-    <string name="probe_confirm">Send one HTTPS request via %1$s to connectivitycheck.gstatic.com? Google will see the public IP address. Mobile data charges may apply. A failure may be specific to this site.</string>
+    <string name="probe_confirm">Send one HTTPS request to connectivitycheck.gstatic.com via %1$s? Google sees your public IP. Data charges may apply.</string>
     <string name="probe_start">Run check</string>
     <string name="probe_running">Checking…</string>
     <string name="probe_ok">Test site reached</string>

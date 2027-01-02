@@ -3,7 +3,7 @@
     android:importantForAutofill="noExcludeDescendants">
     <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
-        <TextView style="@style/Body" android:text="@string/fixed_rules"/>
+        <TextView android:id="@+id/code_notice" style="@style/Body"/>
         <EditText android:id="@+id/fixed_input" style="@style/Input" android:layout_marginTop="10dp"
             android:saveEnabled="false" android:importantForAutofill="no"
             android:fontFamily="monospace" android:hint="@string/enter_key"

@@ -628,12 +628,6 @@ class MainActivity : WgniActivity() {
         val unavailable = if (running) null else transportError(transport, host)
         timer.render(host, running)
         renderCodes(running, saved)
-        // Show setup instructions inline until the role has its own code.
-        text(R.id.transport_intro).apply {
-            visibility = if (saved) View.GONE else View.VISIBLE
-            if (!saved) setText(transport.intro)
-        }
-        findViewById<View>(R.id.transport_help).visibility = if (saved) View.VISIBLE else View.GONE
         // Keep the existing start guards when the editors are off-screen.
         // A malformed saved policy must never fall back to direct routing.
         val problem = when {
@@ -698,10 +692,8 @@ class MainActivity : WgniActivity() {
             else -> R.color.secondary
         }
         text(R.id.transport).apply {
-            val mode = if (running) getString(R.string.session_mode,
-                getString(if (host) R.string.provider else R.string.receiver),
-                getString(R.string.fixed)) else null
-            text = listOfNotNull(getString(transport.label), mode).joinToString("\n")
+            val role = if (host) R.string.provider else R.string.receiver
+            showText(if (running) getString(R.string.session_mode, getString(transport.label), getString(role)) else null)
             setTextColor(getColor(accent))
             compoundDrawableTintList = getColorStateList(accent)
         }
@@ -744,43 +736,26 @@ class MainActivity : WgniActivity() {
                 null -> R.color.secondary
             }))
         }
-        text(R.id.help).apply {
-            visibility = when {
-                cancel || renew || change || status == R.string.active || status == R.string.direct_recovery -> View.VISIBLE
-                running || status == unavailable -> View.GONE
-                else -> View.VISIBLE
-            }
-            setText(when {
-                cancel -> R.string.cancel_switch_help
-                status == R.string.direct_recovery -> if (renew || (change && Transport.CLASSIC in Link.switchOptions))
-                    R.string.direct_recovery_classic_help else R.string.direct_recovery_help
-                status == R.string.active && Link.diagnostic == getString(R.string.switch_failed) -> R.string.switch_failed
-                change && transport != Transport.CLASSIC && Transport.CLASSIC in Link.switchOptions -> R.string.switch_hint
-                change -> R.string.switch_hint_no_classic
-                renew -> R.string.bt_renew_help
-                status == R.string.active -> R.string.active_hint
-                showResult && unavailable != null -> unavailable
-                host && timer.selected -> R.string.timer_help
-                host && saved -> R.string.provider_ready_help
-                saved -> R.string.receiver_ready_help
-                host -> R.string.fixed_provider_help
-                else -> R.string.fixed_receiver_help
-            })
+        val help = when {
+            status == R.string.direct_recovery && (renew || (change && Transport.CLASSIC in Link.switchOptions)) ->
+                R.string.direct_recovery_classic_help
+            status == R.string.active && Link.diagnostic == getString(R.string.switch_failed) -> R.string.switch_failed
+            showResult && unavailable != null && status != unavailable -> unavailable
+            status == R.string.idle && host && saved && !timer.autoStart -> R.string.provider_ready_help
+            else -> null
         }
+        text(R.id.help).showText(help?.let { getString(it) })
     }
 
     private fun renderCodes(running: Boolean, saved: Boolean) {
-        text(R.id.saved_status).setText(when {
-            !saved -> if (host) R.string.host_code else R.string.receiver_code
-            host -> R.string.fixed_saved_host
-            else -> R.string.fixed_saved_receiver
-        })
+        text(R.id.saved_status).visibility = if (saved) View.VISIBLE else View.GONE
         text(R.id.reveal).visibility = if (saved) View.VISIBLE else View.GONE
         text(R.id.edit).apply {
             visibility = if (running) View.GONE else View.VISIBLE
             setText(if (saved) R.string.edit_code else R.string.set_code)
         }
-        text(R.id.forget).visibility = if (saved && !running) View.VISIBLE else View.GONE
-        text(R.id.safety).setText(if (host) R.string.fixed_notice else R.string.receiver_safety)
+        val editable = if (saved && !running) View.VISIBLE else View.GONE
+        text(R.id.forget).visibility = editable
+        findViewById<View>(R.id.code_gap).visibility = editable
     }
 }

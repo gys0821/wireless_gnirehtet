@@ -1,9 +1,9 @@
 <resources>
-    <string name="bt_listen_error">A could not open the Bluetooth channel. Check Bluetooth and try again.</string>
-    <string name="bt_connect_error">Bluetooth connection failed. Check that both devices use the same connection method and fixed code.</string>
-    <string name="bt_advertise_error">A could not advertise over LE Coded PHY. Check extended advertising support.</string>
-    <string name="bt_scan_error">Bluetooth scan failed. Check app permissions on B and try again in 30 seconds.</string>
-    <string name="bt_phy_error">Could not confirm LE Coded PHY in both directions. Move closer or select Bluetooth Classic on both devices.</string>
-    <string name="bt_auth_error">Could not establish an encrypted Bluetooth link. Check the WGNI version and fixed code on both devices.</string>
-    <string name="bt_lost">Bluetooth connection lost. Check range and Bluetooth on both devices.</string>
+    <string name="bt_listen_error">A could not open the Bluetooth channel.</string>
+    <string name="bt_connect_error">Bluetooth failed. Check the method and code on both devices.</string>
+    <string name="bt_advertise_error">A cannot advertise using LE Coded PHY.</string>
+    <string name="bt_scan_error">Check B’s Bluetooth permissions and retry in 30 s.</string>
+    <string name="bt_phy_error">LE Coded PHY unavailable. Move closer or try Classic.</string>
+    <string name="bt_auth_error">Bluetooth authentication failed. Check the code and app versions.</string>
+    <string name="bt_lost">Bluetooth disconnected</string>
 </resources>

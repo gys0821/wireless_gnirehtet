@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.TextView
 
 internal class CodeDialogs(private val activity: Activity, private val codes: FixedCodes) {
     private var current: AlertDialog? = null
@@ -39,8 +40,10 @@ internal class CodeDialogs(private val activity: Activity, private val codes: Fi
     }
 
     fun forget(host: Boolean) {
-        show(AlertDialog.Builder(activity).setTitle(R.string.forget_confirm)
-            .setMessage(R.string.forget_help)
+        val prompt = activity.getString(R.string.forget_confirm, activity.getString(title(host)))
+        val dialog = AlertDialog.Builder(activity).setTitle(prompt)
+        if (!host && ClassicMemory(activity, codes).devices().isNotEmpty()) dialog.setMessage(R.string.forget_help)
+        show(dialog
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.forget) { _, _ ->
                 if (Link.provider == null) {
@@ -52,6 +55,7 @@ internal class CodeDialogs(private val activity: Activity, private val codes: Fi
 
     fun edit(host: Boolean) {
         val view = activity.layoutInflater.inflate(R.layout.code_editor, null, false)
+        view.findViewById<TextView>(R.id.code_notice).setText(if (host) R.string.fixed_notice else R.string.receiver_safety)
         val input = view.findViewById<EditText>(R.id.fixed_input)
         val visible = view.findViewById<CheckBox>(R.id.show_input)
         visible.setOnCheckedChangeListener { _, checked ->

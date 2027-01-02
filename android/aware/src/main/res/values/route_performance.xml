@@ -22,5 +22,5 @@
     <string name="perf_relay">Current VPN relay · TCP %1$d · UDP %2$d</string>
     <string name="perf_retry">Peak inbox %1$d · Retransmissions %2$d</string>
     <string name="perf_relay_loss">Drops · Flow limit %1$d · Inbox full %2$d · Limited early %3$d · UDP %4$d</string>
-    <string name="perf_note">Since connection. p95 and p99 estimate the time within which 95 and 99 percent of operations finished. Relay counters reset on VPN recovery.</string>
+    <string name="perf_note">Since connection. Relay counters reset on VPN recovery.</string>
 </resources>

@@ -36,5 +36,5 @@
     <string name="diag_coded_dns_parts">Local queue and write %1$d ms · From write to VPN delivery %2$d ms</string>
     <string name="diag_coded_dns_times">Recent DNS replies (up to %1$d) · P50 %2$d ms · P95 %3$d ms · Max %4$d ms</string>
     <string name="diag_coded_dns_tun">DNS delivery to VPN · Recovered %1$d · Dropped %2$d</string>
-    <string name="hint_coded_dns">A DNS query waited at least 8 seconds. Queued Bluetooth traffic can delay both the query and the reply. Check the link, internet access on A and DNS settings on B.</string>
+    <string name="hint_coded_dns">DNS delay over 8 s. Check Bluetooth, A’s internet and B’s DNS.</string>
 </resources>

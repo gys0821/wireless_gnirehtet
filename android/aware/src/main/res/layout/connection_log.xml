@@ -27,8 +27,6 @@
                     android:layout_width="40dp" android:layout_height="40dp"/>
                 <TextView style="@style/Label" android:textSize="18sp" android:gravity="center"
                     android:text="@string/log_empty" android:layout_marginTop="16dp"/>
-                <TextView style="@style/Body" android:text="@string/log_empty_hint"
-                    android:gravity="center" android:layout_marginTop="6dp"/>
             </LinearLayout>
         </ScrollView>
         <LinearLayout android:id="@id/log_actions" android:layout_alignParentBottom="true"
