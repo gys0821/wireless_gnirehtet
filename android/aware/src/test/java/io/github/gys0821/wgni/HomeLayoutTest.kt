@@ -78,6 +78,29 @@ class HomeLayoutTest {
         }
     }
 
+    @Test fun bannerFreesSpaceForWarningsAndKeepsNavigationReachable() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val home = controller.get().findViewById<HomeLayout>(R.id.root)
+        val inlineArt = home.findViewById<View>(R.id.devices)
+        val tabletArt = home.findViewById<View>(R.id.status_art)
+        for (width in listOf(400, 320, 840, 400)) {
+            home.resize(width, 760)
+            assertEquals(width == 400, inlineArt.isShown)
+            assertEquals(width == 840, tabletArt.isShown)
+            for (id in listOf(R.id.open_log, R.id.open_diagnostics, R.id.settings)) {
+                val item = home.findViewById<TextView>(id)
+                assertTrue(item.isShown && item.text.isNotEmpty())
+                assertTrue(item.width >= px(48) && item.height >= px(48))
+            }
+        }
+        Link.show(R.string.direct_recovery, false)
+        home.resize(400, 760)
+        assertFalse(inlineArt.isShown)
+        assertFalse(home.findViewById<View>(R.id.disconnected).isShown)
+        assertTrue(home.findViewById<View>(R.id.transport).isShown)
+        controller.pause().stop().destroy()
+    }
+
     @Test fun changingWidthKeepsThePinEditorAndTheActionAvailableWhileScrolling() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val home = controller.get().findViewById<HomeLayout>(R.id.root)

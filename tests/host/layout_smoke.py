@@ -28,7 +28,7 @@ def capture(name):
     (OUTPUT / f"{name}.png").write_bytes(image)
 
 
-def screen(name, *ids):
+def screen(name, *ids, save=True):
     for _ in range(4):
         time.sleep(0.6)
         if "dumped" not in shell("uiautomator", "dump", "/sdcard/window.xml"):
@@ -38,7 +38,8 @@ def screen(name, *ids):
                  tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
                  for node in tree.iter("node") if node.get("package") in (APP, RELAY)}
         if all(i in items for i in ids):
-            capture(name)
+            if save:
+                capture(name)
             print(name, {i: items[i] for i in ids}, flush=True)
             return items
     capture(name + "-failure")
@@ -65,6 +66,8 @@ def main():
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("Use a disposable emulator.")
     OUTPUT.mkdir(exist_ok=True)
+    for animation in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        shell("settings", "put", "global", animation, "0")
     for package in (APP, RELAY):
         shell("cmd", "locale", "set-app-locales", package, "--locales", "ko-KR")
     shell("wm", "density", 200)
@@ -79,13 +82,11 @@ def main():
     tap(phone, "edit")
     screen("phone-code", "fixed_input", "fixed_count")
     shell("input", "keyevent", "BACK")
-    time.sleep(0.6)
-    tap(phone, "open_log")
+    tap(screen("return-from-code", "open_log", save=False), "open_log")
     tap(screen("phone-log", "back"), "back")
-    time.sleep(0.6)
-    tap(phone, "open_diagnostics")
+    tap(screen("return-from-log", "open_diagnostics", save=False), "open_diagnostics")
     tap(screen("phone-diagnostics", "back", "live_state"), "back")
-    time.sleep(0.6)
+    screen("return-from-diagnostics", "provider", save=False)
     resize(1500, 1000)
     tablet = screen("tablet", "toggle", "provider", "timer_setup_toggle", "settings")
     assert tablet["toggle"][2] < tablet["provider"][0]

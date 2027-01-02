@@ -14,6 +14,7 @@
             <TextView android:id="@+id/disconnected" style="@style/BannerLabel" android:text="@string/log_inactive"/>
             <TextView android:id="@+id/transport" style="@style/BannerLabel" android:visibility="gone"/>
             <TextView style="@style/Heading" android:id="@+id/state" android:breakStrategy="balanced"
+                android:lineBreakWordStyle="phrase"
                 android:textColor="@color/banner_title" android:accessibilityLiveRegion="polite"/>
         </LinearLayout>
         <ImageView android:id="@+id/devices" android:src="@drawable/ic_link_pair" android:layout_marginStart="8dp"

@@ -87,8 +87,9 @@ internal class HomeToolbar(context: Context, attrs: AttributeSet) : LinearLayout
         for (i in icons.indices) {
             val action = buttons.getChildAt(i) as TextView
             val icon = icons[i]
+            val glyph = context.getDrawable(icon)?.mutate()?.apply { setTint(context.getColor(R.color.secondary)) }
             action.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                if (compact) 0 else icon, if (compact) icon else 0, 0, 0)
+                if (compact) null else glyph, if (compact) glyph else null, null, null)
             action.setBackgroundResource(if (compact) R.drawable.nav_touch else R.drawable.tool_button)
             val x = ((if (compact) 3 else 14) * px).roundToInt()
             val y = ((if (compact) 3 else 10) * px).roundToInt()
