@@ -2,7 +2,11 @@
     <string name="vpn_auto_default">默认自动重新授权 VPN</string>
     <string name="vpn_separate_relay">单独统计 VPN 流量</string>
     <string name="vpn_relay_install">可选。如需由单独的应用处理 VPN 流量，请在 A 上安装或启用兼容版本的 WGNI Relay。</string>
-    <string name="vpn_relay_installed">已安装 WGNI Relay。开启此选项后，WGNI Relay 将处理所选应用的 VPN 流量，方便单独统计用量。</string>
+    <string name="vpn_relay_installed">开启此选项后，WGNI Relay 将处理所选应用的 VPN 流量，方便单独统计用量。</string>
+    <string name="vpn_relay_version">WGNI Relay %1$s（构建版本 %2$d）· 兼容</string>
+    <string name="vpn_relay_update">%1$s\n建议更新到构建版本 %2$d 或更高版本。</string>
+    <string name="vpn_open_relay">打开 WGNI Relay</string>
+    <string name="vpn_relay_open_failed">无法打开 WGNI Relay。请确认已安装并启用兼容版本。</string>
     <string name="vpn_relay_selected">所选应用使用 VPN 时，WGNI Relay 会自动启动。如果 WGNI Relay 停止运行，所选应用的流量将被阻止。</string>
     <string name="vpn_relay_unavailable">WGNI Relay 不可用，所选应用的流量会被阻止。请在 A 上安装或启用兼容版本的 WGNI Relay，或关闭此选项。</string>
     <string name="vpn_relay_setup">请在 A 的外部 VPN 应用中将 WGNI Aware 和 WGNI Relay 都纳入 VPN，并排除 Termux。</string>

@@ -1,0 +1,16 @@
+<resources>
+    <color name="canvas_bg">#F6F8F9</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#16272B</color>
+    <color name="secondary">#40545A</color>
+    <color name="line">#CBD5D7</color>
+    <color name="focus">#14635F</color>
+    <color name="action">#17645F</color>
+    <color name="action_text">#FFFFFF</color>
+    <color name="stop_action">#FDF1F1</color>
+    <color name="danger">#983C3E</color>
+    <color name="inactive">#E3E9EA</color>
+    <color name="inactive_text">#54676C</color>
+    <color name="status_bg">#E7F0F1</color>
+    <color name="status_warn">#85480D</color>
+</resources>

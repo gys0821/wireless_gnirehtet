@@ -9,11 +9,13 @@ import android.content.pm.PermissionInfo
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import android.net.ConnectivityManager
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.view.View
 import android.widget.TextView
 import io.github.gys0821.wgni.RelayContract
+import io.github.gys0821.wgni.RelayFailure
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +37,13 @@ import java.util.concurrent.TimeUnit
 class RelayServiceTest {
     private val app = RuntimeEnvironment.getApplication()
     private val pm = app.packageManager
+
+    private fun status(): RelaySnapshot {
+        shadowOf(Looper.getMainLooper()).idle()
+        lateinit var snapshot: RelaySnapshot
+        (app as RelayApplication).journal.observe { snapshot = it }.close()
+        return snapshot
+    }
 
     private fun installPair(): Int {
         fun signer(value: Byte) = SigningInfo().also {
@@ -82,6 +91,7 @@ class RelayServiceTest {
                     assertThrows(IllegalStateException::class.java) {
                         endpoint.open(1L, ByteArray(32), false, read)
                     }
+                    assertTrue(status().entries.isEmpty())
                 }
             }
         } finally {
@@ -119,17 +129,50 @@ class RelayServiceTest {
                 endpoint.open(networks.vpn.networkHandle, ByteArray(32), false, pair[0])
             }
             assertTrue(networks.registering.await(5, TimeUnit.SECONDS))
+            assertEquals(2, status().preparing)
+            assertEquals(0, status().active)
             service.onUnbind(Intent())
             for (pair in descriptors) {
                 assertThrows(IllegalStateException::class.java) { pair[0].fd }
             }
             networks.resume.countDown()
             assertTrue(networks.removed.await(5, TimeUnit.SECONDS))
+            val stopped = status()
+            assertEquals(0, stopped.preparing)
+            assertEquals(0, stopped.active)
+            assertEquals(listOf(RelayEvent.CLOSED, RelayEvent.CLOSED, RelayEvent.STARTING, RelayEvent.STARTING),
+                stopped.entries.map { it.event })
         } finally {
             networks.resume.countDown()
             ShadowBinder.reset()
             control.destroy()
             descriptors.forEach { it.forEach(ParcelFileDescriptor::close) }
+        }
+    }
+
+    @Test @Config(shadows = [WaitingNetworks::class])
+    fun approvalForADifferentNetworkFailsBeforeAnyReadyEvent() {
+        val control = Robolectric.buildService(RelayService::class.java).create()
+        val service = control.get()
+        val endpoint = service.onBind(Intent()) as RelayContract.Endpoint
+        val networks = Shadow.extract<WaitingNetworks>(service.getSystemService(ConnectivityManager::class.java))
+        val pair = ParcelFileDescriptor.createPipe()
+        try {
+            ShadowBinder.setCallingUid(installPair())
+            endpoint.open(networks.vpn.networkHandle + 1L, ByteArray(32), false, pair[0])
+            for (i in 1..200) {
+                if (status().entries.firstOrNull()?.event == RelayEvent.FAILED) break
+                Thread.sleep(5)
+            }
+            val result = status()
+            assertEquals(0, result.active)
+            assertEquals(0, result.preparing)
+            assertEquals(listOf(RelayEvent.FAILED, RelayEvent.STARTING), result.entries.map { it.event })
+            assertEquals(RelayFailure.DEFAULT_CHANGED, result.entries.first().failure)
+        } finally {
+            ShadowBinder.reset()
+            control.destroy()
+            pair.forEach(ParcelFileDescriptor::close)
         }
     }
 

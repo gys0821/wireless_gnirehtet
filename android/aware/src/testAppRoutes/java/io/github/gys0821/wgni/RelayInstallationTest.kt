@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -23,14 +24,20 @@ private fun signingInfoFor(value: Byte) = SigningInfo().also {
     shadowOf(it).setSignatures(arrayOf(Signature(byteArrayOf(value))))
 }
 
-internal fun installTestRelay(): PackageInfo {
+internal fun installTestRelay(build: Int = RelayContract.RECOMMENDED_RELAY_BUILD): PackageInfo {
     val app = RuntimeEnvironment.getApplication()
     val pm = shadowOf(app.packageManager)
     pm.getInternalMutablePackageInfo(app.packageName).signingInfo = signingInfoFor(1)
     pm.installPackage(PackageInfo().apply {
         packageName = RelayInstallation.PACKAGE
+        versionName = "1.0"
+        setLongVersionCode(build.toLong())
         applicationInfo = ApplicationInfo().apply { uid = app.applicationInfo.uid + 1 }
         signingInfo = signingInfoFor(1)
+        activities = arrayOf(ActivityInfo().apply {
+            name = RelayContract.STATUS_ACTIVITY
+            exported = true
+        })
         services = arrayOf(ServiceInfo().apply {
             name = RelayContract.SERVICE
             exported = true
@@ -52,6 +59,28 @@ class RelayInstallationTest {
         val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
         assertEquals("${app.packageName}.helper", RelayInstallation.PACKAGE)
         assertTrue(info.requestedPermissions?.contains(RelayInstallation.PERMISSION) == true)
+    }
+
+    @Test fun onlyRecognizedCompanionsOfferTheirOwnExportedStatusScreen() {
+        val app = RuntimeEnvironment.getApplication()
+        fun details() = RelayInstallation.details(app)
+        assertNull(details())
+        val relay = installTestRelay()
+        val status = checkNotNull(relay.activities).single()
+        assertEquals(RelayContract.STATUS_ACTIVITY, details()?.launcher?.component?.className)
+        status.exported = false
+        assertNull(checkNotNull(details()).launcher)
+        assertTrue(RelayInstallation.available(app))
+        status.exported = true
+        status.name = "other.StatusActivity"
+        assertNull(checkNotNull(details()).launcher)
+        status.name = RelayContract.STATUS_ACTIVITY
+        val service = checkNotNull(relay.services).single()
+        service.metaData.putInt(RelayContract.VERSION_KEY, RelayContract.VERSION + 1)
+        assertNull(details())
+        service.metaData.putInt(RelayContract.VERSION_KEY, RelayContract.VERSION)
+        relay.signingInfo = signingInfoFor(2)
+        assertNull(details())
     }
 
     @Test fun explicitBindingIsReleasedOnRejectionDeathOrCancellation() {

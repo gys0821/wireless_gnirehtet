@@ -35,10 +35,16 @@ internal fun PackageManager.clientUid(): Int? = try {
 
 class RelayService : Service() {
     private val cm by lazy { requireNotNull(getSystemService(ConnectivityManager::class.java)) }
+    private lateinit var journal: RelayJournal
     private val workers = ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS, ArrayBlockingQueue(2))
         .apply { allowCoreThreadTimeOut(true) }
     private val sessions = mutableSetOf<Session>()
     private var endpoint: Requests? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        journal = (application as RelayApplication).journal
+    }
 
     private inner class Requests : RelayContract.Endpoint() {
         override fun open(handle: Long, coverage: ByteArray, classic: Boolean, pipe: ParcelFileDescriptor) {
@@ -56,6 +62,7 @@ class RelayService : Service() {
                         workers.execute(session)
                     } catch (e: RuntimeException) {
                         sessions.remove(session)
+                        session.record.fail()
                         throw e // The Binder endpoint closes the rejected pipe.
                     }
                 }
@@ -72,20 +79,31 @@ class RelayService : Service() {
         private val vpn = RelayVpn(cm, handle, coverage, ::close)
         private val stream = RelayStream(pipe, report = ::failure)
         private val host = RelayHost(stream, vpn, classic, vpn::permits, ::close)
-        private fun failure(): RelayFailure = vpn.failure ?: stream.failure ?: RelayFailure.CHANNEL
+        val record = journal.start()
+        private fun reason() = vpn.failure ?: stream.failure
+        private fun failure(): RelayFailure = reason() ?: RelayFailure.CHANNEL
 
         override fun run() {
             try {
-                if (vpn.prepare() && !stopped.get()) host.start() else close()
+                if (!vpn.prepare()) return finish(openFailed = true)
+                if (stopped.get()) return
+                host.start()
+                if (!stopped.get() && stream.open) record.ready()
             } catch (_: Exception) {
                 // Closing the channel also tells the client to block this route.
-                close()
+                finish(openFailed = true)
             }
         }
 
-        override fun close() {
+        override fun close() = finish(openFailed = false)
+
+        private fun finish(openFailed: Boolean) {
             if (!stopped.compareAndSet(false, true)) return
             synchronized(sessions) { sessions.remove(this) }
+            // CHANNEL is the wire fallback for an unspecified close. A normal
+            // unbind or EOF should not appear in our local log as a VPN failure.
+            val reason = reason()
+            if (reason != null || openFailed) record.fail(reason) else record.close()
             vpn.close()
             host.close()
         }

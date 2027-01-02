@@ -160,7 +160,7 @@ class VpnSettingsActivity : WgniActivity() {
     private val classic by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
     private val coded by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) }
     private val receiverToggle = ReceiverVpnToggle(this, ::render)
-    private var relayAvailable = false
+    private var relay: RelayInstallation.Details? = null
     private fun view(id: Int) = findViewById<View>(id)
     private fun text(id: Int) = findViewById<TextView>(id)
 
@@ -170,15 +170,16 @@ class VpnSettingsActivity : WgniActivity() {
         view(R.id.back).setOnClickListener { finish() }
         view(R.id.app_routes_allow).setOnClickListener {
             store.setProviderAllowed((it as CheckBox).isChecked)
-            if (store.providerAllowed()) relayAvailable = RelayInstallation.available(this)
+            relay = RelayInstallation.details(this)
             render()
         }
         view(R.id.vpn_separate_relay).setOnClickListener {
             val enabled = (it as CheckBox).isChecked
-            relayAvailable = RelayInstallation.available(this)
-            if (!enabled || relayAvailable) store.setSeparateRelay(enabled)
+            relay = RelayInstallation.details(this)
+            if (!enabled || relay != null) store.setSeparateRelay(enabled)
             render()
         }
+        view(R.id.vpn_open_relay).setOnClickListener { openRelay() }
         view(R.id.vpn_auto_default).setOnClickListener {
             store.setAutomaticDefault((it as CheckBox).isChecked)
             render()
@@ -202,6 +203,35 @@ class VpnSettingsActivity : WgniActivity() {
 
     private fun showSettingsHint() {
         Toast.makeText(this, R.string.vpn_settings_missing, Toast.LENGTH_LONG).show()
+    }
+
+    private fun openRelay() {
+        // The package can be removed or replaced while settings are open.
+        relay = RelayInstallation.details(this)
+        render()
+        try {
+            relay?.launcher?.let {
+                startActivity(it)
+                return
+            }
+        } catch (_: ActivityNotFoundException) {
+            // The launcher disappeared after verification.
+        } catch (_: SecurityException) {
+            // The launcher is no longer accessible.
+        }
+        Toast.makeText(this, R.string.vpn_relay_open_failed, Toast.LENGTH_LONG).show()
+    }
+
+    private fun renderRelay(details: RelayInstallation.Details?) {
+        view(R.id.vpn_open_relay).visibility = if (details?.launcher != null) View.VISIBLE else View.GONE
+        val version = text(R.id.vpn_relay_version)
+        version.visibility = if (details == null) View.GONE else View.VISIBLE
+        if (details == null) return
+        val recommended = RelayContract.RECOMMENDED_RELAY_BUILD
+        val older = details.build < recommended
+        val label = getString(R.string.vpn_relay_version, details.version, details.build)
+        version.text = if (older) getString(R.string.vpn_relay_update, label, recommended) else label
+        version.setTextColor(getColor(if (older) R.color.status_warn else R.color.focus))
     }
 
     private fun render() {
@@ -263,6 +293,7 @@ class VpnSettingsActivity : WgniActivity() {
             text(R.id.vpn_default_note).setText(if (isChecked) R.string.vpn_default_on else R.string.vpn_default_off)
         }
         val separate = allowed && store.separateRelay()
+        val relayAvailable = relay != null
         findViewById<CheckBox>(R.id.vpn_separate_relay).apply {
             isChecked = separate
             isEnabled = editable && allowed && (relayAvailable || separate)
@@ -276,6 +307,7 @@ class VpnSettingsActivity : WgniActivity() {
             })
             setTextColor(getColor(if (separate && !relayAvailable) R.color.status_warn else R.color.secondary))
         }
+        renderRelay(relay)
         text(R.id.vpn_provider_note).setText(if (separate) R.string.vpn_relay_setup else R.string.app_routes_provider_note)
         val selection = store.readForDisplay()
         text(R.id.app_routes_summary).showReceiverVpn(selection)
@@ -285,7 +317,7 @@ class VpnSettingsActivity : WgniActivity() {
 
     override fun onResume() {
         super.onResume()
-        relayAvailable = store.providerAllowed() && RelayInstallation.available(this)
+        relay = RelayInstallation.details(this)
         Link.listener = ::render
         render()
     }

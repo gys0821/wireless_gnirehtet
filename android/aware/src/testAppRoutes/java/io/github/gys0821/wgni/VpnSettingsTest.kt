@@ -4,6 +4,8 @@ import android.Manifest.permission.*
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -25,6 +27,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ko-w320dp-h640dp-night")
@@ -87,12 +90,16 @@ class VpnSettingsTest {
         screen.findViewById<CheckBox>(R.id.app_routes_allow).performClick()
         assertFalse(separate.isChecked)
         assertFalse(separate.isEnabled)
+        assertEquals(View.GONE, screen.findViewById<View>(R.id.vpn_open_relay).visibility)
         assertEquals(screen.getString(R.string.vpn_relay_install), status.text)
         controller.pause().stop()
         installTestRelay()
         controller.restart().start().resume()
         assertTrue(separate.isEnabled)
         assertEquals(screen.getString(R.string.vpn_relay_installed), status.text)
+        val version = screen.findViewById<TextView>(R.id.vpn_relay_version)
+        assertEquals(screen.getString(R.string.vpn_relay_version, "1.0", RelayContract.RECOMMENDED_RELAY_BUILD), version.text)
+        assertTrue(screen.findViewById<View>(R.id.vpn_open_relay).isShown)
         separate.performClick()
         assertTrue(AppRouteStore(app).separateRelay())
         assertEquals(screen.getString(R.string.vpn_relay_selected), status.text)
@@ -108,12 +115,52 @@ class VpnSettingsTest {
         controller.restart().start().resume()
         assertTrue(separate.isChecked)
         assertTrue(separate.isEnabled)
+        assertFalse(version.isShown)
+        assertFalse(screen.findViewById<View>(R.id.vpn_open_relay).isShown)
         assertEquals(screen.getString(R.string.vpn_relay_unavailable), status.text)
         separate.performClick()
         assertFalse(store.separateRelay())
         assertFalse(separate.isEnabled)
         assertEquals(screen.getString(R.string.app_routes_provider_note), note.text)
         assertNull(shadowOf(app).nextStartedService)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun openRecognizedRelayBeforeEnablingOrWhileSharingAndRecheckOnTap() {
+        val recommended = RelayContract.RECOMMENDED_RELAY_BUILD
+        val relay = installTestRelay(recommended - 1)
+        val controller = Robolectric.buildActivity(VpnSettingsActivity::class.java).setup()
+        val screen = controller.get()
+        val open = screen.findViewById<View>(R.id.vpn_open_relay)
+        val version = screen.findViewById<TextView>(R.id.vpn_relay_version)
+        val label = screen.getString(R.string.vpn_relay_version, "1.0", recommended - 1)
+        assertEquals(screen.getString(R.string.vpn_relay_update, label, recommended), version.text)
+        fun launch() {
+            assertTrue(open.isShown && open.isEnabled)
+            assertTrue(open.performClick())
+            val intent = shadowOf(screen).nextStartedActivity
+            assertEquals(ComponentName(RelayInstallation.PACKAGE, RelayContract.STATUS_ACTIVITY), intent.component)
+            assertEquals(Intent.ACTION_MAIN, intent.action)
+            assertTrue(intent.hasCategory(Intent.CATEGORY_LAUNCHER))
+            assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+            assertNull(shadowOf(app).nextStartedService)
+        }
+        launch()
+        assertFalse(store.providerAllowed())
+        screen.findViewById<CheckBox>(R.id.app_routes_allow).performClick()
+        val separate = screen.findViewById<CheckBox>(R.id.vpn_separate_relay)
+        assertTrue(separate.isEnabled)
+        assertFalse(store.separateRelay())
+        Link.show(R.string.active, true)
+        assertFalse(separate.isEnabled)
+        launch()
+        checkNotNull(relay.services).single().metaData.putString(RelayContract.CLIENT_KEY, "other.variant")
+        open.performClick()
+        assertNull(shadowOf(screen).nextStartedActivity)
+        assertEquals(screen.getString(R.string.vpn_relay_open_failed), ShadowToast.getTextOfLatestToast())
+        assertFalse(open.isShown)
+        assertFalse(version.isShown)
+        assertFalse(store.separateRelay())
         controller.pause().stop().destroy()
     }
 

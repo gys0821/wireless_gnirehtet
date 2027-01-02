@@ -14,6 +14,13 @@ The `feature/relay-app` test build adds **Separate VPN data usage**. Leave it of
 
 WGNI Relay opens the selected TCP and UDP sockets under its own Android UID. [Measure the result on your device](aware-test.md#optional-wgni-relay-on-a). Android data attribution can vary with the OS and VPN. The external VPN can retain tunnel overhead and WGNI Aware can still use mobile data for diagnostics.
 
+### Check both apps and the relay on A
+
+- In **WGNI Aware → Per-app VPN → A · Provider**, check the detected Relay version and build, then tap **Open WGNI Relay**. This works before enabling separate usage and while sharing. If the button is missing, check that the matching Relay is installed and enabled in the same Android profile.
+- In **WGNI Relay**, check both versions and recognition of the signed Aware app. Tap **Open WGNI Aware** to return. Update hints compare the installed apps with the paired builds. Older compatible builds can still connect.
+- **External VPN available** means Relay sees an eligible VPN. **Idle** means no active relay session. A request from Aware changes the state to **Connecting**. After VPN and socket checks succeed and the relay starts, **Connected** shows elapsed time. Remote servers may still be unreachable. Opening either app leaves the sharing and approval settings intact.
+- **Connection log** keeps the latest 100 events locally with timestamps, local session numbers and available error codes. It omits addresses, packet contents and selected app names. A missing session end is timestamped when discovered on the next launch. **Save** writes a text file to the location you choose. **Clear** asks for confirmation and leaves active connections and exported files intact.
+
 If the companion becomes unavailable, selected traffic stays blocked while the ordinary Termux path can continue. Restore the matching app and VPN, then wait for automatic reapproval or use **Diagnostics → Approve current VPN** on A. Removing the APK preserves the setting. To use the internal relay again, stop sharing and disable **Separate VPN data usage** explicitly.
 
 **VPN compatibility.** WGNI uses Android’s default VPN for each app. It does not require OpenVPN. Changing the protocol in a client such as NordVPN can change the network or the IPv4 routes. Both WGNI apps need access to the same VPN with the approved IPv4 coverage.

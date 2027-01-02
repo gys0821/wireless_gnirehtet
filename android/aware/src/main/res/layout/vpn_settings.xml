@@ -44,6 +44,11 @@
                         <TextView android:id="@+id/vpn_relay_status" style="@style/Body" android:layout_marginTop="8dp"
                             android:accessibilityLiveRegion="polite"/>
                     </LinearLayout>
+                    <TextView android:id="@+id/vpn_relay_version" style="@style/Label" android:layout_marginTop="10dp"
+                        android:visibility="gone"/>
+                    <Button android:id="@+id/vpn_open_relay" style="@style/Control" android:layout_marginTop="8dp"
+                        android:text="@string/vpn_open_relay" android:drawableEnd="@drawable/ic_next"
+                        android:gravity="start|center_vertical" android:visibility="gone"/>
                     <TextView android:id="@+id/vpn_provider_note" style="@style/Label" android:text="@string/app_routes_provider_note"
                         android:layout_marginTop="12dp"/>
                     <Button android:id="@+id/vpn_android_settings" style="@style/Control" android:layout_marginTop="12dp"

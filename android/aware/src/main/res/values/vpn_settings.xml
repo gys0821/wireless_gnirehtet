@@ -2,7 +2,11 @@
     <string name="vpn_auto_default">Automatic reapproval by default</string>
     <string name="vpn_separate_relay">Separate VPN data usage</string>
     <string name="vpn_relay_install">Optional. Install or enable the matching WGNI Relay APK on A to use a separate app for VPN traffic.</string>
-    <string name="vpn_relay_installed">WGNI Relay is installed. Turn this on to route selected apps through WGNI Relay for separate data usage reporting.</string>
+    <string name="vpn_relay_installed">Turn this on to route selected apps through WGNI Relay for separate data usage reporting.</string>
+    <string name="vpn_relay_version">WGNI Relay %1$s (build %2$d) · Compatible</string>
+    <string name="vpn_relay_update">%1$s\nUpdate to build %2$d or later for the latest fixes.</string>
+    <string name="vpn_open_relay">Open WGNI Relay</string>
+    <string name="vpn_relay_open_failed">Could not open WGNI Relay. Check that the matching app is installed and enabled.</string>
     <string name="vpn_relay_selected">WGNI Relay starts automatically for selected apps. Their traffic is blocked if WGNI Relay stops.</string>
     <string name="vpn_relay_unavailable">WGNI Relay is unavailable. Selected apps stay blocked. Install or enable the matching APK on A, or turn this option off.</string>
     <string name="vpn_relay_setup">In the VPN app on A, include both WGNI Aware and WGNI Relay in the VPN and exclude Termux.</string>

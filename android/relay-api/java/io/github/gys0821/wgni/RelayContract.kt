@@ -12,6 +12,11 @@ import java.io.IOException
 internal object RelayContract {
     // The service class and Binder descriptor stay fixed across preview IDs.
     const val SERVICE = "io.github.gys0821.wgni.helper.RelayService"
+    const val STATUS_ACTIVITY = "io.github.gys0821.wgni.helper.StatusActivity"
+
+    // Display recommendations only. A pair using the same wire version can still connect.
+    const val RECOMMENDED_RELAY_BUILD = 8
+    const val RECOMMENDED_CLIENT_BUILD = 41
     const val CLIENT_KEY = "io.github.gys0821.wgni.RELAY_CLIENT"
     const val VERSION_KEY = "io.github.gys0821.wgni.RELAY_PROTOCOL"
     const val VERSION = 1
