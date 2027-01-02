@@ -1,14 +1,10 @@
-# WGNI Aware 0.7.0
+# WGNI Aware 0.7.1
 
 Share internet access from device A with device B over Wi-Fi Aware, Bluetooth Classic or Bluetooth LE Long Range. By default, B chooses the connection method. Save the same 16-character fixed code on both devices once. A can then allow repeat connections and set an optional sharing timer.
 
 [Install or update](#install-or-update) · [Quick start](#quick-start) · [Termux setup](#termux-setup-on-a) · [Relay commands](#relay-commands) · [Per-app VPN](#per-app-vpn) · [VPN setup guide](docs/per-app-vpn.md) · [Bluetooth tests](docs/bluetooth-test.md)
 
-**Relay app experiment.** This branch adds [optional VPN data usage separation](docs/per-app-vpn.md#optional-wgni-relay-on-a) to 0.7.0. The menu paths below follow this branch. The public 0.7.0 downloads predate the new layout and the optional relay app. Use the [paired test build](#build-from-source) on A. B needs only WGNI Aware. [한국어 사용법](docs/per-app-vpn.ko.md#선택-기능-wgni-relay로-데이터-사용량-분리)
-
-**New in 0.7.0.** B can send selected apps through an external VPN on A while other apps continue through Termux. This option is **off by default** and works across all three connection methods. To let B switch methods, set A to **Auto · B chooses**. A can also [start the relay automatically](#start-the-relay-automatically) and stop it when sharing ends.
-
-The official 0.7.0 APK supports an in-place update from [0.6.2](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.6.2). You can keep your existing Termux relay for manual startup.
+**New in 0.7.1.** Open **Settings → Per-app VPN** for separate Provider and Receiver tabs. The optional [WGNI Relay](docs/per-app-vpn.md#optional-wgni-relay-on-a) app on A can separate VPN data usage and show connection history. Separation is off by default. This update also improves DNS handling under load and TCP recovery on Wi-Fi Aware. [한국어 사용법](docs/per-app-vpn.ko.md)
 
 B can [manage saved Classic devices](#fixed-code) and [switch automatically after a disconnect](#switch-while-connected). Open **Diagnostics** directly from the main screen.
 
@@ -29,7 +25,7 @@ Both devices need **Android 11 or later** and support for the selected [connecti
 
 | Device | What to install | What it does |
 | --- | --- | --- |
-| **A · Provider** | WGNI Aware 0.7.0 APK, [Termux](https://f-droid.org/packages/com.termux/) and the [ARM64 relay](#install-or-update) or an existing compatible relay | Runs the relay and optionally shares an external VPN. Requires 64-bit ARM. Check that `uname -m` in Termux prints `aarch64`. |
+| **A · Provider** | WGNI Aware 0.7.1 APK, [Termux](https://f-droid.org/packages/com.termux/) and the [ARM64 relay](#install-or-update) or an existing compatible relay | Runs the relay and optionally shares an external VPN. Requires 64-bit ARM. Check that `uname -m` in Termux prints `aarch64`. |
 | **B · Receiver** | The same APK as A | Sends IPv4 TCP and UDP traffic to A through a local Android VPN. |
 
 **Share codes only with trusted devices.** B can reach private and carrier-grade NAT (CGNAT) destinations on any TCP or UDP port accessible to A’s relay, including internal services exposed through A’s VPN.
@@ -40,20 +36,15 @@ Open **Settings → Language** from the main screen. Choose **System default**, 
 
 ## Install or update
 
-Download the files you need from [WGNI Aware 0.7.0](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.7.0). Install the same APK on **both devices**. Only A needs Termux. GitHub’s **Code → Download ZIP** contains source files only.
+See [WGNI Aware 0.7.1](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.7.1) for available downloads. Use the same WGNI Aware build on **both devices**. Only A needs Termux. GitHub’s source archives omit the compiled relay.
 
-| File | Use |
-| --- | --- |
-| [`WGNI-Aware-0.7.0-release.apk`](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.0/WGNI-Aware-0.7.0-release.apk) | Signed Android app for A and B. Choose this alone if A already has a compatible relay. |
-| [`WGNI-Termux-0.7.0-arm64.zip`](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.0/WGNI-Termux-0.7.0-arm64.zip) | Standalone relay for A. See `wgni-0.7.0/START.md` inside the archive. Download the APK separately. |
-| [`wgni-aware-0.7.0.zip`](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.0/wgni-aware-0.7.0.zip) | Full bundle with the same signed APK, ARM64 relay, guides and licenses. This is the only ZIP needed for a fresh installation. |
-| [`SHA256SUMS-0.7.0`](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.0/SHA256SUMS-0.7.0) | SHA-256 checksums for the three downloads above. |
+- **WGNI Aware 0.7.1 (build 42)** runs on both devices. For testing alongside an existing installation, use the [isolated build](#build-from-source).
+- **WGNI Relay 1.0 (build 9)** is optional on A. Install it only for [separate VPN data usage](docs/per-app-vpn.md#optional-wgni-relay-on-a). Both Android apps must use the same signing key.
+- [WGNI-Termux-0.7.1-arm64.zip](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.1/WGNI-Termux-0.7.1-arm64.zip) contains the relay, scripts and guides for A. Keep your existing 0.7.0 relay and PIN if already installed.
 
-Save the checksum file beside your downloads. In Termux or GNU/Linux, run `sha256sum --ignore-missing -c SHA256SUMS-0.7.0` in that folder. Check for an `OK` line for **each** file you intend to install. The command skips missing or renamed files.
+Save [SHA256SUMS-0.7.1](https://github.com/gys0821/wireless_gnirehtet/releases/download/v0.7.1/SHA256SUMS-0.7.1) beside your downloads. Run `sha256sum --ignore-missing -c SHA256SUMS-0.7.1` in that folder. Check for an `OK` line for each file you intend to install.
 
-**Upgrading from 0.6.2.** Disconnect B and stop sharing on A. Install the official APK over the current installation on each phone to keep its settings. The Android package (`io.github.gys0821.wgni`) and signing certificate match the public 0.6.2 APK. The version code increases from 16 to 34. Your Termux PIN stays in A’s Termux home directory.
-
-**Test builds and older releases.** Local and CI builds, including some 0.7.0 test builds, may use a different key. If Android reports a signature mismatch, keep the installed app and obtain a compatible build. Uninstalling removes the app’s private data. For 0.1.0, follow the [migration guide](docs/clean-install.md) first. If you used one-time codes in 0.6.1 or earlier, save the same [fixed code](#fixed-code) on both phones. The experimental Shizuku test network has been removed.
+**Updating from [0.7.0](https://github.com/gys0821/wireless_gnirehtet/releases/tag/v0.7.0).** Disconnect B and stop sharing on A. Keep the installed app until you have an APK signed with the original release key. A debug build cannot update the public APK. Uninstalling erases app settings. For an upgrade from 0.1.0, follow the [migration guide](docs/clean-install.md).
 
 **Coming from WGNI Routes?** The earlier `io.github.gys0821.wgni.preview.approutes` preview is a separate app. Stop it on both devices. In WGNI Aware, grant permissions, check the saved codes and set up the app list again. Update A’s external VPN rules to use **WGNI Aware**. Only one copy should share or connect at a time.
 
@@ -105,23 +96,17 @@ python3 --version
 
 ### Install or replace the relay
 
-**Already using the build 32 launcher?** The earlier `WGNI-Termux-0.7.0-v32-arm64.zip` launcher still works with the release APK. Keep your PIN and go to [relay commands](#relay-commands). For an older launcher, see [older versions](#older-launchers) or replace it below to enable automatic startup.
+**Already using the 0.7.0 launcher?** The launcher, including build 32, still works with 0.7.1. Keep your PIN and go to [relay commands](#relay-commands). For an older launcher, see [older versions](#older-launchers) or replace it below to enable automatic startup.
 
-Disconnect B, tap **Stop allowing** on A and stop any remaining foreground relay with **Ctrl+C**. Save a trusted ZIP in A’s **Downloads**. Pick **one** filename below, then run the installation block in the **same Termux session**. If Android renamed the file, adjust the name to match.
-
-**Full bundle with the APK**
-
-```sh
-bundle="$HOME/storage/downloads/wgni-aware-0.7.0.zip"
-```
+Disconnect B, tap **Stop allowing** on A and stop any remaining foreground relay with **Ctrl+C**. Save a trusted ZIP in A’s **Downloads**. Set the filename below, then run the installation block in the **same Termux session**. If Android renamed the file, adjust the name to match.
 
 **Standalone relay**
 
 ```sh
-bundle="$HOME/storage/downloads/WGNI-Termux-0.7.0-arm64.zip"
+bundle="$HOME/storage/downloads/WGNI-Termux-0.7.1-arm64.zip"
 ```
 
-**Install or update either bundle**
+**Install or update the relay**
 
 Run the entire block, including the parentheses. It checks the archive and ARM64 binary before backing up the existing folder. [Verify the download](#install-or-update) first. The checks inside the ZIP only detect corruption. The saved PIN and manual launch mode live separately under `~/.config/wgni/`. Keep this directory private and leave it in place.
 
@@ -277,7 +262,7 @@ Android can confirm LE Coded in both directions but cannot report the actual cod
 
 ### Per-app VPN
 
-Open **Settings → Per-app VPN**. The **A · Provider** or **B · Receiver** tab opens for the current role. You can browse the other tab without changing your role or connection method. Both roles start with VPN sharing off. On A, **Android VPN settings** opens the system settings. During a split session, the panel above the tabs shows the live **Direct** and **VPN** routes for this device.
+Open **Settings → Per-app VPN**. The **A · Provider** or **B · Receiver** tab opens for the current role. You can browse the other tab without changing your role or connection method. VPN sharing starts off on new installations. On A, **Android VPN settings** opens the system settings. During a split session, the panel above the tabs shows the live **Direct** and **VPN** routes for this device.
 
 Use this option only with a trusted receiver. A can see the requested route but cannot verify which app on B asked for it. B may be able to reach private services through A’s VPN.
 
@@ -287,7 +272,7 @@ Use this option only with a trusted receiver. A can see the requested route but 
 4. **B** — In **Settings → Per-app VPN → B · Receiver**, tap **Choose apps to use the VPN**. Search by name or package in **All apps**. Clear the search, review your choices in **Selected**, then tap **Save and enable**. Return to the main screen, tap **Connect** and grant Android VPN permission.
 5. **Both phones** — Check the route status in **Settings → Per-app VPN**. Once B shows **Ready** for **Direct** and **VPN**, open fresh connections from one selected and one unselected app and [check their public IPv4 addresses](docs/aware-test.md#12-test-per-app-vpn).
 
-**Optional on this branch.** To have WGNI Relay own the VPN sockets on A, install the matching relay APK on A, include both WGNI apps in the same external VPN and enable **Separate VPN data usage** before sharing. Keep Termux excluded. The relay starts on demand. If it is unavailable, selected traffic stays blocked until recovery. [Check the data counters on your phone](docs/aware-test.md#optional-wgni-relay-on-a).
+**Optional on A.** To have WGNI Relay own the VPN sockets on A, install the matching relay APK on A, include both WGNI apps in the same external VPN and enable **Separate VPN data usage** before sharing. Keep Termux excluded. The relay starts on demand. If it is unavailable, selected traffic stays blocked until recovery. [Check the data counters on your phone](docs/aware-test.md#optional-wgni-relay-on-a).
 
 **When A’s VPN disconnects**, WGNI blocks the selected traffic while B’s WGNI VPN stays active. Other apps can continue through Termux if the relay and wireless link are working. For manual recovery, reconnect the external VPN on A, check its server and tap **Settings → Per-app VPN → Approve current VPN**. Start a new request on B. Some apps need a restart. If A starts sharing without a VPN, selected apps stay blocked until A approves one.
 
@@ -328,7 +313,7 @@ B keeps the VPN, DNS settings and sharing deadline. During discovery the current
 
 ### Fixed code
 
-WGNI 0.7.0 accepts fixed codes only. If an older build offers a choice, select **Fixed code** there. If both devices already have the same code saved for their roles, start at step 3.
+WGNI 0.7.1 accepts fixed codes only. If an older build offers a choice, select **Fixed code** there. If both devices already have the same code saved for their roles, start at step 3.
 
 1. On A, tap **Set code → Generate → Save**. Tap **Show** to read the code. You can also enter 16 letters or digits from A–Z and 0–9. The app ignores spaces and letter case.
 2. On B, tap **Set code**. Enter the same code and tap **Save**. Android Keystore protects the key used to encrypt each role’s code with AES-GCM.
@@ -466,17 +451,17 @@ rustup toolchain install 1.85.1
 export RUSTUP_TOOLCHAIN=1.85.1
 rustup target add aarch64-linux-android
 bash scripts/package.sh
-(cd dist && sha256sum -c SHA256SUMS-0.7.0)
+(cd dist && sha256sum -c SHA256SUMS-0.7.1)
 ```
 
 | Local build output | Use |
 | --- | --- |
-| `dist/WGNI-Aware-0.7.0-debug.apk` | Install on both devices for development. |
-| `dist/WGNI-Relay-0.7.0-debug.apk` | Optional companion for A. |
-| `dist/wgni-aware-0.7.0.zip` | Includes the ARM64 relay, both debug APKs, guides and licenses for A. |
-| `dist/SHA256SUMS-0.7.0` | Verify both locally built APKs and the ZIP. |
+| `dist/WGNI-Aware-0.7.1-debug.apk` | Install on both devices for development. |
+| `dist/WGNI-Relay-0.7.1-debug.apk` | Optional companion for A. |
+| `dist/wgni-aware-0.7.1.zip` | Includes the ARM64 relay, both debug APKs, guides and licenses for A. |
+| `dist/SHA256SUMS-0.7.1` | Verify both locally built APKs and the ZIP. |
 
-The package script signs both APKs with a local debug key. Keep that key for updates to your own build. Install the official [release APK](#install-or-update) for updates to public releases.
+The package script signs both APKs with a local debug key. Keep that key for updates to your own build. Use a [release-signed APK](#same-key-release-update) to update a public installation.
 
 **Side-by-side testing.** Run the [apk workflow](https://github.com/gys0821/wireless_gnirehtet/actions/workflows/apk.yml) and download `wgni-aware-apk`. Install the same `aware-debug.apk` from the ZIP on both phones. The app appears as **WGNI Aware Test**. For data usage separation install the matching `relay-app-debug.apk` on A as well. Each run and rerun of the apk workflow uses a separate application ID because hosted runners generate new signing keys. You can keep the installed release and its settings. Stop the other WGNI app before testing, as both use the same relay ports and Android allows only one active VPN per user. Set up permissions and codes separately in the test app.
 
@@ -486,20 +471,20 @@ For a local test build, use `./gradlew -PwgniPreview=lrtest :aware:assembleDebug
 
 ### Same-key release update
 
-Build `./gradlew :aware:assembleRelease :relay-app:assembleRelease` and sign both aligned APKs with the same certificate on the machine holding the existing release key. The example assumes Android Build Tools 35.0.0 are on PATH. Keep the keystore outside the checkout. Use a trusted copy of the previous release as the reference.
+Build with `./gradlew :aware:assembleRelease :relay-app:assembleRelease` or download the `wgni-unsigned-<commit>` artifact from a successful [Test run](https://github.com/gys0821/wireless_gnirehtet/actions/workflows/test.yml) for the same source revision. Sign both aligned APKs with the existing release key. For a downloaded artifact, adjust the input paths below to match the extracted files. The example assumes Android Build Tools 35.0.0 are on PATH. Keep the keystore outside the checkout. Use a trusted copy of the previous release as the reference.
 
 ```sh
 apksigner sign --ks "$KEYSTORE" --ks-key-alias "$ALIAS" \
-  --out WGNI-Aware-0.7.0-release.apk \
+  --out WGNI-Aware-0.7.1-release.apk \
   android/aware/build/outputs/apk/release/aware-release-unsigned.apk
 apksigner sign --ks "$KEYSTORE" --ks-key-alias "$ALIAS" \
-  --out WGNI-Relay-0.7.0-release.apk \
+  --out WGNI-Relay-0.7.1-release.apk \
   android/relay-app/build/outputs/apk/release/relay-app-release-unsigned.apk
-python3 scripts/check_apk.py --update-from WGNI-Aware-0.6.2-release.apk WGNI-Aware-0.7.0-release.apk \
-  --relay-apk WGNI-Relay-0.7.0-release.apk
+python3 scripts/check_apk.py --update-from WGNI-Aware-0.7.0-release.apk WGNI-Aware-0.7.1-release.apk \
+  --relay-apk WGNI-Relay-0.7.1-release.apk
 ```
 
-The check verifies the relay pairing, compares WGNI Aware’s app ID and certificates with the previous release and checks that its version code increased. It does not evaluate key rotation. Install the checked APK on A and B. An existing 0.6.2 Termux installation can stay in place.
+The check verifies the relay pairing, compares WGNI Aware’s app ID and certificates with the previous release and checks that its version code increased. It does not evaluate key rotation. Install the checked APK on A and B. An existing 0.7.0 Termux installation can stay in place.
 
 ### Tests
 

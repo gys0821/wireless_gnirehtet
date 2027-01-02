@@ -1,16 +1,16 @@
-# WGNI Aware 0.7.0 · Per-app VPN
+# WGNI Aware 0.7.1 · Per-app VPN
 
-Choose which apps on **B (Receiver)** use the external VPN on **A (Provider)**. Other apps use Termux on A. The selection works across Wi-Fi Aware, Bluetooth Classic and Bluetooth LE Long Range. It starts off when you upgrade from 0.6.2.
+Choose which apps on **B (Receiver)** use the external VPN on **A (Provider)**. Other apps use Termux on A. The selection works across Wi-Fi Aware, Bluetooth Classic and Bluetooth LE Long Range. Per-app VPN is off by default. If you already use it, review your saved settings after updating.
 
 **B always uses WGNI’s local Android VPN to capture traffic.** Run the external VPN client on A only. If B’s WGNI VPN stops, Android can use B’s other networks, including for selected apps. Stop sensitive activity before disconnecting or letting a sharing timer expire.
 
-This guide uses the menu paths in the `feature/relay-app` test build. Open **Settings → Per-app VPN**. The tab for your current role opens first. Select **A · Provider** for sharing permissions and Relay, or **B · Receiver** for the app list and retries. Browsing either tab leaves the device role and wireless method unchanged. During a split session, the panel above the tabs shows this device’s routes. Use **Diagnostics** on the main screen to check internet access and review the latest issue.
+Open **Settings → Per-app VPN**. The tab for your current role opens first. Select **A · Provider** for sharing permissions and Relay, or **B · Receiver** for the app list and retries. Browsing either tab leaves the device role and wireless method unchanged. During a split session, the panel above the tabs shows this device’s routes. Use **Diagnostics** on the main screen to check internet access and review the latest issue.
 
 ## Optional WGNI Relay on A
 
-The `feature/relay-app` test build adds **Separate VPN data usage**. Leave it off for the original 0.7.0 behavior with no extra APK. The official 0.7.0 downloads do not include this option.
+**Separate VPN data usage** is off by default. Leave it off to use the VPN relay built into WGNI Aware. A still needs Termux for Direct.
 
-1. Stop sharing. On A, install WGNI Aware and WGNI Relay from the [same build](../README.md#build-from-source) in the same Android user profile. B only needs WGNI Aware. The isolated **WGNI Aware Test** installation needs its own permissions and fixed code.
+1. Stop sharing. On A, install [WGNI Aware 0.7.1 (build 42) and WGNI Relay 1.0 (build 9)](../README.md#install-or-update) in the same Android user profile. Use APKs signed with the same key. B only needs WGNI Aware.
 2. On A, include **both WGNI apps** in the external VPN, exclude **Termux** and reconnect that VPN. Keep using the normal Termux relay for Direct.
 3. In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B** and **Separate VPN data usage**. Approve the VPN when sharing and select apps on B as usual. WGNI binds to the helper automatically. There is no additional PIN, VPN profile or start button.
 
@@ -19,7 +19,7 @@ WGNI Relay opens the selected TCP and UDP sockets under its own Android UID. [Me
 ### Check both apps and the relay on A
 
 - In **WGNI Aware → Settings → Per-app VPN → A · Provider**, check the detected Relay version and build, then tap **Open WGNI Relay**. This works before enabling separate usage and while sharing. If the button is missing, check that the matching Relay is installed and enabled in the same Android profile.
-- In **WGNI Relay**, check both versions and recognition of the signed Aware app. Tap **Open WGNI Aware** to return. Update hints compare the installed apps with the paired builds. Older compatible builds can still connect.
+- In **WGNI Relay**, check both versions and confirm that Relay recognizes WGNI Aware. Tap **Open WGNI Aware** to return. Update hints compare the installed apps with the paired builds. Older compatible builds can still connect.
 - **External VPN available** means Relay sees an eligible VPN. **Idle** means no active relay session. A request from Aware changes the state to **Connecting**. After VPN and socket checks succeed and the relay starts, **Connected** shows elapsed time. Remote servers may still be unreachable. Opening either app leaves the sharing and approval settings intact.
 - **Connection log** keeps the latest 100 events locally with timestamps, local session numbers and available error codes. It omits addresses, packet contents and selected app names. A missing session end is timestamped when discovered on the next launch. **Save** writes a text file to the location you choose. **Clear** asks for confirmation and leaves active connections and exported files intact.
 
@@ -40,9 +40,9 @@ If the companion becomes unavailable, selected traffic stays blocked while the o
 ## Install or update
 
 1. Disconnect B and stop sharing on A. Stop any separate WGNI Routes or P0 test sessions.
-2. Install the official 0.7.0 APK on both devices. Its package is `io.github.gys0821.wgni`, version code 34. The official 0.6.2 APK uses the same signing certificate, so install over it to keep settings and the fixed code. If Android reports a signature conflict, keep the installed app while checking the source of the APK. Some local test builds use a different key.
+2. [Install WGNI Aware 0.7.1](../README.md#install-or-update) on both devices. For an in-place update, use the same app ID (`io.github.gys0821.wgni`) and a compatible signing key. If Android reports a signature conflict, keep the installed app until you have a compatible APK.
 3. The WGNI Routes fix4 preview uses a separate package. Its permissions, code and app list do not transfer. Save the same fixed code on both phones in WGNI Aware. Grant the permissions for your chosen connection method.
-4. On A, [install or update the Termux relay](../README.md#install-or-update). The build 32 launcher already supports automatic start and retains its PIN. The older 0.6.2 launcher still works for manual startup. Stop any existing relay before replacing it. If `$HOME/wgni-0.7.0` exists, rename it before extracting the new files.
+4. On A, keep your 0.7.0 Termux relay and PIN. For a new setup, [install the relay](../README.md#install-or-update) in `~/wgni-0.7.0`. The 0.6.2 launcher still works for manual startup.
 
 ## Choose how to share
 
@@ -103,7 +103,7 @@ Both app-controlled modes stop the relay when A taps **Stop allowing**, even wit
 
 ## Connect the devices
 
-1. **On A**, enable mobile data and the wireless method. Connect the external VPN, verify the server and check that it includes WGNI Aware and excludes Termux. In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B**. Only allow a trusted B. It can reach private networks through the VPN, and A cannot independently identify the app behind each request.
+1. **On A**, enable mobile data and the wireless method. Include WGNI Aware in the external VPN and exclude Termux. If you enable **Separate VPN data usage**, include WGNI Relay too. Connect the VPN and verify the server. In **Settings → Per-app VPN → A · Provider**, turn on **Allow per-app VPN requests from B**. Only allow a trusted B. It can reach private networks through the VPN, and A cannot independently identify the app behind each request.
 2. **On A’s main screen**, select a fixed method or **Auto · B chooses**. Start the relay manually if needed. Tap **Allow connections** and approve the current VPN. Leave **Automatically reapprove during this session** checked to restore access after a matching VPN reconnects. If you started sharing before connecting the external VPN, connect it and tap **Settings → Per-app VPN → Approve current VPN**.
 3. **On B**, stop other VPNs. From the main screen, choose the same method as A or your initial method if A uses Auto. Open **Settings → Per-app VPN → B · Receiver → Choose apps to use the VPN**. Search **All apps** by name or package. Clear the search, review **Selected** and tap **Save and enable**.
 4. **On B’s main screen**, tap **Connect** and grant Android VPN permission. Check **Settings → Per-app VPN** on both devices. Once **Direct** and **VPN** both show **Ready** on B, [verify the exits](#verify-the-exits-and-recovery) with fresh requests.

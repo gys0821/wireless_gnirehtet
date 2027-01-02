@@ -4,7 +4,7 @@
 
 **Range depends on both directions.** B may see A’s advertisements at a distance where A cannot receive B’s connection request. Measure the distance at which a new connection succeeds separately from the distance at which an existing connection keeps transferring data. The tests below measured processing and send order. They did not establish a gain in radio range or battery life.
 
-This guide covers the changes introduced in 0.6.2 relative to [commit 87482d4](https://github.com/gys0821/wireless_gnirehtet/tree/87482d4bf05f98ff90e1a96462dba54593fcd990) with the unmodified gnirehtet v2.5.1 relay. The changes retained the WGB2 record format, WG01–WG03 control values, Android permissions and VPN MTU. The [per-app VPN section](#per-app-vpn-in-070) explains where 0.7.0 differs.
+This guide covers the changes introduced in 0.6.2 relative to [commit 87482d4](https://github.com/gys0821/wireless_gnirehtet/tree/87482d4bf05f98ff90e1a96462dba54593fcd990) with the unmodified gnirehtet v2.5.1 relay. The changes retained the WGB2 record format, WG01–WG03 control values, Android permissions and VPN MTU. The [per-app VPN section](#per-app-vpn-in-070) describes the routing changes introduced in 0.7.0.
 
 ## What to measure first
 
@@ -123,7 +123,7 @@ A still checks the sharing session and token, admits one candidate and waits for
 
 ## Per-app VPN in 0.7.0
 
-With [per-app VPN](per-app-vpn.md) on, selected traffic goes through A’s approved VPN relay and other traffic through Termux. Each routed frame carries seven additional bytes of route information. A single frame in a WGB2 record therefore has 25 bytes of overhead before lower-level headers. The calculations above use the ordinary 18-byte record overhead.
+With [per-app VPN](per-app-vpn.md) on, selected traffic goes through A’s approved VPN relay and other traffic through Termux. On 0.7.1, [WGNI Relay](per-app-vpn.md#optional-wgni-relay-on-a) can run the VPN relay under a separate Android UID on A. The wireless format stays the same. Each routed frame carries seven additional bytes of route information. A single frame in a WGB2 record therefore has 25 bytes of overhead before lower-level headers. The calculations above use the ordinary 18-byte record overhead.
 
 The routed LE writer uses the existing classifier and relay queues. It accounts for route headers in byte limits, priority and segmentation. Each TCP segment retains the original route and approval checks. B uses the configured resolver parser without cross-app DNS caching or query merging. Switching or reconnecting requires fresh route approval. A blocked VPN route cannot send selected traffic over Direct while B’s WGNI VPN and per-app policy remain active.
 
