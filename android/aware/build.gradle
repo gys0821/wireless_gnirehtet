@@ -21,7 +21,7 @@ android {
         minSdk 30
         targetSdk 35
         versionCode 42
-        versionName '0.7.0'
+        versionName '0.7.1'
         // Build availability only. Both sharing consent and app selection
         // still default to off, including on upgrade from 0.6.2.
         buildConfigField 'boolean', 'APP_ROUTES', (!routeProbe).toString()

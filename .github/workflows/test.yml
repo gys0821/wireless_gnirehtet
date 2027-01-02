@@ -32,6 +32,15 @@ jobs:
           ./gradlew :aware:assembleRelease :relay-app:assembleRelease :aware:testReleaseUnitTest --tests '*AppRoutesUpgradeTest'
           python3 scripts/check_apk.py android/aware/build/outputs/apk/release/aware-release-unsigned.apk
 
+      - name: Stage both release APKs for offline signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: wgni-unsigned-${{ github.sha }}
+          path: |
+            android/aware/build/outputs/apk/release/aware-release-unsigned.apk
+            android/relay-app/build/outputs/apk/release/relay-app-release-unsigned.apk
+          if-no-files-found: error
+
       - name: Check the isolated WGNI Routes preview
         run: |
           ./gradlew -PwgniPreview=approutes -PwgniAppRoutes=true :aware:testDebugUnitTest :aware:lintDebug

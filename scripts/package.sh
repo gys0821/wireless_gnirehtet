@@ -8,7 +8,8 @@ trap 'rm -rf -- "$work"' EXIT
 output=android/aware/build/outputs/apk/debug
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["elements"][0]["versionName"])' "$output/output-metadata.json")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-stage="$work/wgni-$version"
+# Keep the launcher directory in sync with TermuxRelay.DIRECTORY across app updates.
+stage="$work/wgni-0.7.0"
 mkdir -p dist "$stage"
 apk="WGNI-Aware-$version-debug.apk"
 helper="WGNI-Relay-$version-debug.apk"
@@ -23,7 +24,7 @@ mkdir "$stage/docs"
 cp docs/aware-test.md docs/bluetooth-test.md docs/clean-install.md docs/how-it-works.md docs/le-coded-range.md docs/per-app-vpn.md "$stage/docs/"
 (
     cd "$work"
-    zip -qr "$zipname" "wgni-$version"
+    zip -qr "$zipname" "${stage##*/}"
     unzip -tq "$zipname"
 )
 cp "$stage/$apk" "$stage/$helper" "$work/$zipname" dist/
