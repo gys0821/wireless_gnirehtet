@@ -31,7 +31,8 @@ internal class AppRouteLayout(context: Context, attrs: AttributeSet) : FrameLayo
         val budget = height - reserve
         actions.measure(exact(formWidth), atMost(budget / 2))
         val controlsHeight = budget - actions.measuredHeight
-        heading.visibility = if (controlsHeight < 184 * density) GONE else VISIBLE
+        // Allow for the title bar, search field and padded filter tabs.
+        heading.visibility = if (controlsHeight < 196 * density) GONE else VISIBLE
         controls.measure(exact(formWidth), atMost(controlsHeight))
 
         val inset = minOf(height / 8, (8 * density).roundToInt())

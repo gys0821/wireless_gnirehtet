@@ -1,8 +1,20 @@
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@drawable/choice"/>
-    <item android:gravity="top|end" android:top="9dp" android:end="9dp" android:width="17dp" android:height="17dp">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
+    <item>
         <selector>
-            <item android:state_checked="true" android:drawable="@drawable/ic_check"/>
+            <item android:state_checked="true">
+                <layer-list>
+                    <item>
+                        <shape>
+                            <corners android:radius="20dp"/>
+                            <solid android:color="@color/choice"/>
+                            <stroke android:width="1.6dp" android:color="@color/focus"/>
+                        </shape>
+                    </item>
+                    <item android:gravity="top|end" android:top="10dp" android:end="10dp"
+                        android:width="18dp" android:height="18dp" android:drawable="@drawable/ic_role_check"/>
+                </layer-list>
+            </item>
+            <item android:drawable="@drawable/panel"/>
         </selector>
     </item>
-</layer-list>
+</ripple>

@@ -6,29 +6,42 @@
         <ImageView android:layout_width="48dp" android:layout_height="48dp" android:src="@drawable/ic_relay"
             android:importantForAccessibility="no"/>
         <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
-            android:orientation="vertical" android:layout_marginStart="12dp">
+            android:orientation="vertical" android:layout_marginHorizontal="12dp">
             <TextView style="@style/Heading" android:text="@string/app_name"/>
-            <TextView android:id="@+id/version" style="@style/Body"/>
+            <TextView android:id="@+id/version" style="@style/Caption"/>
         </LinearLayout>
-        <Button android:id="@+id/help" style="@style/Control" android:text="@string/help"/>
+        <ImageButton android:id="@+id/help" style="@style/IconControl" android:src="@drawable/ic_setup"
+            android:contentDescription="@string/help" android:tooltipText="@string/help"/>
     </LinearLayout>
     <LinearLayout style="@style/Section" android:background="@drawable/hero">
-        <TextView android:id="@+id/connection" style="@style/Heading" android:drawableStart="@drawable/indicator"
-            android:drawablePadding="9dp" android:gravity="center_vertical" android:accessibilityLiveRegion="polite"/>
-        <Chronometer android:id="@+id/elapsed" style="@style/Body" android:layout_marginTop="4dp"
-            android:fontFeatureSettings="tnum" android:visibility="gone" android:saveEnabled="false"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical" android:minHeight="76dp">
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:orientation="vertical">
+                <TextView android:id="@+id/connection" style="@style/Heading" android:drawableStart="@drawable/indicator"
+                    android:drawablePadding="10dp" android:gravity="center_vertical" android:accessibilityLiveRegion="polite"
+                    android:textColor="@color/hero_text" android:textSize="26sp" android:breakStrategy="balanced"/>
+                <Chronometer android:id="@+id/elapsed" style="@style/Body" android:layout_marginTop="6dp"
+                    android:fontFeatureSettings="tnum" android:visibility="gone" android:saveEnabled="false"
+                    android:textColor="@color/hero_secondary"/>
+            </LinearLayout>
+            <ImageView android:id="@+id/signal_art" android:layout_width="88dp" android:layout_height="88dp"
+                android:layout_marginStart="6dp" android:src="@drawable/relay_signal"
+                android:importantForAccessibility="no"/>
+        </LinearLayout>
         <View android:layout_width="match_parent" android:layout_height="1dp"
-            android:layout_marginVertical="12dp" android:background="@color/line"/>
-        <TextView android:id="@+id/vpn" style="@style/Label" android:accessibilityLiveRegion="polite"/>
+            android:layout_marginVertical="16dp" android:background="#38FFFFFF"/>
+        <TextView android:id="@+id/vpn" style="@style/Label" android:accessibilityLiveRegion="polite"
+            android:drawableStart="@drawable/ic_vpn" android:drawablePadding="10dp" android:gravity="center_vertical"
+            android:textSize="15sp" android:textColor="@color/hero_secondary"/>
     </LinearLayout>
     <LinearLayout style="@style/Section">
-        <TextView android:id="@+id/client" style="@style/Label" android:accessibilityHeading="true"/>
-        <TextView android:id="@+id/status" style="@style/Body" android:layout_marginTop="5dp"
-            android:accessibilityLiveRegion="polite"/>
-        <Button android:id="@+id/open" style="@style/Control" android:layout_width="match_parent"
-            android:layout_marginTop="14dp" android:text="@string/open" android:background="@drawable/action"
-            android:textColor="@color/action_label" android:drawableEnd="@drawable/ic_next"
-            android:drawableTint="@color/action_label" android:stateListAnimator="@null"
+        <TextView android:id="@+id/client" style="@style/Label" android:accessibilityHeading="true"
+            android:textSize="17sp"/>
+        <TextView android:id="@+id/status" style="@style/Body" android:layout_marginTop="6dp"
+            android:accessibilityLiveRegion="polite" android:drawablePadding="7dp" android:gravity="center_vertical"/>
+        <Button android:id="@+id/open" style="@style/Control" android:layout_marginTop="16dp"
+            android:text="@string/open" android:drawableEnd="@drawable/ic_next" android:drawableTint="@color/action_label"
             android:gravity="start|center_vertical" android:drawablePadding="8dp"/>
     </LinearLayout>
 </LinearLayout>

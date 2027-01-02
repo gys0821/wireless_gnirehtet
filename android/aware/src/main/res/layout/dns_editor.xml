@@ -2,7 +2,7 @@
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:importantForAutofill="noExcludeDescendants">
     <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="12dp">
+        android:layout_height="wrap_content" android:paddingHorizontal="@dimen/screen_margin" android:paddingVertical="12dp">
         <RadioGroup android:id="@+id/dns_preset" android:orientation="vertical"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="8dp">
             <RadioButton android:id="@+id/preset_default" style="@style/Option" android:text="@string/dns_default"
@@ -18,7 +18,9 @@
             <RadioButton android:id="@+id/preset_custom" style="@style/Option" android:text="@string/dns_custom"
                 android:minHeight="48dp" android:layout_marginTop="6dp"/>
         </RadioGroup>
-        <TextView android:id="@+id/dns_preview" style="@style/Body" android:accessibilityLiveRegion="polite"/>
+        <TextView android:id="@+id/dns_preview" style="@style/Label" android:accessibilityLiveRegion="polite"
+            android:gravity="center_vertical" android:drawableStart="@drawable/ic_dns" android:drawablePadding="10dp"
+            android:fontFeatureSettings="tnum" android:paddingVertical="6dp"/>
         <LinearLayout android:id="@+id/dns_custom" android:visibility="gone"
             android:orientation="vertical" android:layout_width="match_parent" android:layout_height="wrap_content">
             <TextView style="@style/Body" android:text="@string/dns_custom_help"/>

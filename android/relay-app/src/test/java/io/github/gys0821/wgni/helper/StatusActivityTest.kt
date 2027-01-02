@@ -117,6 +117,32 @@ class StatusActivityTest {
         }
     }
 
+    @Test @Config(qualifiers = "en-w320dp-h640dp-notnight")
+    fun compactWindowPrioritizesStatusAndKeepsNamedTouchTargets() {
+        pair()
+        app.journal.start().fail(RelayFailure.BIND_UDP)
+        main.idle()
+        val controller = Robolectric.buildActivity(StatusActivity::class.java).setup()
+        try {
+            val screen = controller.get()
+            val panel = screen.findViewById<StatusLayout>(R.id.status_layout)
+            panel.dispatchApplyWindowInsets(WindowInsets.Builder().build())
+            panel.resize(320, 640)
+            assertEquals(View.GONE, screen.button(R.id.signal_art).visibility)
+            assertEquals(screen.getString(R.string.idle), screen.label(R.id.connection))
+            for (id in listOf(R.id.help, R.id.export_log, R.id.clear_log)) {
+                val button = screen.button(id)
+                assertFalse(button.contentDescription.isNullOrBlank())
+                assertTrue(button.width >= panel.px(48) && button.height >= panel.px(48))
+            }
+            panel.resize(840, 640)
+            assertEquals(View.VISIBLE, screen.button(R.id.signal_art).visibility)
+            assertEquals(screen.getString(R.string.paired), screen.label(R.id.status))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun resizingPreservesHistoryAndLetsBothColumnsScrollIndependently() {
         pair()
         repeat(10) { app.journal.start().fail(RelayFailure.BIND_UDP) }

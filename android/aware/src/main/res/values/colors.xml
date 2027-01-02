@@ -1,19 +1,27 @@
 <resources>
-    <color name="canvas_bg">#F6F8F9</color>
+    <color name="canvas_bg">#F3F5FA</color>
     <color name="surface">#FFFFFF</color>
-    <color name="ink">#16272B</color>
-    <color name="secondary">#40545A</color>
-    <color name="muted">#56696E</color>
-    <color name="line">#CBD5D7</color>
-    <color name="focus">#14635F</color>
-    <color name="choice">#E4F2EF</color>
-    <color name="action">#17645F</color>
+    <color name="control">#F0F3FA</color>
+    <color name="ink">#142039</color>
+    <color name="secondary">#42516B</color>
+    <color name="muted">#5D6D86</color>
+    <color name="line">#E1E6F0</color>
+    <color name="focus">#2655DA</color>
+    <color name="choice">#E8EFFF</color>
+    <color name="action">#2655DA</color>
     <color name="action_text">#FFFFFF</color>
-    <color name="stop_action">#FDF1F1</color>
-    <color name="danger">#983C3E</color>
-    <color name="inactive">#E3E9EA</color>
-    <color name="inactive_text">#54676C</color>
-    <color name="ripple">#22196963</color>
-    <color name="status_bg">#E7F0F1</color>
-    <color name="status_warn">#85480D</color>
+    <color name="stop_action">#FFE6EC</color>
+    <color name="danger">#AD2041</color>
+    <color name="inactive">#DCE3F0</color>
+    <color name="inactive_text">#51617B</color>
+    <color name="ripple">#252655DA</color>
+    <color name="status_bg">#E4EDFF</color>
+    <color name="status_warn">#924409</color>
+    <color name="switch_off">#96A4BB</color>
+    <!-- The connection banner has the same dark background in both themes. -->
+    <color name="banner_title">#FFFFFF</color>
+    <color name="banner_body">#D6E6FF</color>
+    <color name="banner_idle">#B5D7FF</color>
+    <color name="banner_live">#74F2CA</color>
+    <color name="banner_warning">#FFD292</color>
 </resources>

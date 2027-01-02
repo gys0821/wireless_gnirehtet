@@ -1,0 +1,8 @@
+<resources>
+    <color name="settings_dns">#83E6D8</color>
+    <color name="settings_dns_bg">#163B3F</color>
+    <color name="settings_bluetooth">#8DCFFF</color>
+    <color name="settings_bluetooth_bg">#183655</color>
+    <color name="settings_language">#CBB7FF</color>
+    <color name="settings_language_bg">#342B54</color>
+</resources>

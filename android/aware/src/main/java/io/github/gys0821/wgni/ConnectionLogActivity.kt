@@ -17,7 +17,7 @@ class ConnectionLogActivity : WgniActivity() {
     private val details by lazy { findViewById<ScrollView>(R.id.log_detail_scroll) }
     private val list by lazy { findViewById<ListView>(R.id.log_entries) }
     private val clear by lazy { findViewById<Button>(R.id.clear_log) }
-    private val export by lazy { findViewById<Button>(R.id.export_log) }
+    private val export by lazy { findViewById<ImageButton>(R.id.export_log) }
     private val rows by lazy { LogAdapter() }
     private var subscription: AutoCloseable? = null
     private var clearDialog: AlertDialog? = null
@@ -134,7 +134,7 @@ class ConnectionLogActivity : WgniActivity() {
                 selectedId = entry.id
                 text(R.id.log_detail_title).apply {
                     text = format.title(entry)
-                    setTextColor(getColor(entry.event.color))
+                    setEventIcon(entry.event)
                 }
                 text(R.id.log_detail_body).text = format.details(entry)
             } else {
@@ -160,7 +160,7 @@ class ConnectionLogActivity : WgniActivity() {
             view.stateDescription = if (view.isActivated) getString(R.string.log_selected) else null
             view.findViewById<TextView>(R.id.log_event).apply {
                 text = format.title(entry)
-                compoundDrawableTintList = getColorStateList(entry.event.color)
+                setEventIcon(entry.event)
             }
             view.findViewById<TextView>(R.id.log_time).text = format.time(entry)
             view.findViewById<TextView>(R.id.log_context).text = format.metadata(entry)
@@ -176,8 +176,27 @@ class ConnectionLogActivity : WgniActivity() {
     }
 }
 
+private val LogEvent.icon: Int
+    get() = when (this) {
+        LogEvent.TIMER_SET, LogEvent.TIMER_OFF, LogEvent.EXPIRED -> R.drawable.ic_timer
+        LogEvent.STOPPED -> R.drawable.ic_stop
+        LogEvent.VPN_REAPPROVED, LogEvent.VPN_AUTO_REAPPROVED -> R.drawable.ic_shield
+        LogEvent.PROBE_OK, LogEvent.PROBE_SKIPPED -> R.drawable.ic_globe
+        LogEvent.CLASSIC_SEARCH, LogEvent.CLASSIC_VISIBLE, LogEvent.CLASSIC_HIDDEN,
+        LogEvent.CODED_TUNING, LogEvent.CODED_FALLBACK -> R.drawable.ic_bluetooth
+        LogEvent.DNS_OK -> R.drawable.ic_dns
+        LogEvent.STANDBY, LogEvent.STANDBY_LOW, LogEvent.STANDBY_FAST -> R.drawable.ic_clock
+        else -> if (issue) R.drawable.ic_log_warning else R.drawable.ic_log_pulse
+    }
+
+private fun TextView.setEventIcon(event: LogEvent) {
+    setCompoundDrawablesRelativeWithIntrinsicBounds(event.icon, 0, 0, 0)
+    compoundDrawableTintList = context.getColorStateList(event.color)
+}
+
 internal fun Activity.showLogDetails(format: LogText, entry: ConnectionLog.Entry): AlertDialog =
     AlertDialog.Builder(this)
+        .setIcon(getDrawable(entry.event.icon)?.mutate()?.apply { setTint(getColor(entry.event.color)) })
         .setTitle(format.title(entry))
         .setMessage(format.details(entry))
         .setPositiveButton(android.R.string.ok, null)

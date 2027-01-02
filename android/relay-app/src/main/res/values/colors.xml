@@ -1,16 +1,20 @@
 <resources>
-    <color name="canvas_bg">#F6F8F9</color>
+    <color name="canvas_bg">#F3F5FA</color>
     <color name="surface">#FFFFFF</color>
-    <color name="ink">#16272B</color>
-    <color name="secondary">#40545A</color>
-    <color name="line">#CBD5D7</color>
-    <color name="focus">#14635F</color>
-    <color name="action">#17645F</color>
+    <color name="ink">#142039</color>
+    <color name="secondary">#42516B</color>
+    <color name="muted">#5D6D86</color>
+    <color name="line">#E1E6F0</color>
+    <color name="focus">#2655DA</color>
+    <color name="soft_blue">#E8EFFF</color>
     <color name="action_text">#FFFFFF</color>
-    <color name="stop_action">#FDF1F1</color>
-    <color name="danger">#983C3E</color>
-    <color name="inactive">#E3E9EA</color>
-    <color name="inactive_text">#54676C</color>
-    <color name="status_bg">#E7F0F1</color>
-    <color name="status_warn">#85480D</color>
+    <color name="danger">#B52644</color>
+    <color name="inactive">#E7ECF4</color>
+    <color name="inactive_text">#53627A</color>
+    <color name="status_ok">#087258</color>
+    <color name="status_warn">#97520D</color>
+    <color name="hero_text">#FFFFFF</color>
+    <color name="hero_secondary">#C9DFFF</color>
+    <color name="hero_active">#74F2CA</color>
+    <color name="hero_warn">#FFD292</color>
 </resources>

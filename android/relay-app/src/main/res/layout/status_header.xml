@@ -2,13 +2,16 @@
     android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
     <include layout="@layout/status_overview"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="14dp" android:orientation="horizontal" android:gravity="center_vertical">
-        <TextView style="@style/Label" android:layout_width="0dp" android:layout_weight="1"
-            android:accessibilityHeading="true" android:text="@string/log_title"/>
-        <Button android:id="@+id/export_log" style="@style/Control" android:text="@string/save"/>
-        <Button android:id="@+id/clear_log" style="@style/Control" android:text="@string/clear"
-            android:textColor="@color/danger"/>
+        android:layout_marginTop="20dp" android:layout_marginBottom="16dp" android:minHeight="48dp"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView style="@style/Heading" android:layout_width="0dp" android:layout_weight="1"
+            android:textSize="20sp" android:layout_marginEnd="8dp" android:text="@string/log_title"/>
+        <ImageButton android:id="@+id/export_log" style="@style/IconControl" android:src="@drawable/ic_save"
+            android:contentDescription="@string/save" android:tooltipText="@string/save"/>
+        <ImageButton android:id="@+id/clear_log" style="@style/IconControl" android:src="@drawable/ic_clear"
+            android:tint="@color/danger" android:contentDescription="@string/clear" android:tooltipText="@string/clear"/>
     </LinearLayout>
     <TextView android:id="@+id/log_empty" style="@style/Body" android:text="@string/log_empty"
-        android:paddingBottom="10dp"/>
+        android:gravity="center" android:padding="24dp" android:minHeight="180dp" android:layout_marginBottom="20dp"
+        android:background="@drawable/panel" android:drawableTop="@drawable/empty_history" android:drawablePadding="10dp"/>
 </LinearLayout>

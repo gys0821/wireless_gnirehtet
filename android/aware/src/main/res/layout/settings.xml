@@ -22,7 +22,8 @@
                         <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
                     <LinearLayout android:id="@+id/dns_edit" style="@style/SettingsRow">
-                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_dns"/>
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_dns"
+                            android:backgroundTint="@color/settings_dns_bg" android:tint="@color/settings_dns"/>
                         <LinearLayout style="@style/SettingsLabels">
                             <TextView style="@style/SettingsName" android:text="@string/receiver_dns"/>
                             <TextView android:id="@+id/dns_summary" style="@style/SettingsNote"/>
@@ -31,8 +32,9 @@
                         </LinearLayout>
                         <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
-                    <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow" android:minHeight="64dp">
-                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_bluetooth"/>
+                    <LinearLayout android:id="@+id/open_bluetooth" style="@style/SettingsRow" android:minHeight="72dp">
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_bluetooth"
+                            android:backgroundTint="@color/settings_bluetooth_bg" android:tint="@color/settings_bluetooth"/>
                         <TextView style="@style/SettingsName" android:text="@string/settings_bluetooth"
                             android:layout_width="0dp" android:layout_weight="1" android:layout_marginHorizontal="12dp"/>
                         <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
@@ -40,11 +42,12 @@
                 </LinearLayout>
             </LinearLayout>
             <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:layout_marginTop="14dp">
+                android:layout_height="wrap_content" android:layout_marginTop="18dp">
                 <TextView style="@style/SettingsSection" android:text="@string/settings_app" android:layout_marginTop="6dp"/>
                 <LinearLayout style="@style/SettingsGroup">
                     <LinearLayout android:id="@+id/open_language" style="@style/SettingsRow">
-                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_globe"/>
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_globe"
+                            android:backgroundTint="@color/settings_language_bg" android:tint="@color/settings_language"/>
                         <LinearLayout style="@style/SettingsLabels">
                             <TextView style="@style/SettingsName" android:text="@string/language"/>
                             <TextView android:id="@+id/current_language" style="@style/SettingsNote"/>
@@ -52,7 +55,8 @@
                         <ImageView style="@style/SettingsChevron" android:contentDescription="@null"/>
                     </LinearLayout>
                     <LinearLayout android:id="@+id/open_about" style="@style/SettingsRow">
-                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_info"/>
+                        <ImageView style="@style/SettingsIcon" android:contentDescription="@null" android:src="@drawable/ic_info"
+                            android:backgroundTint="@color/control" android:tint="@color/secondary"/>
                         <LinearLayout style="@style/SettingsLabels">
                             <TextView style="@style/SettingsName" android:text="@string/open_about"/>
                             <TextView android:id="@+id/version" style="@style/SettingsNote"/>

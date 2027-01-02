@@ -1,10 +1,14 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_activated="true">
-        <shape>
-            <corners android:radius="14dp"/>
-            <solid android:color="@color/choice"/>
-            <stroke android:width="2dp" android:color="@color/focus"/>
-        </shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
+    <item>
+        <selector>
+            <item android:state_activated="true">
+                <shape>
+                    <corners android:radius="20dp"/>
+                    <solid android:color="@color/choice"/>
+                    <stroke android:width="2dp" android:color="@color/focus"/>
+                </shape>
+            </item>
+            <item android:drawable="@drawable/panel"/>
+        </selector>
     </item>
-    <item android:drawable="@drawable/panel"/>
-</selector>
+</ripple>

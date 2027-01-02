@@ -2,14 +2,14 @@
     android:id="@+id/home_toolbar" android:paddingTop="14dp" android:orientation="horizontal" android:gravity="center"
     android:layout_width="match_parent" android:layout_height="wrap_content">
     <TextView android:id="@+id/home_title" style="@style/Heading" android:text="@string/app_name" android:gravity="center_vertical"
-        android:drawableStart="@drawable/ic_link" android:drawablePadding="8dp" android:minHeight="56dp"
+        android:drawableStart="@drawable/ic_link" android:drawablePadding="8dp" android:minHeight="48dp"
         android:layout_width="0dp" android:layout_weight="1" android:layout_marginEnd="8dp"/>
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
         android:layout_width="wrap_content" android:layout_height="wrap_content">
         <Button android:id="@+id/open_log" style="@style/ToolbarButton" android:text="@string/log_short"
-            android:drawableStart="@drawable/ic_log" android:layout_marginEnd="6dp"/>
+            android:drawableStart="@drawable/ic_log" android:layout_marginEnd="4dp"/>
         <Button android:id="@+id/open_diagnostics" style="@style/ToolbarButton" android:text="@string/log_diagnostics"
-            android:drawableStart="@drawable/ic_globe" android:layout_weight="1" android:layout_marginEnd="6dp"/>
+            android:drawableStart="@drawable/ic_log_pulse" android:layout_weight="1" android:layout_marginEnd="4dp"/>
         <Button android:id="@+id/settings" style="@style/ToolbarButton" android:layout_weight="1"
             android:text="@string/settings" android:drawableStart="@drawable/ic_settings"/>
     </LinearLayout>

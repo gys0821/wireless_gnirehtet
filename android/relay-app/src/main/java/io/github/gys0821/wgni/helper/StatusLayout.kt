@@ -18,6 +18,7 @@ internal class StatusLayout(context: Context, attrs: AttributeSet) : LinearLayou
     val list by lazy { findViewById<ListView>(R.id.root) }
     val header by lazy { LayoutInflater.from(context).inflate(R.layout.status_header, list, false) as LinearLayout }
     val overview by lazy { header.findViewById<View>(R.id.overview) }
+    private val signalArt by lazy { overview.findViewById<View>(R.id.signal_art) }
     private val scroll by lazy { findViewById<ScrollView>(R.id.overview_scroll) }
     private var edges = Insets.NONE
     private var split = false
@@ -45,6 +46,9 @@ internal class StatusLayout(context: Context, attrs: AttributeSet) : LinearLayou
         val limit = (if (wide) 1200f else 640 * scale) * density
         val margins = maxOf(2 * (20 * density).roundToInt(), width - limit.roundToInt())
         setPadding(edges.left + margins / 2, edges.top, edges.right + (margins + 1) / 2, edges.bottom)
+        // Give the status label priority over decorative artwork on small panes.
+        val pane = if (wide) (width - margins - (20 * density).roundToInt()) / 2 else width - margins
+        signalArt.visibility = if (pane >= (310 * scale * density).roundToInt()) VISIBLE else GONE
         if (wide != split) {
             if (pending == null) pending = headerScroll()
             if (wide) {

@@ -1,23 +1,16 @@
-<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#32FFFFFF">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#38FFFFFF">
     <item>
         <selector>
             <item android:state_enabled="false">
                 <shape>
-                    <corners android:radius="11dp"/>
+                    <corners android:radius="15dp"/>
                     <solid android:color="@color/inactive"/>
-                </shape>
-            </item>
-            <item android:state_activated="true">
-                <shape>
-                    <corners android:radius="11dp"/>
-                    <solid android:color="@color/stop_action"/>
-                    <stroke android:width="1dp" android:color="@color/danger"/>
                 </shape>
             </item>
             <item>
                 <shape>
-                    <corners android:radius="11dp"/>
-                    <solid android:color="@color/action"/>
+                    <corners android:radius="15dp"/>
+                    <solid android:color="@color/focus"/>
                 </shape>
             </item>
         </selector>

@@ -1,12 +1,19 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
-    android:paddingBottom="12dp" android:screenReaderFocusable="true">
-    <View android:layout_width="match_parent" android:layout_height="1dp"
-        android:background="@color/line" android:layout_marginBottom="12dp"/>
-    <TextView android:id="@+id/event" style="@style/Label" android:drawableStart="@drawable/indicator"
-        android:drawablePadding="8dp" android:gravity="center_vertical"/>
-    <TextView android:id="@+id/when_recorded" style="@style/Body" android:layout_marginStart="20dp"
-        android:layout_marginTop="3dp" android:fontFeatureSettings="tnum"/>
-    <TextView android:id="@+id/reason" style="@style/Body" android:layout_marginStart="20dp"
-        android:layout_marginTop="5dp" android:textColor="@color/status_warn"/>
+    android:paddingHorizontal="18dp" android:screenReaderFocusable="true">
+    <View android:id="@+id/event_divider" android:layout_width="match_parent" android:layout_height="1dp"
+        android:layout_marginStart="42dp" android:background="@color/line"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:paddingVertical="15dp">
+        <ImageView android:id="@+id/event_icon" android:layout_width="32dp" android:layout_height="32dp"
+            android:layout_marginEnd="10dp" android:background="@drawable/event_disc" android:padding="6dp"
+            android:importantForAccessibility="no"/>
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:orientation="vertical">
+            <TextView android:id="@+id/event" style="@style/Label"/>
+            <TextView android:id="@+id/when_recorded" style="@style/Caption" android:layout_marginTop="3dp"/>
+            <TextView android:id="@+id/reason" style="@style/Body" android:layout_marginTop="6dp"
+                android:textColor="@color/status_warn"/>
+        </LinearLayout>
+    </LinearLayout>
 </LinearLayout>

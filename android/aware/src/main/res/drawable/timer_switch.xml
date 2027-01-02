@@ -1,0 +1,16 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <vector android:width="40dp" android:height="24dp" android:viewportWidth="40" android:viewportHeight="24">
+            <path android:fillColor="@color/focus" android:pathData="M12,0H28a12,12 0,1 1,0 24H12a12,12 0,1 1,0 -24"/>
+            <path android:fillColor="@color/action_text" android:pathData="M28,3.5a8.5,8.5 0,1 1,-0.01 0"/>
+            <path android:strokeColor="@color/focus" android:strokeWidth="1.8" android:strokeLineCap="round"
+                android:strokeLineJoin="round" android:pathData="M24,12L27,15L32,9"/>
+        </vector>
+    </item>
+    <item>
+        <vector android:width="40dp" android:height="24dp" android:viewportWidth="40" android:viewportHeight="24">
+            <path android:fillColor="@color/switch_off" android:pathData="M12,0H28a12,12 0,1 1,0 24H12a12,12 0,1 1,0 -24"/>
+            <path android:fillColor="#FFFFFF" android:pathData="M12,3.5a8.5,8.5 0,1 1,-0.01 0"/>
+        </vector>
+    </item>
+</selector>

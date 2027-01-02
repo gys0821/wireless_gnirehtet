@@ -1,25 +1,12 @@
 <ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
     <item>
         <selector>
-            <item android:state_checked="true">
-                <shape>
-                    <corners android:radius="11dp"/>
-                    <solid android:color="@color/choice"/>
-                    <stroke android:width="2dp" android:color="@color/focus"/>
-                </shape>
-            </item>
-            <item android:state_selected="true">
-                <shape>
-                    <corners android:radius="11dp"/>
-                    <solid android:color="@color/choice"/>
-                    <stroke android:width="2dp" android:color="@color/focus"/>
-                </shape>
-            </item>
+            <item android:state_checked="true" android:drawable="@drawable/choice_on"/>
+            <item android:state_selected="true" android:drawable="@drawable/choice_on"/>
             <item>
                 <shape>
-                    <corners android:radius="11dp"/>
-                    <solid android:color="@color/surface"/>
-                    <stroke android:width="1dp" android:color="@color/line"/>
+                    <corners android:radius="14dp"/>
+                    <solid android:color="@color/control"/>
                 </shape>
             </item>
         </selector>

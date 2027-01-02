@@ -1,0 +1,9 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <corners android:radius="24dp"/>
+            <gradient android:angle="0" android:startColor="#102451" android:endColor="#234BA6"/>
+        </shape>
+    </item>
+    <item android:drawable="@drawable/banner_waves"/>
+</layer-list>

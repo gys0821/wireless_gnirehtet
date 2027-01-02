@@ -1,5 +1,7 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="22dp" android:height="22dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="@color/focus" android:strokeWidth="1.9" android:strokeLineCap="round"
-        android:strokeLineJoin="round" android:pathData="M5.5,6.5L17.5,17L11,22V2L17.5,7L5.5,17.5"/>
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="@color/settings_bluetooth" android:strokeWidth="2" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M5.8,6.8L17.8,17.2L11.6,22V2L17.8,6.8L5.8,17.2"/>
+    <path android:strokeColor="@color/settings_bluetooth" android:strokeWidth="2.5" android:strokeLineCap="round"
+        android:pathData="M4.5,12H4.6M19.4,12H19.5"/>
 </vector>

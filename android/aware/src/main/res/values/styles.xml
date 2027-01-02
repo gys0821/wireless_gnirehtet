@@ -27,10 +27,10 @@
         <item name="android:breakStrategy">high_quality</item>
     </style>
     <style name="Heading" parent="Body">
-        <item name="android:textSize">22sp</item>
+        <item name="android:textSize">24sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/ink</item>
-        <item name="android:letterSpacing">-0.02</item>
+        <item name="android:letterSpacing">-0.03</item>
     </style>
     <style name="Label" parent="Body">
         <item name="android:textSize">14sp</item>
@@ -62,7 +62,7 @@
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">15sp</item>
         <item name="android:textColor">@color/button_text</item>
-        <item name="android:letterSpacing">0</item>
+        <item name="android:letterSpacing">-0.01</item>
         <item name="android:gravity">center</item>
         <item name="android:background">@drawable/choice</item>
         <item name="android:stateListAnimator">@null</item>
@@ -70,6 +70,7 @@
         <item name="android:drawableTint">@color/button_text</item>
     </style>
     <style name="ToolbarButton" parent="Control">
+        <item name="android:background">@drawable/tool_button</item>
         <item name="android:layout_width">wrap_content</item>
         <item name="android:minWidth">48dp</item>
         <item name="android:paddingHorizontal">10dp</item>
@@ -100,7 +101,7 @@
     </style>
     <style name="Role" parent="Segment">
         <item name="android:background">@drawable/role</item>
-        <item name="android:paddingVertical">13dp</item>
+        <item name="android:paddingVertical">15dp</item>
         <item name="android:textSize">16sp</item>
     </style>
     <style name="Primary" parent="Control">
@@ -108,7 +109,7 @@
         <item name="android:textColor">@color/action_label</item>
         <item name="android:drawableTint">@color/action_label</item>
         <item name="android:textSize">17sp</item>
-        <item name="android:minHeight">56dp</item>
+        <item name="android:minHeight">58dp</item>
         <item name="android:paddingHorizontal">20dp</item>
     </style>
     <style name="InputCount" parent="Label">

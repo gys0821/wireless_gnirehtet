@@ -615,7 +615,7 @@ class MainActivity : WgniActivity() {
             getString(R.string.timer_remaining, DateUtils.formatElapsedTime(seconds))
         }
         timing.text = if (countdown == null) connection else SpannableStringBuilder(countdown).apply {
-            setSpan(ForegroundColorSpan(getColor(R.color.focus)), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(getColor(R.color.banner_live)), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             setSpan(RelativeSizeSpan(1.2f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (connection != null) append('\n').append(connection)
         }
@@ -693,11 +693,12 @@ class MainActivity : WgniActivity() {
         }
         val ready = status == R.string.idle || status == R.string.active
         val accent = when {
-            ready -> R.color.focus
-            !running || hasDiagnostic || status == R.string.dns_delay || status == R.string.direct_recovery ->
-                R.color.status_warn
-            else -> R.color.secondary
+            hasDiagnostic || status == R.string.dns_delay || status == R.string.direct_recovery ->
+                R.color.banner_warning
+            ready && running -> R.color.banner_live
+            else -> R.color.banner_idle
         }
+        text(R.id.disconnected).visibility = if (running) View.GONE else View.VISIBLE
         text(R.id.transport).apply {
             val role = if (host) R.string.provider else R.string.receiver
             showText(if (running) getString(R.string.session_mode, getString(transport.label), getString(role)) else null)
@@ -705,11 +706,11 @@ class MainActivity : WgniActivity() {
             compoundDrawableTintList = getColorStateList(accent)
         }
         val brief = ready || status == R.string.waiting || status == R.string.fixed_waiting || status == R.string.connecting
-        home.briefStatus = brief
+        home.briefStatus = brief || status == R.string.fixed_missing
         text(R.id.state).apply {
             if (status == R.string.direct_switching && Link.diagnostic != null) text = Link.diagnostic
             else setText(status)
-            textSize = if (ready) 23f else if (brief) 20f else 17f
+            textSize = if (ready) 27f else if (home.briefStatus) 20f else 17f
         }
         renderTiming()
         text(R.id.auto_methods).apply {
@@ -737,9 +738,9 @@ class MainActivity : WgniActivity() {
                 null -> R.string.bt_visibility_unknown
             })
             setTextColor(getColor(when (visible) {
-                true -> if (Link.classicVisibilityEstimated) R.color.secondary else R.color.focus
-                false -> R.color.status_warn
-                null -> R.color.secondary
+                true -> if (Link.classicVisibilityEstimated) R.color.banner_body else R.color.banner_live
+                false -> R.color.banner_warning
+                null -> R.color.banner_body
             }))
         }
         val help = when {
@@ -754,9 +755,18 @@ class MainActivity : WgniActivity() {
     }
 
     private fun renderCodes(running: Boolean, saved: Boolean) {
+        findViewById<View>(R.id.fixed_controls).apply {
+            val inset = if (saved) (14 * resources.displayMetrics.density).toInt() else 0
+            setPadding(inset, inset, inset, inset)
+        }
         text(R.id.saved_status).visibility = if (saved) View.VISIBLE else View.GONE
         text(R.id.reveal).visibility = if (saved) View.VISIBLE else View.GONE
         text(R.id.edit).apply {
+            setBackgroundResource(if (saved) R.drawable.choice else R.drawable.tool_button)
+            gravity = if (saved) android.view.Gravity.CENTER else
+                android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            setCompoundDrawablesRelativeWithIntrinsicBounds(
+                if (saved) 0 else R.drawable.ic_lock, 0, if (saved) 0 else R.drawable.ic_chevron, 0)
             visibility = if (running) View.GONE else View.VISIBLE
             setText(if (saved) R.string.edit_code else R.string.set_code)
         }

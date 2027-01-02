@@ -20,7 +20,8 @@
                 <include layout="@layout/home_toolbar"/>
                 <include layout="@layout/home_status"/>
                 <include layout="@layout/home_traffic"/>
-                <LinearLayout android:id="@+id/selectors" style="@style/Panel">
+                <LinearLayout android:id="@+id/selectors" style="@style/Panel"
+                    android:padding="0dp" android:background="@null">
                     <RadioGroup android:id="@+id/roles" android:orientation="horizontal" android:accessibilityPaneTitle="@string/device_role"
                         android:layout_width="match_parent" android:layout_height="wrap_content">
                         <RadioButton android:id="@+id/provider" style="@style/Role" android:text="@string/provider"
@@ -28,15 +29,22 @@
                         <RadioButton android:id="@+id/receiver" style="@style/Role" android:text="@string/receiver"
                             android:drawableTop="@drawable/ic_receive" android:layout_marginStart="5dp"/>
                     </RadioGroup>
-                    <TextView style="@style/Section" android:text="@string/transport_method" android:labelFor="@id/transport_picker"/>
-                    <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
-                        android:layout_width="match_parent" android:layout_height="wrap_content">
-                        <Button android:id="@+id/transport_picker" style="@style/Control" android:saveEnabled="false"
-                            android:layout_width="0dp" android:layout_weight="1" android:drawableEnd="@drawable/ic_next"
-                            android:gravity="start|center_vertical"/>
+                    <LinearLayout style="@style/Panel" android:orientation="horizontal"
+                        android:padding="0dp" android:gravity="center_vertical">
+                        <LinearLayout android:orientation="vertical" android:layout_width="0dp"
+                            android:layout_weight="1" android:layout_height="wrap_content">
+                            <TextView style="@style/Label" android:text="@string/transport_method"
+                                android:textColor="@color/muted" android:textSize="13sp"
+                                android:layout_marginStart="18dp" android:layout_marginTop="12dp"
+                                android:labelFor="@id/transport_picker"/>
+                            <Button android:id="@+id/transport_picker" style="@style/HomeRow"
+                                android:drawableStart="@drawable/ic_wireless" android:drawableEnd="@drawable/ic_chevron"
+                                android:minHeight="48dp" android:paddingEnd="8dp" android:saveEnabled="false"/>
+                        </LinearLayout>
+                        <View android:layout_width="1dp" android:layout_height="26dp" android:background="@color/line"/>
                         <ImageButton android:id="@+id/transport_help" android:src="@drawable/ic_info"
-                            android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp"
-                            android:contentDescription="@string/transport_help" android:background="@drawable/choice"/>
+                            android:layout_width="52dp" android:layout_height="52dp" android:layout_marginEnd="4dp"
+                            android:contentDescription="@string/transport_help" android:background="@drawable/nav_touch"/>
                     </LinearLayout>
                     <CheckBox android:id="@+id/receiver_auto_switch" style="@style/Option"
                         android:text="@string/receiver_auto_switch" android:layout_marginTop="10dp"
@@ -44,7 +52,7 @@
                     <TextView android:id="@+id/receiver_auto_help" style="@style/Body" android:layout_marginTop="6dp"
                         android:text="@string/receiver_auto_help" android:visibility="gone"/>
                 </LinearLayout>
-                <LinearLayout android:id="@+id/fixed_controls" style="@style/Panel">
+                <LinearLayout android:id="@+id/fixed_controls" style="@style/Panel" android:padding="0dp">
                     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
                         android:layout_width="match_parent" android:layout_height="wrap_content">
                         <TextView style="@style/Label" android:id="@+id/saved_status" android:text="@string/fixed"
@@ -58,9 +66,11 @@
                         android:layout_height="10dp" android:visibility="gone"/>
                     <LinearLayout android:orientation="horizontal"
                         android:layout_width="match_parent" android:layout_height="wrap_content">
-                        <Button android:id="@+id/edit" style="@style/CodeButton" android:text="@string/set_code"/>
+                        <Button android:id="@+id/edit" style="@style/CodeButton" android:text="@string/set_code"
+                            android:drawablePadding="12dp" android:drawableTint="@color/focus"
+                            android:textSize="16sp" android:minHeight="58dp" android:paddingHorizontal="18dp"/>
                         <Button android:id="@+id/forget" style="@style/CodeButton" android:text="@string/forget"
-                            android:layout_marginStart="8dp" android:textColor="@color/danger"/>
+                            android:layout_marginStart="8dp" android:minHeight="58dp" android:textColor="@color/danger"/>
                     </LinearLayout>
                 </LinearLayout>
                 <include layout="@layout/timer_controls"/>
@@ -68,5 +78,5 @@
         </ScrollView>
     </io.github.gys0821.wgni.AdaptiveColumns>
     <Button android:id="@+id/toggle" style="@style/Primary"
-        android:layout_marginTop="8dp" android:layout_marginBottom="16dp"/>
+        android:layout_marginTop="12dp" android:layout_marginBottom="16dp"/>
 </io.github.gys0821.wgni.HomeLayout>

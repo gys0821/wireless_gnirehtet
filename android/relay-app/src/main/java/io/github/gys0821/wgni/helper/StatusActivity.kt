@@ -43,7 +43,7 @@ class StatusActivity : Activity() {
         panel.list.adapter = history
         if (state != null) panel.restoreScroll(state)
         text(R.id.version).text = getString(R.string.version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-        text(R.id.help).setOnClickListener {
+        panel.overview.findViewById<View>(R.id.help).setOnClickListener {
             dialog = AlertDialog.Builder(this).setTitle(R.string.help)
                 .setMessage(R.string.setup)
                 .setPositiveButton(android.R.string.ok, null).show()
@@ -70,9 +70,16 @@ class StatusActivity : Activity() {
         val open = text(R.id.open)
         client.setText(R.string.client_name)
         open.isEnabled = false
+        fun showStatus(message: String, warning: Boolean) {
+            val color = if (warning) R.color.status_warn else R.color.status_ok
+            status.text = message
+            status.setTextColor(getColor(color))
+            val icon = if (warning) R.drawable.ic_warn else R.drawable.ic_check
+            status.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            status.compoundDrawableTintList = getColorStateList(color)
+        }
         fun unavailable(message: Int): Intent? {
-            status.setText(message)
-            status.setTextColor(getColor(R.color.status_warn))
+            showStatus(getString(message), true)
             return null
         }
         try {
@@ -88,8 +95,7 @@ class StatusActivity : Activity() {
                 ?.takeIf { it.component?.packageName == CLIENT } ?: return unavailable(R.string.open_failed)
             val recommended = RelayContract.RECOMMENDED_CLIENT_BUILD
             val older = info.longVersionCode < recommended
-            status.text = if (older) getString(R.string.update, recommended) else getString(R.string.paired)
-            status.setTextColor(getColor(if (older) R.color.status_warn else R.color.focus))
+            showStatus(if (older) getString(R.string.update, recommended) else getString(R.string.paired), older)
             open.isEnabled = true
             return intent
         } catch (_: PackageManager.NameNotFoundException) {
@@ -118,7 +124,15 @@ class StatusActivity : Activity() {
         refreshClient()
         subscription = journal.observe(::render)
         val vpn = text(R.id.vpn)
-        vpn.setText(R.string.unavailable)
+        fun showVpn(message: Int) {
+            vpn.setText(message)
+            vpn.compoundDrawableTintList = getColorStateList(when (message) {
+                R.string.visible -> R.color.hero_active
+                R.string.blocked, R.string.check_failed -> R.color.hero_warn
+                else -> R.color.hero_secondary
+            })
+        }
+        showVpn(R.string.unavailable)
         val callback = object : ConnectivityManager.NetworkCallback() {
             private var current: Network? = null
             private var visible = false
@@ -126,7 +140,7 @@ class StatusActivity : Activity() {
 
             private fun update() {
                 if (this !== monitor) return
-                vpn.setText(when {
+                showVpn(when {
                     !visible -> R.string.unavailable
                     blocked == true -> R.string.blocked
                     blocked == false -> R.string.visible
@@ -166,7 +180,7 @@ class StatusActivity : Activity() {
             cm.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
         } catch (_: RuntimeException) {
             monitor = null
-            vpn.setText(R.string.check_failed)
+            showVpn(R.string.check_failed)
         }
     }
 
@@ -181,9 +195,9 @@ class StatusActivity : Activity() {
                 else -> getString(R.string.idle)
             }
             compoundDrawableTintList = getColorStateList(when {
-                active -> R.color.focus
-                preparing -> R.color.status_warn
-                else -> R.color.secondary
+                active -> R.color.hero_active
+                preparing -> R.color.hero_warn
+                else -> R.color.hero_secondary
             })
         }
         if (state.since != null) {

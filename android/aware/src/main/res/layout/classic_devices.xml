@@ -1,9 +1,8 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/classic_reconnect_controls" style="@style/Panel" android:visibility="gone">
-    <TextView style="@style/Section" android:layout_marginTop="0dp" android:text="@string/transport_classic"/>
-    <CheckBox android:id="@+id/classic_saved" style="@style/Label"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="48dp" android:saveEnabled="false"/>
+    <TextView style="@style/Section" android:layout_marginTop="0dp" android:text="@string/transport_classic"
+        android:drawableStart="@drawable/ic_bluetooth" android:drawablePadding="8dp" android:gravity="center_vertical"/>
+    <CheckBox android:id="@+id/classic_saved" style="@style/Option" android:saveEnabled="false"/>
     <LinearLayout android:id="@+id/classic_device_row" android:orientation="vertical"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_marginTop="10dp" android:visibility="gone"

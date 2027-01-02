@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.ImageView
 import android.widget.TextView
 import io.github.gys0821.wgni.RelayFailure
 import java.time.Instant
@@ -67,14 +68,25 @@ internal class RelayEntries(private val screen: Activity) : BaseAdapter() {
     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
         val row = convertView ?: screen.layoutInflater.inflate(R.layout.relay_entry, parent, false)
         val entry = getItem(position)
-        row.findViewById<TextView>(R.id.event).apply {
-            text = title(entry)
-            compoundDrawableTintList = screen.getColorStateList(when (entry.event) {
-                RelayEvent.READY -> R.color.focus
-                RelayEvent.FAILED, RelayEvent.INTERRUPTED -> R.color.status_warn
-                else -> R.color.secondary
-            })
+        row.setBackgroundResource(when {
+            count == 1 -> R.drawable.panel
+            position == 0 -> R.drawable.group_top
+            position == count - 1 -> R.drawable.group_bottom
+            else -> R.color.surface
+        })
+        row.findViewById<View>(R.id.event_divider).visibility = if (position == 0) View.GONE else View.VISIBLE
+        row.findViewById<ImageView>(R.id.event_icon).apply {
+            val (icon, tint) = when (entry.event) {
+                RelayEvent.READY -> R.drawable.ic_check to R.color.status_ok
+                RelayEvent.STARTING -> R.drawable.ic_start to R.color.focus
+                RelayEvent.CLOSED -> R.drawable.ic_end to R.color.muted
+                RelayEvent.FAILED, RelayEvent.INTERRUPTED -> R.drawable.ic_warn to R.color.status_warn
+            }
+            setImageResource(icon)
+            imageTintList = screen.getColorStateList(tint)
+            backgroundTintList = screen.getColorStateList(tint).withAlpha(26)
         }
+        row.findViewById<TextView>(R.id.event).text = title(entry)
         row.findViewById<TextView>(R.id.when_recorded).text = timestamp(entry)
         row.findViewById<TextView>(R.id.reason).apply {
             val detail = reason(entry)

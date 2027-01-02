@@ -70,8 +70,22 @@ def main():
     shell("wm", "density", 200)
     resize(500, 1020)
     launch(APP)
-    phone = screen("phone", "toggle", "provider")
+    phone = screen("phone", "toggle", "provider", "open_log", "open_diagnostics", "settings", "edit")
     assert phone["toggle"][1] >= phone["provider"][3]
+    for action in ("open_log", "open_diagnostics", "settings"):
+        left, top, right, bottom = phone[action]
+        # The emulator uses 200 dpi, so a 48 dp tap target is 60 px.
+        assert min(right - left, bottom - top) >= 60
+    tap(phone, "edit")
+    screen("phone-code", "fixed_input", "fixed_count")
+    shell("input", "keyevent", "BACK")
+    time.sleep(0.6)
+    tap(phone, "open_log")
+    tap(screen("phone-log", "back"), "back")
+    time.sleep(0.6)
+    tap(phone, "open_diagnostics")
+    tap(screen("phone-diagnostics", "back", "live_state"), "back")
+    time.sleep(0.6)
     resize(1500, 1000)
     tablet = screen("tablet", "toggle", "provider", "timer_setup_toggle", "settings")
     assert tablet["toggle"][2] < tablet["provider"][0]
@@ -100,6 +114,13 @@ def main():
     resize(680, 850)
     split = screen("compact", "toggle", "provider")
     assert split["toggle"][1] >= split["provider"][3]
+    resize(450, 970)
+    phone_dark = screen("phone-dark", "receiver", "toggle")
+    tap(phone_dark, "receiver")
+    screen("phone-receiver", "receiver_auto_switch", "toggle")
+    shell("am", "force-stop", APP)
+    launch(RELAY)
+    screen("phone-relay", "open")
     resize(1500, 1000)
     launch(RELAY)
     relay = screen("tablet-relay", "open", "log_empty")

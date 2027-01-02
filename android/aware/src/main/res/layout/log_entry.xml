@@ -1,19 +1,25 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     style="@style/Panel" android:layout_marginTop="0dp" android:screenReaderFocusable="true"
-    android:background="@drawable/log_entry_background" android:foreground="?android:attr/selectableItemBackground">
+    android:padding="16dp" android:background="@drawable/log_entry_background">
     <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
         android:layout_width="match_parent" android:layout_height="wrap_content">
-        <TextView android:id="@+id/log_event" style="@style/Label" android:textSize="17sp"
-            android:drawableStart="@drawable/status_dot" android:drawablePadding="8dp"
-            android:gravity="center_vertical" android:layout_width="0dp" android:layout_weight="1"/>
-        <TextView android:id="@+id/log_time" style="@style/Label" android:layout_width="wrap_content"
-            android:layout_marginStart="8dp" android:fontFeatureSettings="tnum" android:gravity="center_vertical"
-            android:drawableEnd="@drawable/log_entry_icon" android:drawablePadding="6dp" android:textColor="@color/secondary"/>
+        <TextView android:id="@+id/log_event" style="@style/Label" android:textSize="16sp"
+            android:drawablePadding="10dp" android:gravity="center_vertical"
+            android:layout_width="0dp" android:layout_weight="1"/>
+        <ImageView android:src="@drawable/log_entry_icon" android:importantForAccessibility="no"
+            android:layout_marginStart="8dp" android:layout_width="20dp" android:layout_height="20dp"/>
     </LinearLayout>
-    <TextView android:id="@+id/log_context" style="@style/Body" android:textColor="@color/muted"
-        android:layout_marginTop="5dp" android:textSize="13sp"/>
-    <TextView android:id="@+id/log_reason" style="@style/Body" android:layout_marginTop="8dp"
+    <LinearLayout android:orientation="horizontal" android:layout_marginTop="7dp"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:id="@+id/log_time" style="@style/Label" android:layout_width="wrap_content"
+            android:textSize="13sp" android:fontFeatureSettings="tnum" android:textColor="@color/secondary"/>
+        <TextView android:id="@+id/log_context" style="@style/Body" android:textColor="@color/muted"
+            android:layout_marginStart="10dp" android:layout_width="0dp" android:layout_weight="1"
+            android:textSize="13sp" android:fontFeatureSettings="tnum"/>
+    </LinearLayout>
+    <TextView android:id="@+id/log_reason" style="@style/Body" android:layout_marginTop="10dp"
         android:visibility="gone"/>
     <TextView android:id="@+id/log_fault" style="@style/Label" android:layout_marginTop="6dp"
-        android:fontFamily="monospace" android:textColor="@color/secondary" android:visibility="gone"/>
+        android:fontFamily="monospace" android:textSize="13sp" android:textColor="@color/secondary"
+        android:visibility="gone"/>
 </LinearLayout>

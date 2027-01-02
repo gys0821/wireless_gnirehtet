@@ -251,7 +251,7 @@ class AppRouteActivity : WgniActivity() {
                 append('\n').append(app.packageName)
                 if (edit.shared(app)) append('\n').append(getString(R.string.app_route_shared))
                 setSpan(ForegroundColorSpan(getColor(R.color.secondary)), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(RelativeSizeSpan(0.9f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(0.84f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             row.setOnClickListener {
                 if (original.current && !saving) edit.select(app, row.isChecked)

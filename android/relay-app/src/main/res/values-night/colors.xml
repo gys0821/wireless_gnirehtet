@@ -1,16 +1,16 @@
 <resources>
-    <color name="canvas_bg">#11181B</color>
-    <color name="surface">#1B2529</color>
-    <color name="ink">#F1F5F5</color>
-    <color name="secondary">#C5D3D6</color>
-    <color name="line">#435357</color>
-    <color name="focus">#91D6CA</color>
-    <color name="action">#8ACFC2</color>
-    <color name="action_text">#092E2A</color>
-    <color name="stop_action">#39272A</color>
-    <color name="danger">#FFB4B4</color>
-    <color name="inactive">#2C393D</color>
-    <color name="inactive_text">#A4B5B9</color>
-    <color name="status_bg">#1B3034</color>
-    <color name="status_warn">#F1C483</color>
+    <color name="canvas_bg">#0B1020</color>
+    <color name="surface">#151F33</color>
+    <color name="ink">#F1F5FF</color>
+    <color name="secondary">#CBD6EB</color>
+    <color name="muted">#A3B3CE</color>
+    <color name="line">#2B3953</color>
+    <color name="focus">#ABC5FF</color>
+    <color name="soft_blue">#23365E</color>
+    <color name="action_text">#0E2350</color>
+    <color name="danger">#FFACB9</color>
+    <color name="inactive">#253149</color>
+    <color name="inactive_text">#B2BFD6</color>
+    <color name="status_ok">#75E2BE</color>
+    <color name="status_warn">#FFCB89</color>
 </resources>

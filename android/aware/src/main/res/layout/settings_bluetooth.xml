@@ -7,20 +7,18 @@
     </LinearLayout>
     <ScrollView android:id="@+id/settings_scroll" android:clipToPadding="false"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <LinearLayout android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingBottom="24dp"
+        <LinearLayout android:orientation="vertical" android:paddingHorizontal="@dimen/screen_margin" android:paddingBottom="24dp"
             android:layout_width="match_parent" android:layout_height="wrap_content">
-            <RadioGroup android:id="@+id/bt_roles" android:orientation="horizontal" android:saveEnabled="false"
-                android:layout_width="match_parent" android:layout_height="wrap_content">
-                <RadioButton android:id="@+id/bt_provider_tab" style="@style/Segment" android:text="@string/provider"
-                    android:layout_marginEnd="4dp" android:paddingHorizontal="8dp" android:saveEnabled="false"/>
-                <RadioButton android:id="@+id/bt_receiver_tab" style="@style/Segment" android:text="@string/receiver"
-                    android:layout_marginStart="4dp" android:paddingHorizontal="8dp" android:saveEnabled="false"/>
+            <RadioGroup android:id="@+id/bt_roles" style="@style/SettingsTabs">
+                <RadioButton android:id="@+id/bt_provider_tab" style="@style/SettingsTab" android:text="@string/provider"
+                    android:layout_marginEnd="2dp"/>
+                <RadioButton android:id="@+id/bt_receiver_tab" style="@style/SettingsTab" android:text="@string/receiver"
+                    android:layout_marginStart="2dp"/>
             </RadioGroup>
-            <TextView android:id="@+id/bt_classic_locked" style="@style/Body" android:text="@string/app_routes_locked"
-                android:textColor="@color/status_warn" android:layout_marginTop="14dp" android:visibility="gone"/>
+            <TextView android:id="@+id/bt_classic_locked" style="@style/SettingsNotice"
+                android:text="@string/app_routes_locked" android:textColor="@color/status_warn" android:drawableTint="@color/status_warn"/>
             <include layout="@layout/classic_devices"/>
-            <TextView android:id="@+id/bt_classic_note" style="@style/Body" android:layout_marginTop="14dp"
-                android:visibility="gone"/>
+            <TextView android:id="@+id/bt_classic_note" style="@style/SettingsNotice"/>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

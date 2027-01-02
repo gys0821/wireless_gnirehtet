@@ -24,7 +24,7 @@ internal class HomeLayout(context: Context, attrs: AttributeSet) : LinearLayout(
     private val selectors by lazy { findViewById<View>(R.id.selectors) }
     private val code by lazy { findViewById<View>(R.id.fixed_controls) }
     private val art by lazy { findViewById<View>(R.id.status_art) }
-    private val icon by lazy { findViewById<View>(R.id.devices) }
+    private val inlineArt by lazy { findViewById<View>(R.id.devices) }
     private val gap = (14 * resources.displayMetrics.density).roundToInt()
     private val compactStatusParams by lazy { status.layoutParams as LayoutParams }
     var isWide = false
@@ -60,7 +60,14 @@ internal class HomeLayout(context: Context, attrs: AttributeSet) : LinearLayout(
         val space = width / resources.displayMetrics.density
         val tall = MeasureSpec.getSize(heightMeasureSpec) >= 500 * resources.displayMetrics.density
         art.visibility = if (wide && tall) VISIBLE else GONE
-        icon.visibility = if (briefStatus && !wide && space >= 360 && resources.configuration.fontScale <= 1.15f) VISIBLE else GONE
+        // Reserve the full line for errors, long translations and larger type.
+        val inline = briefStatus && !wide && tall && space >= 350 * resources.configuration.fontScale.coerceAtLeast(1f)
+        inlineArt.visibility = if (inline) VISIBLE else GONE
+        if (inline) inlineArt.layoutParams.width = (width * 0.32f).roundToInt()
+        if (wide && tall) {
+            val dp = (space * 0.17f).coerceIn(128f, 192f)
+            art.layoutParams.height = (dp * resources.displayMetrics.density).roundToInt()
+        }
         val first = selectors.visibility == GONE && findViewById<View>(R.id.home_traffic).visibility == GONE
         (code.layoutParams as LayoutParams).topMargin = if (wide && first) 0 else gap
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -71,13 +78,23 @@ internal class HomeLayout(context: Context, attrs: AttributeSet) : LinearLayout(
 internal class HomeToolbar(context: Context, attrs: AttributeSet) : LinearLayout(context, attrs) {
     private val title by lazy { findViewById<TextView>(R.id.home_title) }
     private val buttons by lazy { getChildAt(1) as LinearLayout }
-    private val icons = intArrayOf(R.drawable.ic_log, R.drawable.ic_globe, R.drawable.ic_settings)
+    private val icons = intArrayOf(R.drawable.ic_log, R.drawable.ic_log_pulse, R.drawable.ic_settings)
     private var measuredFor = -1
 
-    private fun showIcons(show: Boolean) {
+    private fun arrangeActions(compact: Boolean) {
+        val px = resources.displayMetrics.density
+        title.textSize = if (compact) 19f else 24f
         for (i in icons.indices) {
-            (buttons.getChildAt(i) as TextView).setCompoundDrawablesRelativeWithIntrinsicBounds(
-                if (show) icons[i] else 0, 0, 0, 0)
+            val action = buttons.getChildAt(i) as TextView
+            val icon = icons[i]
+            action.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                if (compact) 0 else icon, if (compact) icon else 0, 0, 0)
+            action.setBackgroundResource(if (compact) R.drawable.nav_touch else R.drawable.tool_button)
+            val x = ((if (compact) 3 else 14) * px).roundToInt()
+            val y = ((if (compact) 3 else 10) * px).roundToInt()
+            action.setPadding(x, y, x, y)
+            action.compoundDrawablePadding = ((if (compact) 2 else 8) * px).roundToInt()
+            action.textSize = if (compact) 12f else 14f
         }
     }
 
@@ -93,11 +110,19 @@ internal class HomeToolbar(context: Context, attrs: AttributeSet) : LinearLayout
         if (width != measuredFor) {
             measuredFor = width
             val density = resources.displayMetrics.density
-            val logo = width >= 300 * density && resources.configuration.fontScale <= 1.3f
-            title.setCompoundDrawablesRelativeWithIntrinsicBounds(if (logo) R.drawable.ic_link else 0, 0, 0, 0)
-            showIcons(true)
-            if (!fits(width)) showIcons(false)
+            title.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_link, 0, 0, 0)
+            arrangeActions(compact = false)
+            if (!fits(width)) arrangeActions(compact = true)
+            if (!fits(width) && width >= 280 * density) {
+                title.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
+            }
             val row = fits(width)
+            if (!row) {
+                title.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_link, 0, 0, 0)
+                arrangeActions(compact = false)
+                buttons.measure(0, 0)
+                if (buttons.measuredWidth > width) arrangeActions(compact = true)
+            }
             orientation = if (row) HORIZONTAL else VERTICAL
             (title.layoutParams as LayoutParams).apply {
                 this.width = if (row) 0 else LayoutParams.WRAP_CONTENT

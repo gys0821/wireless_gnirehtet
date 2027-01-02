@@ -590,6 +590,7 @@ class ConnectionLogTest {
         assertEquals(format.details(latest), body.text.toString())
         val first = list.adapter.getView(0, null, list)
         assertTrue(first.isActivated)
+        assertNotNull(first.findViewById<TextView>(R.id.log_event).compoundDrawablesRelative[0])
         list.performItemClick(list.adapter.getView(1, null, list), 1, older.id)
         assertFalse(ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true)
         assertEquals(format.title(older), screen.findViewById<TextView>(R.id.log_detail_title).text)
@@ -708,7 +709,10 @@ class ConnectionLogTest {
         assertTrue(diagScreen.isFinishing)
         diagController.pause().stop().destroy()
 
-        screen.findViewById<View>(R.id.export_log).performClick()
+        val export = screen.findViewById<View>(R.id.export_log)
+        assertEquals(screen.getString(R.string.log_export), export.contentDescription)
+        assertEquals(export.contentDescription, export.tooltipText)
+        export.performClick()
         val intent = shadowOf(screen).nextStartedActivity
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
         assertEquals("text/plain", intent.type)
